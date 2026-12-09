@@ -19,13 +19,13 @@ along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 # Wattmorgen
 
-[English](README.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
+[English](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
 
 ![Wattmorgen-Banner mit Sonnenaufgang und PV-Modulen](https://raw.githubusercontent.com/DeBaschdi/docker.wattmorgen/main/docs/assets/wattmorgen-banner.png)
 
 Wattmorgen ist ein selbst betriebener Docker-Dienst für PV-Leistung in W oder kW und Tageserträge in kWh. Die Prognosen gibt es für bis zu 16 einzelne Strings und für die Gesamtanlage.
 
-[Installation](#voraussetzungen) · [Erste Einrichtung](#erste-einrichtung) · [Admin-Handbuch](ADMIN_de.md)
+[Installation](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README_de.md#voraussetzungen) · [Erste Einrichtung](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README_de.md#erste-einrichtung) · [Admin-Handbuch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md)
 
 ## Was Wattmorgen kann
 
@@ -147,22 +147,22 @@ Für den Zugriff von einem anderen Gerät im Heimnetz binde Port 8090 an die LAN
 | `PV_SETUP_PASSWORD` | leer | Kennwort bei aktiver Anmeldung. Alternativ den Pfad zur Kennwortdatei über `PV_SETUP_PASSWORD_FILE` angeben. |
 | `PV_SETUP_FRAME_ORIGINS` | leer | Erlaubte Origins für die Einbettung, getrennt durch Leerzeichen. |
 
-Wenn Docker bereits einen Benutzer per `--user` festlegt, arbeitet der Dienst mit dessen IDs. Hinweise zu Besitzerwechsel, Zugriff und Aktualisierung stehen im [Admin-Handbuch](ADMIN_de.md#container-betreiben).
+Wenn Docker bereits einen Benutzer per `--user` festlegt, arbeitet der Dienst mit dessen IDs. Hinweise zu Besitzerwechsel, Zugriff und Aktualisierung stehen im [Admin-Handbuch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md#container-betreiben).
 
 ## Erste Einrichtung
 
-1. **WebUI öffnen.** Auf dem Docker-Host erreichst du sie unter [localhost:8090](http://127.0.0.1:8090/). Bei einem NAS verwendest du dessen LAN-Adresse und den freigegebenen Port. Melde dich mit `admin` und dem von dir gesetzten Kennwort an oder verwende deinen konfigurierten Benutzernamen.
+1. **WebUI öffnen.** Auf dem Docker-Host erreichst du sie unter `http://127.0.0.1:8090/`. Bei einem NAS verwendest du dessen LAN-Adresse und den freigegebenen Port. Melde dich mit `admin` und dem von dir gesetzten Kennwort an oder verwende deinen konfigurierten Benutzernamen.
 2. **Standort angeben und Wettermodell prüfen.** Koordinaten und Zeitzone bestimmen den Sonnenstand und die Grenzen des örtlichen Kalendertags. Vom Standort hängt auch die Modellempfehlung ab. Über **Wetterdaten prüfen** siehst du die Abdeckung. Bei Bedarf kannst du für den Wetterabruf einen eigenen Ort wählen.
 3. **Jeden String beschreiben.** Trage Name, gesamte Modul-Nennleistung in kWp, Ausrichtung (0° Nord, 90° Ost, 180° Süd, 270° West) und Neigung gegenüber der Horizontalen ein. kWp, Ausrichtung und Neigung sind Pflicht. Daraus berechnet Wattmorgen das Startprofil und rechnet die vorhergesagte Einstrahlung in elektrische Leistung für die jeweilige Dachfläche um. Das braucht der Dienst auch bei vorhandenem Schattenprofil.
 4. **Vorhandene String-Messwerte zuordnen.** Gib unter **InfluxDB-Messquelle** die Serveradresse, falls nötig den Zugang und das Startdatum einer brauchbaren Messhistorie ein. Klicke **InfluxDB-Auswahl aktualisieren** und wähle je String Datenbank, Messreihe, Leistungsfeld und Einheit. Verwende Momentanleistung in W oder kW, möglichst minütlich. Zwei Strings können zum Beispiel die Felder `PV.Leistung1` und `PV.Leistung2` derselben Messreihe verwenden. Aus der Historie lernt Wattmorgen die Verschattung je String. Aktuelle Werte derselben Reihe dienen der Livekorrektur. Sind noch keine Messwerte vorhanden, lass Quelle und Feldzuordnung leer. Du kannst sie später ergänzen, auch für neu installierte Strings.
 5. **Ziel für die Prognosedaten wählen.** Lege unter **InfluxDB-Ausgabe** eine Zieldatenbank oder den DBRP-Namen für InfluxDB 2.x fest. Wenn Quelle und Ziel denselben Server und Zugang nutzen, kannst du die Verbindung für eine separate Prognosedatenbank wiederverwenden. Ohne Messquelle oder bei einem anderen Server aktiviere **Eigene Verbindung für die Prognosedaten**. Mit **Schreibtest** prüfst du das Ziel vor dem Speichern.
 6. **Speichern und Ergebnis prüfen.** Klicke **Speichern und starten**. Wenn du historische Messreihen zugeordnet hast, zeigt die WebUI den Trainingsfortschritt. Klicke unter **InfluxDB-Ausgabe** auf **Grafana-Dashboard herunterladen**, importiere die JSON-Datei in Grafana und wähle die InfluxQL-Datenquelle des Ziels.
 
-Das [Admin-Handbuch](ADMIN_de.md#welche-daten-braucht-das-training) erklärt die Messdatenanforderungen, Prognosehorizonte und die Prüfung von Training und Ausgabe.
+Das [Admin-Handbuch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md#welche-daten-braucht-das-training) erklärt die Messdatenanforderungen, Prognosehorizonte und die Prüfung von Training und Ausgabe.
 
 ### Beispiel mit zwei PV-Strings
 
-Die [Beispielkonfiguration](config.example.json) beschreibt eine Ost-West-Anlage mit 9,6 kWp. Der Container erreicht in diesem Beispiel InfluxDB 1.x unter `http://influxdb:8086`. Die Datenbank `energiedaten` enthält bereits beide Leistungsfelder.
+Die [Beispielkonfiguration](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/config.example.json) beschreibt eine Ost-West-Anlage mit 9,6 kWp. Der Container erreicht in diesem Beispiel InfluxDB 1.x unter `http://influxdb:8086`. Die Datenbank `energiedaten` enthält bereits beide Leistungsfelder.
 
 | Bereich der WebUI | Beispielwerte |
 | --- | --- |
@@ -182,14 +182,14 @@ Jedes Feld enthält die Leistung eines Strings. Beide Tag-Filter bleiben leer. W
 
 ## Unraid-Vorlage
 
-Die Vorlage liegt unter [Templates/Unraid/my-Wattmorgen.xml](Templates/Unraid/my-Wattmorgen.xml). Kopiere sie nach `/boot/config/plugins/dockerMan/templates-user/` und wähle sie im Docker-Tab über **Container hinzufügen**. Vergib das WebUI-Kennwort und prüfe den Appdata-Pfad. Für einen lokalen Build ersetze im Feld **Repository** den Registry-Tag durch `wattmorgen:local`.
+Die Vorlage liegt unter [Templates/Unraid/my-Wattmorgen.xml](https://raw.githubusercontent.com/DeBaschdi/docker.wattmorgen/main/Templates/Unraid/my-Wattmorgen.xml). Kopiere sie nach `/boot/config/plugins/dockerMan/templates-user/` und wähle sie im Docker-Tab über **Container hinzufügen**. Vergib das WebUI-Kennwort und prüfe den Appdata-Pfad. Für einen lokalen Build ersetze im Feld **Repository** den Registry-Tag durch `wattmorgen:local`.
 
 ## Dokumentation und Lizenz
 
-- [Admin-Handbuch](ADMIN_de.md) beschreibt Betrieb, Datensicherung, Training, Wettermodelle und Grafana.
-- [Entwicklungsleitfaden](DEVELOPMENT_de.md) dokumentiert den Code, Tests und Plattform-Builds.
-- [LICENSE](LICENSE) enthält die GNU Affero General Public License Version 3. Copyright © 2026 Bastian Kleinschmidt.
+- [Admin-Handbuch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md) beschreibt Betrieb, Datensicherung, Training, Wettermodelle und Grafana.
+- [Entwicklungsleitfaden](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/DEVELOPMENT_de.md) dokumentiert den Code, Tests und Plattform-Builds.
+- [LICENSE](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/LICENSE) enthält die GNU Affero General Public License Version 3. Copyright © 2026 Bastian Kleinschmidt.
 
-Die mitgelieferten Ländergrenzen helfen der WebUI, das passende Wettermodell vorzuschlagen. Für diesen Datensatz gilt die [PDDL-1.0](LICENSES/PDDL-1.0.txt). Die [Quellenangabe](app/weather_models/country-borders.json.license) nennt seine Herkunft.
+Die mitgelieferten Ländergrenzen helfen der WebUI, das passende Wettermodell vorzuschlagen. Für diesen Datensatz gilt die [PDDL-1.0](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/LICENSES/PDDL-1.0.txt). Die [Quellenangabe](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/app/weather_models/country-borders.json.license) nennt seine Herkunft.
 
 [Über PayPal spenden](https://www.paypal.com/paypalme/debaschdi)

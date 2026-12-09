@@ -19,13 +19,13 @@ along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 # Wattmorgen
 
-[Deutsch](README_de.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
+[Deutsch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README_de.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
 
 ![Wattmorgen banner with sunrise and a solar array](https://raw.githubusercontent.com/DeBaschdi/docker.wattmorgen/main/docs/assets/wattmorgen-banner.png)
 
 Wattmorgen is a self-hosted Docker service for solar power (W or kW) and daily energy (kWh) forecasts. It works with up to 16 PV strings and shows both individual strings and the whole installation.
 
-[Installation](#requirements) · [First setup](#first-setup) · [Admin guide](ADMIN.md)
+[Installation](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README.md#requirements) · [First setup](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README.md#first-setup) · [Admin guide](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md)
 
 ## What Wattmorgen does
 
@@ -147,22 +147,22 @@ To reach the Web UI from another device on your network, bind port 8090 to the h
 | `PV_SETUP_PASSWORD` | Empty | Password when authentication is enabled. You can supply a file using `PV_SETUP_PASSWORD_FILE`. |
 | `PV_SETUP_FRAME_ORIGINS` | Empty | Allowed origins for embedding, separated by spaces. |
 
-If Docker sets a user with `--user`, the service runs with those IDs. The admin guide describes access, ownership changes and updates. [Running the container](ADMIN.md#running-the-container)
+If Docker sets a user with `--user`, the service runs with those IDs. The admin guide describes access, ownership changes and updates. [Running the container](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md#running-the-container)
 
 ## First setup
 
-1. **Open the Web UI.** On the Docker host, go to [localhost:8090](http://127.0.0.1:8090/). Use the host’s LAN address and exposed port if you run the container on a NAS. Sign in as `admin` with the password you set, or use your configured username.
+1. **Open the Web UI.** On the Docker host, go to `http://127.0.0.1:8090/`. Use the host’s LAN address and exposed port if you run the container on a NAS. Sign in as `admin` with the password you set, or use your configured username.
 2. **Enter the site and check the weather model.** Latitude, longitude and time zone determine the sun’s position and the hours of the local calendar day. The location also determines the recommended model. Use **Check weather data** to verify coverage. A separate weather point is optional and changes where the model is sampled.
 3. **Describe every string.** Enter its name, total module capacity in kWp, azimuth (0° north, 90° east, 180° south, 270° west) and tilt from horizontal. Capacity, azimuth and tilt are required. Wattmorgen uses them to calculate the starting profile and turn the model’s irradiance into electrical power on each roof surface, including when a trained profile already exists.
 4. **Map any existing string power measurements.** Under **InfluxDB measurement source**, enter the server URL, credentials if required and the first date of suitable history. Click **Refresh InfluxDB options** and choose the database, measurement, power field and unit for each string. Use instantaneous power in W or kW, ideally sampled once a minute. For example, two strings may use `PV.Leistung1` and `PV.Leistung2` in the same measurement. These readings let Wattmorgen learn when each string is shaded. Recent readings from the same mappings feed the live correction. With no measurements, leave the source and field mappings empty. You can add them later, including for newly installed strings.
 5. **Choose where to write forecasts.** Under **InfluxDB output**, set a destination database or InfluxDB 2.x DBRP name. When the measurement and forecast databases use the same server and credentials, reuse that connection with a separate forecast database. Without a measurement source, or when writing to another server, use **Separate forecast connection**. **Test writing** checks the destination before you save.
 6. **Save and check the result.** Click **Save and start**. If you mapped historical measurements, the Web UI shows training progress. Under **InfluxDB output**, use **Download Grafana dashboard**, import the JSON into Grafana and select the InfluxQL data source for your destination.
 
-The [admin guide](ADMIN.md#measurement-requirements-for-training) explains measurement requirements, forecast horizons and how to verify training and output.
+The [admin guide](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md#measurement-requirements-for-training) explains measurement requirements, forecast horizons and how to verify training and output.
 
 ### Example with two PV strings
 
-The [sample configuration](config.example.json) describes a 9.6 kWp east–west system. In this example, the container can reach InfluxDB 1.x at `http://influxdb:8086`. The database `energiedaten` already contains both power fields.
+The [sample configuration](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/config.example.json) describes a 9.6 kWp east–west system. In this example, the container can reach InfluxDB 1.x at `http://influxdb:8086`. The database `energiedaten` already contains both power fields.
 
 | Web UI section | Example values |
 | --- | --- |
@@ -182,14 +182,14 @@ For your own system, substitute its coordinates, string specifications and field
 
 ## Unraid template
 
-Copy the [Unraid template](Templates/Unraid/my-Wattmorgen.xml) to `/boot/config/plugins/dockerMan/templates-user/` and select it through **Add Container** on the Docker tab. Set the setup password and check the appdata path. For a local build, set **Repository** to `wattmorgen:local`.
+Copy the [Unraid template](https://raw.githubusercontent.com/DeBaschdi/docker.wattmorgen/main/Templates/Unraid/my-Wattmorgen.xml) to `/boot/config/plugins/dockerMan/templates-user/` and select it through **Add Container** on the Docker tab. Set the setup password and check the appdata path. For a local build, set **Repository** to `wattmorgen:local`.
 
 ## Documentation and licence
 
-- [Admin guide](ADMIN.md) covers operation, backups, training, weather models and Grafana.
-- [Development guide](DEVELOPMENT.md) covers the code, tests and platform builds.
-- [LICENSE](LICENSE) contains the GNU Affero General Public License, version 3. Copyright © 2026 Bastian Kleinschmidt.
+- [Admin guide](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md) covers operation, backups, training, weather models and Grafana.
+- [Development guide](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/DEVELOPMENT.md) covers the code, tests and platform builds.
+- [LICENSE](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/LICENSE) contains the GNU Affero General Public License, version 3. Copyright © 2026 Bastian Kleinschmidt.
 
-Wattmorgen uses the bundled country boundaries to recommend a weather model. The boundary dataset is distributed under [PDDL-1.0](LICENSES/PDDL-1.0.txt). See its [source attribution](app/weather_models/country-borders.json.license).
+Wattmorgen uses the bundled country boundaries to recommend a weather model. The boundary dataset is distributed under [PDDL-1.0](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/LICENSES/PDDL-1.0.txt). See its [source attribution](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/app/weather_models/country-borders.json.license).
 
 [Donate via PayPal](https://www.paypal.com/paypalme/debaschdi)
