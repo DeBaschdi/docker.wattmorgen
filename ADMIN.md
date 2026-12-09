@@ -140,9 +140,9 @@ The standard output goes to the selected forecast database. Time series are writ
 
 | Measurement | Key fields | Contents |
 | --- | --- | --- |
-| `laufzeit.forecast` | `w`, `issued_s`, `weather_model`, `weather_interval_min` | Current power forecast |
-| `laufzeit.weather_power` | `w`, `issued_s`, `weather_model` | PV power calculated from ICON-D2 and the shade profile |
-| `laufzeit.forecast_band` | `lower_w`, `upper_w`, `percentile`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `issued_s` | Forecast bounds around the combined forecast from the available ensemble |
+| `laufzeit.forecast` | `w`, `issued_s`, `weather_model`, `weather_interval_min` | Combined power forecast with inverter-based live correction when available. `model=prognose` |
+| `laufzeit.weather_power` | `w`, `issued_s`, `weather_model` | Deterministic ICON-D2 power forecast before live correction. `model=d2` |
+| `laufzeit.forecast_band` | `lower_w`, `upper_w`, `percentile`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `issued_s` | Combined forecast bounds at `model=prognose` and direct ICON-D2 ensemble quantiles at `model=d2` |
 | `laufzeit.actual` | `w` | Measured PV power |
 | `laufzeit.clear_power` | `w`, `issued_s` | Clear-sky power |
 | `laufzeit.daily_forecast` | `kwh`, `issued_s`, `weather_model` | Daily yield from the weather-based curve when weather data covers the whole day |
@@ -153,7 +153,9 @@ The standard output goes to the selected forecast database. Time series are writ
 | `daily` | `kwh` | Measured daily yield and the reference forecast issued the previous day |
 | `daily_scores` / `training` | `error_kwh` / training statistics | Daily error and the scope and period of profile training |
 
-The point timestamp is the target time. `issued_s` is the publication time in Unix seconds. The `scope` tag contains the string ID or `gesamt`. The `model` tag distinguishes `ist`, `prognose` and `klar`. Historical forecasts include a `lead` tag such as `15m` or `1d`.
+The point timestamp is the target time. `issued_s` is the publication time in Unix seconds. `scope` contains the string ID or `gesamt`. Filter by `model` to select the forecast variant. Archived forecast samples include a `lead` tag such as `15m` or `1d`.
+
+In `forecast_band`, `lower_w` and `upper_w` are in watts. If `percentile` is `10`, they represent the lower P10 and upper P90 bounds. Filter on `model=d2` for the raw ICON-D2 ensemble bounds. Filter on `model=prognose` for bounds centered on the combined forecast, which includes inverter-based live correction when available. `ensemble_issued_s` records the ensemble run time in Unix seconds, or its receipt time if the source omits the run time.
 
 ### Custom output
 
@@ -177,6 +179,8 @@ Use **Dachfläche** to select a string or the whole installation. The time range
 The first training run reads historic PV power to build the clear-sky profile. The evaluation charts accumulate data as Wattmorgen publishes forecasts and records observations.
 
 ### Forecast bounds
+
+InfluxDB stores both power forecasts and both sets of bounds per string and for `scope=gesamt`. The D2 bounds use the same output grid as the deterministic D2 forecast. The deterministic value may fall outside the ensemble range. A new run updates future timestamps covered by the run, starting at the next configured output interval.
 
 **Lower percentile (%)** sets both bounds. The default of 10 produces P10 and P90. Wattmorgen calculates a PV curve for each ensemble member with the same shade profile, then transfers the distance from each quantile to the ensemble median onto the combined forecast. In the RUC segment, hourly direct and diffuse irradiance comes from the DWD's 20 original ensemble members. Temperature and wind come from the deterministic RUC forecast. Wattmorgen checks for updates every 15 minutes and reads previously processed GRIB values from memory. If RUC members are missing for an interval, D2, EU or Global ensembles can supply the bounds. Bounds require ensemble coverage. [DWD RUC-EPS](https://opendata.dwd.de/weather/nwp/v1/m/icon-d2-ruc-eps/) · [Open-Meteo Ensemble API](https://open-meteo.com/en/docs/ensemble-api)
 

@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
-"""Ensemble-derived uncertainty for the combined PV forecast."""
+"""Ensemble-derived bounds for the combined and weather-only PV forecasts."""
 from dataclasses import dataclass
 import logging
 
@@ -24,7 +24,7 @@ import pandas as pd
 
 from data_sources import FORECAST, FORECAST_GRID, TZ, WEATHER_COLUMNS, get_json, line, weather_params
 import forecast_audit as audit
-from pv_model import predict
+from pv_model import on_index, predict
 from weather_models import ENSEMBLE_API, MODELS, VARS, weather_choices
 
 SHORT_LEADS = (5, 10, 15, 30)
@@ -42,6 +42,8 @@ class EnsembleBand:
     below: pd.DataFrame
     above: pd.DataFrame
     run: pd.Timestamp | None = None
+    lower: pd.DataFrame | None = None
+    upper: pd.DataFrame | None = None
 
 
 def member_weather(block, step):
@@ -76,14 +78,29 @@ def ensemble_range(members, model, step, received, profile, percentile, *, run=N
     else:
         low, middle, high = estimated
     schema = {"index": power[0].index, "columns": power[0].columns}
+    lower = upper = None
+    if model == MODELS["d2"].ensemble.name:
+        # Match the deterministic D2 series: calculate power at interval midpoints,
+        # then sample each member on the configured output grid before taking quantiles.
+        midpoints = power[0].index + QUARTER / 2
+        interval = pd.Timedelta(minutes=FORECAST["weather_step"])
+        start = max(received.floor(interval) + interval, midpoints[0].ceil(interval))
+        targets = pd.date_range(start, midpoints[-1], freq=interval, inclusive="left")
+        coverage = midpoints.get_indexer(targets, method="nearest", tolerance=QUARTER / 2) >= 0
+        targets = targets[coverage]
+        if not targets.empty:
+            samples = np.stack([on_index(member.set_axis(midpoints), targets).to_numpy() for member in power])
+            d2_low, d2_high = np.percentile(samples, [percentile, 100 - percentile], axis=0)
+            lower = pd.DataFrame(d2_low, index=targets, columns=power[0].columns)
+            upper = pd.DataFrame(d2_high, index=targets, columns=power[0].columns)
     return EnsembleBand(model, step, received, published_members or len(members),
                         pd.DataFrame(np.maximum(middle - low, 0), **schema),
-                        pd.DataFrame(np.maximum(high - middle, 0), **schema), run)
+                        pd.DataFrame(np.maximum(high - middle, 0), **schema), run, lower, upper)
 
 
 def refresh(now, profile, weather=None):
     stop = (now.tz_convert(TZ).normalize() + pd.DateOffset(days=FORECAST["weather_days"] + 1)).tz_convert("UTC")
-    choices = weather_choices(FORECAST["weather_model"])
+    choices = dict.fromkeys((*weather_choices(FORECAST["weather_model"]), "d2"))
     percentile = FORECAST["band_percentile"]
     bands = {}
     params = weather_params()
@@ -127,10 +144,31 @@ def refresh(now, profile, weather=None):
     return bands
 
 
+def bound_points(lower, upper, band, issued, model):
+    available = lower.notna() & upper.notna()
+    return [
+        line("forecast_band", {"scope": scope, "model": model},
+             {"lower_w": float(lower.at[stamp, scope]), "upper_w": float(upper.at[stamp, scope]),
+              "percentile": FORECAST["band_percentile"], "issued_s": int(issued.timestamp()),
+              "weather_model": band.model, "weather_interval_min": band.step,
+              "ensemble_members": band.members,
+              "ensemble_issued_s": int((band.run or band.received).timestamp())}, stamp)
+        for stamp, row in available.iterrows()
+        for scope in row.index[row]
+    ]
+
+
+def d2_points(band):
+    """Write the D2 ensemble's own quantiles, without recentering them."""
+    if band is None or band.lower is None or band.upper is None:
+        return []
+    future = band.lower.index > band.received.floor("min")
+    return bound_points(band.lower.loc[future], band.upper.loc[future], band, band.received, "d2")
+
+
 def points(predicted, now, bands, weather_models=None):
     """Center the ensemble deviations on the combined forecast."""
     remaining = predicted.index[predicted.index > now.floor("min")]
-    issued = int(now.timestamp())
     result = []
     ordered = [choice for choice in weather_choices(FORECAST["weather_model"]) if choice in bands]
     available_bands = [(MODELS[choice], bands[choice]) for choice in ordered]
@@ -156,14 +194,6 @@ def points(predicted, now, bands, weather_models=None):
         power = predicted.loc[selected]
         lower = (power - below).clip(lower=0)
         upper = power + above
-        available = lower.notna() & upper.notna()
-        for stamp, row in power.iterrows():
-            for scope in row.index[available.loc[stamp]]:
-                result.append(line("forecast_band", {"scope": scope, "model": "prognose"},
-                    {"lower_w": float(lower.at[stamp, scope]), "upper_w": float(upper.at[stamp, scope]),
-                     "percentile": FORECAST["band_percentile"], "issued_s": issued,
-                     "weather_model": band.model, "weather_interval_min": band.step,
-                     "ensemble_members": band.members,
-                     "ensemble_issued_s": int((band.run or band.received).timestamp())}, stamp))
+        result.extend(bound_points(lower, upper, band, now, "prognose"))
         remaining = remaining.difference(selected)
     return result

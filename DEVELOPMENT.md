@@ -161,6 +161,8 @@ The daily yield panel reads up to four InfluxQL tables with distinct field alias
 
 The error chart calculates `100 × (mean forecast − mean measurement) / mean measurement` for each display window using pairs with a 15-minute lead time. The query follows the output field mapping and uses measurements above zero. Weather forecasts and bounds use `first()` in the configured weather interval to avoid pulling in intermediate points from an older, finer resolution.
 
+`forecast_band.d2_points()` writes the standalone D2 ensemble under `model=d2`. The worker interpolates each member's PV power to the configured weather output grid before calculating the quantiles. The first target is the next output interval after receipt. The combined band uses `model=prognose` in the same measurement and is calculated in `forecast_band.points()`. The worker also requests the D2 ensemble separately when the selected chain omits it.
+
 ## 7. Web interface and HTTP API
 
 When HTTP Basic authentication is enabled, all routes require the configured username and password. The default username is `admin`. POST requests use JSON. The server checks the browser origin to reject requests from other sites. The configuration response indicates whether a password or token is stored. An empty field retains a saved secret if the version, URL and username or organisation still match.

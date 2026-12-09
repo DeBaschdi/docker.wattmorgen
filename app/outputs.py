@@ -181,8 +181,10 @@ def grafana_dashboard(cfg):
         ("PV-Leistung", [("forecast","w","Kombinierte Prognose","prognose"),
             ("clear_power","w","Schönwetterprofil","klar"),
             ("weather_power","w","ICON-D2 ohne Livekorrektur","d2"),
-            ("forecast_band","lower_w","Untere Prognosegrenze","prognose"),
-            ("forecast_band","upper_w","Obere Prognosegrenze","prognose"),
+            ("forecast_band","lower_w","Kombiniert · Untere Prognosegrenze","prognose"),
+            ("forecast_band","upper_w","Kombiniert · Obere Prognosegrenze","prognose"),
+            ("forecast_band","lower_w","ICON-D2 · Untere Prognosegrenze","d2"),
+            ("forecast_band","upper_w","ICON-D2 · Obere Prognosegrenze","d2"),
             ("actual","w","Gemessen","ist")]),
         ("Grundlage des Schönwetterprofils", [
             ("clear_power","calculated_pct","Berechnet (%)","klar"),
@@ -247,8 +249,8 @@ def grafana_dashboard(cfg):
                        "options":{"tooltip":{"mode":"multi"},"legend":{"showLegend":True,"placement":"bottom","displayMode":"list"}}}
         if title == "PV-Leistung" and (not custom or "forecast_band" in output["series"]):
             panel["description"] = (
-                "Beide Grenzen zeigen die Wetterspanne um die kombinierte Prognose. "
-                "Die Modellfolge entspricht der Auswahl unter Wettermodell."
+                "Die kombinierten Grenzen folgen der Leistungsprognose mit Livekorrektur. "
+                "Die ICON-D2-Grenzen stammen aus dem D2-Ensemble ohne Livekorrektur."
             )
         if daily:
             panel.update(

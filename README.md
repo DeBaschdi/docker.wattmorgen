@@ -32,7 +32,7 @@ Wattmorgen is a self-hosted Docker service for solar power (W or kW) and daily e
 - **Estimate clear-sky output for up to a year ahead.** Each string starts with a profile calculated from its rated capacity, orientation and tilt. Wattmorgen can start forecasting as soon as the installation is configured.
 - **Learn recurring shade.** Wattmorgen uses historical string power to learn when buildings or other obstacles reduce output. It checks new measurements for usable sunny periods and updates the profile. You can override individual points or date ranges and retrain from the Web UI. Your corrections survive retraining.
 - **Forecast with weather data.** The country presets for Germany, Austria and Switzerland select from regional models based on coverage. Weather forecasts extend up to six days ahead where data is available. Model ensembles can show an uncertainty band around the combined forecast, such as P10–P90.
-- **Adjust the next hour with live measurements.** Recent inverter power readings adjust the near-term forecast as light conditions change. Later forecast hours use the weather models and the shade profile.
+- **Adjust the next hour with live measurements.** Recent inverter readings adjust the combined forecast as light conditions change. Wattmorgen stores the ICON-D2 forecast and its ensemble bounds separately, before live correction.
 - **Write to InfluxDB and display in Grafana.** Read and write using InfluxDB 1.x or 2.x independently. Export selected series with your own measurement names, fields, tags and units. Import the generated Grafana dashboard to view forecasts, daily yields, the profile's data sources and forecast errors.
 
 ## Screenshots

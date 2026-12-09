@@ -26,7 +26,7 @@ from weather_models import WEATHER_MODES
 SERIES = {
     "forecast": ("PV-Prognose", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
     "weather_power": ("ICON-D2 ohne Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
-    "forecast_band": ("Prognoseintervall", "laufzeit", "lower_w", "upper_w", "percentile", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s"),
+    "forecast_band": ("Prognoseintervalle · kombiniert und ICON-D2", "laufzeit", "lower_w", "upper_w", "percentile", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s"),
     "actual": ("Gemessene PV-Leistung", "laufzeit", "w"),
     "clear_power": ("Schönwetterpotenzial · Leistung", "laufzeit", "w", "issued_s", "calculated_pct", "learned_pct", "manual_pct"),
     "daily_forecast": ("PV-Prognose · Tagesertrag", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),

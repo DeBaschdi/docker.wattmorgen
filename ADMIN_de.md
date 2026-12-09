@@ -138,9 +138,9 @@ Im Standardformat schreibt der Dienst in die gewählte Prognose-Datenbank. Zeitr
 
 | Messreihe | Wichtige Felder | Inhalt |
 | --- | --- | --- |
-| `laufzeit.forecast` | `w`, `issued_s`, `weather_model`, `weather_interval_min` | Aktuelle Leistungsprognose |
-| `laufzeit.weather_power` | `w`, `issued_s`, `weather_model` | PV-Leistung aus ICON-D2 und Schattenprofil |
-| `laufzeit.forecast_band` | `lower_w`, `upper_w`, `percentile`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `issued_s` | Wetterspanne aus der verfügbaren Ensemblequelle um die kombinierte Prognose |
+| `laufzeit.forecast` | `w`, `issued_s`, `weather_model`, `weather_interval_min` | Kombinierte Leistungsprognose mit Livekorrektur bei verfügbaren Wechselrichterwerten. `model=prognose` |
+| `laufzeit.weather_power` | `w`, `issued_s`, `weather_model` | Deterministische ICON-D2-Leistungsprognose vor der Livekorrektur. `model=d2` |
+| `laufzeit.forecast_band` | `lower_w`, `upper_w`, `percentile`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `issued_s` | Grenzen der kombinierten Prognose bei `model=prognose` und direkte ICON-D2-Ensembleperzentile bei `model=d2` |
 | `laufzeit.actual` | `w` | Gemessene PV-Leistung |
 | `laufzeit.clear_power` | `w`, `issued_s` | Schönwetterpotenzial als Leistung |
 | `laufzeit.daily_forecast` | `kwh`, `issued_s`, `weather_model` | Wetterbasierter Tagesertrag bei vollständiger Wetterabdeckung |
@@ -151,7 +151,9 @@ Im Standardformat schreibt der Dienst in die gewählte Prognose-Datenbank. Zeitr
 | `daily` | `kwh` | Gemessener Tagesertrag und Referenzprognose vom Vortag |
 | `daily_scores` / `training` | `error_kwh` / Trainingsstatistiken | Tagesfehler sowie Umfang und Zeitraum des Profiltrainings |
 
-Der Zeitstempel bezeichnet die Zielzeit des Werts. `issued_s` enthält die Ausgabezeit als Unixsekunden. `scope` ist die String-ID oder `gesamt`, `model` unterscheidet `ist`, `prognose` und `klar`. `lead` enthält bei früheren Prognosen etwa `15m` oder `1d`.
+Der Zeitstempel bezeichnet die Zielzeit des Werts. `issued_s` enthält die Ausgabezeit in Unixsekunden. `scope` ist die String-ID oder `gesamt`. Der Tag `model` wählt die Prognosevariante aus. Archivierte Prognosestichproben enthalten beispielsweise `lead=15m` oder `lead=1d`.
+
+In `forecast_band` stehen `lower_w` und `upper_w` in Watt. Bei `percentile=10` entsprechen sie der unteren Grenze P10 und der oberen Grenze P90. `model=d2` liefert die unveränderten ICON-D2-Ensemblegrenzen. `model=prognose` liefert die Grenzen um die kombinierte Prognose, die bei verfügbaren Wechselrichterwerten die Livekorrektur enthält. `ensemble_issued_s` speichert die Startzeit des Ensemblelaufs in Unixsekunden oder die Abrufzeit, wenn die Quelle keine Startzeit liefert.
 
 ### Benutzerdefinierte Ausgabe
 
@@ -175,6 +177,8 @@ Im Bereich **InfluxDB-Ausgabe** kannst du das Grafana-Dashboard als JSON herunte
 Das Ersttraining liest die historische PV-Leistung für das Schönwetterprofil. Die Auswertung wächst mit den Prognosen und Messwerten, die Wattmorgen seit der Einrichtung speichert.
 
 ### Prognosegrenzen
+
+InfluxDB speichert beide Leistungsprognosen und beide Prognosebänder je String und für `scope=gesamt`. Die D2-Grenzen nutzen dasselbe Ausgaberaster wie die deterministische D2-Prognose. Der Einzelwert kann außerhalb des Bands liegen. Ein neuer Lauf aktualisiert ab dem nächsten eingestellten Ausgabeintervall die künftigen Zeitpunkte, für die er Daten liefert.
 
 Mit **Unteres Perzentil (%)** stellst du beide Grenzen ein. Der Standardwert 10 ergibt P10 und P90. Der Dienst berechnet je Ensemblemitglied einen PV-Verlauf mit derselben Verschattung. Er überträgt den Abstand der Quantile zum Ensemble-Median auf die kombinierte Prognose. Im RUC-Abschnitt stammt die direkte und diffuse Strahlung aus den 20 Originalmitgliedern des DWD, im Stundenraster. Temperatur und Wind stammen aus der deterministischen RUC-Prognose. Der Dienst prüft alle 15 Minuten auf Daten und lädt bereits verarbeitete GRIB-Werte desselben Laufs aus dem Arbeitsspeicher. Wenn RUC-Mitglieder für ein Intervall fehlen, können D2-, EU- oder Global-Ensembles die Grenzen liefern. Ohne Ensembleabdeckung fehlen die Grenzen. [DWD RUC-EPS](https://opendata.dwd.de/weather/nwp/v1/m/icon-d2-ruc-eps/) · [Open-Meteo Ensemble API](https://open-meteo.com/en/docs/ensemble-api)
 

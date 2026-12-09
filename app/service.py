@@ -400,6 +400,7 @@ def supervise():
                     elif name == "weather_ensemble":
                         bands.update(result)
                         needs_full_publish = True
+                        write(forecast_band.d2_points(result.get("d2")), POLICY)
                     elif name == "clear":
                         last_clear = result
                         next_check["clear"] = clock

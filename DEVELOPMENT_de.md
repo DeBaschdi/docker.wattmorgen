@@ -163,6 +163,8 @@ Das Tagesertragspanel liest bis zu vier InfluxQL-Tabellen mit eindeutigen Feldal
 
 Die Fehlerkurve berechnet je Anzeigefenster `100 × (Mittelwert der Prognose − Mittelwert der Messung) / Mittelwert der Messung` aus den Soll-Ist-Paaren mit 15 Minuten Vorlauf. Die Abfrage verwendet das konfigurierte Feldmapping und Messwerte über null. Wetterprognose und Grenzen werden mit `first()` im konfigurierten Wetterraster gelesen. Dadurch mischt die Anzeige bei einem früher feineren Ausgaberaster keine alten Zwischenpunkte ein.
 
+`forecast_band.d2_points()` schreibt das eigenständige D2-Band unter `model=d2`. Der Dienst interpoliert die PV-Leistung jedes Mitglieds auf das eingestellte Wetter-Ausgaberaster und ermittelt daraus die Perzentile. Der erste Zielzeitpunkt ist das nächste Ausgabeintervall nach dem Empfang. Für das kombinierte Band in derselben Messreihe berechnet `forecast_band.points()` weiterhin die Werte unter `model=prognose`. Der Dienst ruft das D2-Ensemble auch separat ab, wenn es in der gewählten Modellfolge fehlt.
+
 ## 7. WebUI und HTTP-Schnittstelle
 
 Bei aktivierter HTTP-Basic-Authentifizierung verlangen alle Routen den konfigurierten Benutzer und das Kennwort. Standardmäßig heißt der Benutzer `admin`. POST-Anfragen verwenden JSON. Der Server prüft dabei den mitgesendeten Origin und blockiert Browseranfragen von fremden Sites. Die Konfigurationsantwort gibt an, ob ein Kennwort oder Token hinterlegt ist. Ein leeres Feld behält den vorhandenen Wert, wenn Version, URL und Benutzer beziehungsweise Organisation übereinstimmen.

@@ -24,7 +24,7 @@ import pandas as pd
 
 from weather_models import VARS, weather_choices
 from weather_models.dwd import DWD_MODEL, RUC_MODEL
-from forecast_band import EnsembleBand, ensemble_range, member_weather, points
+from forecast_band import EnsembleBand, d2_points, ensemble_range, member_weather, points
 from ruc_ensemble import load_irradiation
 import service
 
@@ -118,6 +118,24 @@ class ForecastBandTest(unittest.TestCase):
         self.assertEqual(weather_choices("auto_at")[:2], ("claef", "ruc"))
         self.assertEqual(weather_choices("auto_ch")[:2], ("ch1", "ch2"))
         self.assertEqual(points(predicted, now, {}), [])
+
+    def test_d2_quantiles_use_future_points_on_the_forecast_grid(self):
+        issued = pd.Timestamp("2026-06-15T12:00:00Z")
+        stamps = pd.date_range(issued - pd.Timedelta(minutes=15), periods=4, freq="15min")
+        member = pd.DataFrame({"ghi": [100] * len(stamps)}, index=stamps)
+        centers = stamps + pd.Timedelta(minutes=7.5)
+        east = pd.DataFrame({"east": [100., 100., 250., 400.], "west": [300.] * 4}, index=centers)
+        west = pd.DataFrame({"east": [300., 300., 450., 600.], "west": [100.] * 4}, index=centers)
+        with patch("forecast_band.predict", side_effect=[(None, east), (None, west)]), \
+                patch.dict("forecast_band.FORECAST", weather_step=5, band_percentile=10):
+            band = ensemble_range([member, member], "icon_d2", 15, issued, {}, 10)
+            rows = d2_points(band)
+        self.assertTrue(all(row.tags["model"] == "d2" for row in rows))
+        first = int((issued + pd.Timedelta(minutes=5)).timestamp())
+        self.assertEqual(min(row.timestamp for row in rows), first)
+        row = next(row for row in rows if row.timestamp == first and row.tags["scope"] == "east")
+        self.assertEqual((row.fields["lower_w"], row.fields["upper_w"]), (120., 280.))
+        self.assertEqual(row.fields["issued_s"], int(issued.timestamp()))
 
     def test_ruc_bounds_follow_the_ruc_weather_and_fill_gaps_from_d2(self):
         now = pd.Timestamp("2026-06-15T10:00:00Z")
