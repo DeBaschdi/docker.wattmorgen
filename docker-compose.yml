@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+services:
+  pv-prognose:
+    image: ${PV_IMAGE:-debaschdi/wattmorgen:latest}
+    restart: unless-stopped
+    ports:
+      - "${PV_SETUP_BIND:-127.0.0.1}:${PV_SETUP_PORT:-8090}:8090"
+    env_file: .env
+    environment:
+      PV_SETUP_PORT: "8090"
+    volumes:
+      - forecast-data:/state
+volumes:
+  forecast-data:

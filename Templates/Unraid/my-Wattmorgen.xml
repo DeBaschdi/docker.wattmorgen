@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+Copyright (C) 2026 Bastian Kleinschmidt
+SPDX-License-Identifier: AGPL-3.0-only
+
+This file is part of Wattmorgen.
+
+Wattmorgen is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 of the License.
+
+Wattmorgen is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+<Container version="2">
+  <Name>wattmorgen</Name>
+  <Repository>debaschdi/wattmorgen:latest</Repository>
+  <Registry>https://hub.docker.com/r/debaschdi/wattmorgen</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support/>
+  <Project>https://github.com/DeBaschdi/docker.wattmorgen</Project>
+  <Overview>PV-Leistungs- und Ertragsprognose für bis zu 16 Strings mit Wetterdaten und optionalem Training aus InfluxDB.</Overview>
+  <Category>Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8090]/</WebUI>
+  <TemplateURL/>
+  <Icon>https://raw.githubusercontent.com/DeBaschdi/docker.wattmorgen/main/docs/assets/wattmorgen-icon.png</Icon>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <Config Name="WebUI" Target="8090" Default="8090" Mode="tcp" Description="Host-Port für die Einrichtungsseite" Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Konfiguration und Modelle" Target="/state" Default="/mnt/user/appdata/wattmorgen" Mode="rw" Description="Persistenter Ordner für Konfiguration, Profile und Prüfarchiv" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/wattmorgen</Config>
+  <Config Name="UID" Target="USER_ID" Default="99" Mode="" Description="Benutzer-ID des Diensts" Type="Variable" Display="always" Required="true" Mask="false">99</Config>
+  <Config Name="GID" Target="GROUP_ID" Default="100" Mode="" Description="Gruppen-ID des Diensts" Type="Variable" Display="always" Required="true" Mask="false">100</Config>
+  <Config Name="Zeitzone" Target="TIMEZONE" Default="Europe/Berlin" Mode="" Description="IANA-Zeitzone für den Container und Vorgabe bei der Ersteinrichtung" Type="Variable" Display="always" Required="true" Mask="false">Europe/Berlin</Config>
+  <Config Name="Anmeldung aktiv" Target="PV_SETUP_AUTH" Default="true" Mode="" Description="HTTP Basic für die WebUI. Erlaubte Werte sind true und false." Type="Variable" Display="advanced" Required="true" Mask="false">true</Config>
+  <Config Name="WebUI-Benutzer" Target="PV_SETUP_USERNAME" Default="admin" Mode="" Description="Benutzername für die Anmeldung an der WebUI" Type="Variable" Display="advanced" Required="true" Mask="false">admin</Config>
+  <Config Name="WebUI-Kennwort" Target="PV_SETUP_PASSWORD" Default="" Mode="" Description="Kennwort für die WebUI bei aktiver Anmeldung" Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Erlaubte Einbettungs-Origins" Target="PV_SETUP_FRAME_ORIGINS" Default="" Mode="" Description="Optionale HTTP(S)-Origins für die Einbettung, getrennt durch Leerzeichen" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+</Container>

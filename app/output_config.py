@@ -1,0 +1,140 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+
+"""Validation and naming for configurable InfluxDB output."""
+import re
+
+from settings import connection, numeric, same_influx, text
+from weather_models import WEATHER_MODES
+
+# Names under which the service stores data for its own evaluation.
+SERIES = {
+    "forecast": ("PV-Prognose", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
+    "weather_power": ("ICON-D2 ohne Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
+    "forecast_band": ("Prognoseintervall", "laufzeit", "lower_w", "upper_w", "percentile", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s"),
+    "actual": ("Gemessene PV-Leistung", "laufzeit", "w"),
+    "clear_power": ("Schönwetterpotenzial · Leistung", "laufzeit", "w", "issued_s", "calculated_pct", "learned_pct", "manual_pct"),
+    "daily_forecast": ("PV-Prognose · Tagesertrag", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
+    "clear_daily": ("Schönwetterpotenzial · Tagesertrag", "laufzeit", "kwh", "issued_s"),
+    "forecast_runs": ("Frühere Kurzfristprognosen", "laufzeit", "w", "issued_s", "source_issued_s", "weather_model", "weather_interval_min"),
+    "day_ahead": ("Frühere Tagesprognosen", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
+    "daily": ("Gemessener Tagesertrag und Referenzprognose", None, "kwh", "issued_s"),
+    "scores": ("Abweichung der Kurzfristprognose", "laufzeit", "abs_error_w", "sq_error_w", "predicted_w", "actual_w"),
+    "daily_scores": ("Abweichung beim Tagesertrag", None, "error_kwh", "abs_error_kwh"),
+    "training": ("Trainingsstatistik", None, "training_periods", "training_minutes", "training_days",
+                 "measured_calendar_days", "first_training_day", "last_training_day"),
+}
+TAGS = ("scope", "model", "lead")
+STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day"}
+INTEGER_FIELDS = {"percentile", "ensemble_members", "ensemble_issued_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
+                  "training_minutes", "training_days", "measured_calendar_days"}
+
+
+def integer(value, label, low, high):
+    converted = numeric(value,label,low,high)
+    if not converted.is_integer():
+        raise ValueError(f"{label}: ganze Zahl erwartet")
+    return int(converted)
+
+
+def forecast_options(value):
+    if not isinstance(value, dict):
+        raise ValueError("Ungültige Prognose-Einstellungen")
+    weather_model = value.get("weather_model","auto")
+    if weather_model not in WEATHER_MODES:
+        raise ValueError("Unbekanntes Wettermodell")
+    weather_step = integer(value.get("weather_step",5),"Prognoseauflösung",5,60)
+    clear_step = integer(value.get("clear_step",60),"Schönwetterauflösung",15,60)
+    if weather_step not in (5,15,30,60) or clear_step not in (15,30,60):
+        raise ValueError("Unzulässige Zeitauflösung")
+    return {
+        "clear_days":integer(value.get("clear_days",365),"Tage für Schönwetter",0,365),
+        "weather_days":integer(value.get("weather_days",1),"Tage für Wetterprognose",0,6),
+        "weather_model":weather_model,
+        "weather_step":weather_step,
+        "clear_step":clear_step,
+        "band_percentile":integer(value.get("band_percentile",10),"Unteres Perzentil",1,49),
+    }
+
+
+def name(value, label):
+    value=text(value,label,limit=120).strip()
+    if not value or value.lower() in {"time", "_field", "_measurement"}:
+        raise ValueError(f"{label}: Reservierter oder leerer InfluxDB-Name")
+    return value
+
+
+def normalized_export(value, source, sources, canonical_db, *, target=None):
+    if not isinstance(value,dict):
+        raise ValueError("Ungültige Ausgabe-Einstellungen")
+    custom = value.get("mode","standard")
+    if custom not in ("standard","custom"):
+        raise ValueError("Unbekanntes Ausgabeformat")
+    if custom == "standard":
+        return {"mode":"standard"}
+    separate = value.get("separate") is True
+    canonical = target or source
+    destination = connection(value.get("influx") or {},use_env=False) if separate else canonical
+    database = name(value.get("database",canonical_db),"Export-Datenbank")
+    # Explicitly qualify the retention policy to keep custom writes separate
+    # from internal data even when both use the same InfluxDB.
+    retention = name(value.get("retention","pv_export"),"Aufbewahrungsregel")
+    retention_days = integer(value.get("retention_days",365),"Aufbewahrung in Tagen",1,3650)
+    scope = value.get("scope","all")
+    watt, energy = value.get("power_unit","W"),value.get("energy_unit","kWh")
+    if scope not in ("all","total","strings") or watt not in ("W","kW") or energy not in ("Wh","kWh"):
+        raise ValueError("Ungültige Auswahl für Strings oder Einheiten")
+    aliases = {key:name(value.get("tags",{}).get(key,key),"Tag "+key) for key in TAGS}
+    if len(set(aliases.values())) != len(aliases):
+        raise ValueError("Tag-Namen der Ausgabe müssen eindeutig sein")
+    selected = value.get("series",{})
+    if not isinstance(selected,dict) or not set(selected).issubset(SERIES):
+        raise ValueError("Unbekannte Messreihe in der Ausgabe")
+    plans={}
+    used={}
+    for key, entry in selected.items():
+        if not isinstance(entry,dict):
+            raise ValueError("Ungültige Feldzuordnung")
+        if entry.get("enabled") is False:
+            continue
+        _,_,*fields=SERIES[key]
+        measurement=name(entry.get("measurement",key),"Messreihe")
+        if measurement.startswith("#") or measurement == "pv_output_test":
+            raise ValueError(f"{measurement}: reservierter Messreihenname")
+        aliases_fields={field:name(entry.get("fields",{}).get(field,field),"Feld "+field) for field in fields}
+        current=list(aliases_fields.values())
+        if len(set(current)) != len(current) or set(current)&set(aliases.values()):
+            raise ValueError(f"Felder und Tags in {measurement} müssen eindeutig heißen")
+        seen=used.setdefault(measurement,set())
+        if set(current)&seen:
+            raise ValueError(f"Zwei Ausgaben würden dasselbe Feld in {measurement} beschreiben")
+        seen.update(current)
+        plans[key]={"enabled":True,"measurement":measurement,"fields":aliases_fields}
+    if not plans:
+        raise ValueError("Mindestens eine Datenreihe für die benutzerdefinierte Ausgabe auswählen")
+    if same_influx(destination, canonical) and database == canonical_db and retention in ("laufzeit","autogen"):
+        raise ValueError("Für die Ausgabe in derselben Datenbank eine eigene Aufbewahrungsregel wählen")
+    if same_influx(destination, source) and database in {item.get("db") for item in sources}:
+        raise ValueError("Für den Export eine andere Datenbank als die Messquelle wählen")
+    return {"mode":custom,"separate":separate,"influx":destination,"database":database,"retention":retention,
+            "retention_days":retention_days,"scope":scope,"power_unit":watt,"energy_unit":energy,
+            "tags":aliases,"series":plans}
+
+
+def metadata():
+    return {key:{"label":info[0],"fields":info[2:]} for key,info in SERIES.items()}

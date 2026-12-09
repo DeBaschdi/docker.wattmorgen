@@ -1,0 +1,263 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Read the learned minute profile and superimpose local manual corrections."""
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+from scipy.interpolate import PchipInterpolator
+
+from shade_settings import annual_day
+from start_profile import MINUTES_PER_QUARTER, physical_components, physical_power
+
+MINUTES = 1440
+MONTH_STARTS = np.array([0,31,60,91,121,152,182,213,244,274,305,335])
+FADE_MINUTES = 30
+TWILIGHT_EDGES = np.arange(-4,7.5,.5)
+TWILIGHT_MIDDLE = (TWILIGHT_EDGES[:-1]+TWILIGHT_EDGES[1:])/2
+
+
+def calendar_days(index, timezone):
+    local = index.tz_convert(timezone)
+    return MONTH_STARTS[local.month.to_numpy() - 1] + local.day.to_numpy() - 1
+
+
+def solar_minutes(sun, longitude):
+    utc = sun.index.tz_convert("UTC")
+    minutes = utc.hour.to_numpy()*60 + utc.minute.to_numpy() + utc.second.to_numpy()/60
+    return (minutes + 4*longitude + sun["equation_of_time"].to_numpy()) % MINUTES
+
+
+def learned_power(sun, tiles, position, timezone, twilight=None):
+    days = calendar_days(sun.index, timezone)
+    solar = solar_minutes(sun, position.longitude)
+    minute = solar - .5
+    left = np.floor(minute).astype(int) % MINUTES
+    fraction = minute - np.floor(minute)
+    power = tiles[days,left] * (1-fraction) + tiles[days,(left+1)%MINUTES] * fraction
+    elevation = sun["elevation"].to_numpy()
+    power = np.where(elevation > 0, power, 0)
+    if twilight is None:
+        return power
+    twilight = np.asarray(twilight,dtype=float)
+    use = elevation < 7
+    adjacent = np.interp(elevation[use],TWILIGHT_MIDDLE,np.arange(len(TWILIGHT_MIDDLE)))
+    left = np.floor(adjacent).astype(int)
+    right = (left+1).clip(max=len(TWILIGHT_MIDDLE)-1)
+    frac = adjacent-left
+    dawn = (solar[use]>=720).astype(int)
+    sampled = twilight[days[use],dawn,left]*(1-frac)+twilight[days[use],dawn,right]*frac
+    weight = ((elevation[use]-4)/3).clip(0,1)
+    daylight_ramp = ((elevation[use]+4)/.75).clip(0,1)
+    power[use] = sampled*daylight_ramp*(1-weight)+power[use]*weight
+    return power
+
+
+def anchor_times(day, points, timezone):
+    midnights = pd.DatetimeIndex([f'{day} {point["time"]}' for point in points])
+    return midnights.tz_localize(timezone, ambiguous=False, nonexistent="NaT").tz_convert("UTC")
+
+
+def adjustment_knots(minutes, deltas, *, connect=False):
+    # Connect nearby anchors. Longer gaps revert to the learned profile.
+    knots = []
+    for index, (minute, delta) in enumerate(zip(minutes, deltas)):
+        if index == 0 or (not connect and minute - minutes[index-1] > 2*FADE_MINUTES):
+            knots.append((minute-FADE_MINUTES, 0))
+        knots.append((minute, delta))
+        if index == len(minutes)-1 or (not connect and minutes[index+1]-minute > 2*FADE_MINUTES):
+            knots.append((minute+FADE_MINUTES, 0))
+    return np.asarray(knots).T
+
+
+def apply_overrides(sun, position, timezone, base, anchors_for, twilight, overrides, *, connect=False):
+    if not overrides or sun.empty:
+        return base
+    local = sun.index.tz_convert(timezone)
+    days = local.date
+    corrected = base.copy()
+    earliest = TWILIGHT_EDGES[0] if twilight is not None else 0
+    for day in pd.unique(days):
+        points = overrides.get(day.strftime("%m-%d"), ())
+        if not points:
+            continue
+        times = anchor_times(day, points, timezone)
+        usable = ~times.isna()
+        valid_times = times[usable]
+        if valid_times.empty:
+            continue
+        anchor_sun = position.get_solarposition(valid_times)
+        anchor_power = anchors_for(anchor_sun)
+        minutes = np.array([int(p["time"][:2])*60 + int(p["time"][3:]) for p in points])[usable]
+        requested = np.array([p["w"] for p in points])[usable]
+        # At night corrections cannot create solar generation.
+        daylight = anchor_sun["elevation"].to_numpy() > earliest
+        if not daylight.any():
+            continue
+        positions, offsets = adjustment_knots(minutes[daylight], (requested-anchor_power)[daylight], connect=connect)
+        same_day = days == day
+        clock = local[same_day]
+        coordinates = clock.hour*60 + clock.minute + clock.second/60
+        if connect:
+            delta = np.nan_to_num(PchipInterpolator(positions, offsets, extrapolate=False)(coordinates))
+        else:
+            delta = np.interp(coordinates, positions, offsets, left=0, right=0)
+        corrected[same_day] = np.maximum(0, base[same_day] + delta)
+    return np.where(sun["elevation"].to_numpy() > earliest,corrected,base)
+
+
+def period_points(periods):
+    result = {}
+    for period in periods:
+        start = annual_day(period["first"])
+        span = (annual_day(period["last"]) - start) % 366
+        for elapsed in range(span + 1):
+            month_day = (date(2000, 1, 1) + timedelta(days=(start + elapsed) % 366)).strftime("%m-%d")
+            fraction = elapsed / span
+            points = []
+            for first, last in zip(period["at_start"], period["at_end"]):
+                minutes = [int(point["time"][:2])*60 + int(point["time"][3:]) for point in (first, last)]
+                minute = int(np.floor(minutes[0] + fraction*(minutes[1] - minutes[0]) + .5))
+                power = first["w"] + fraction*(last["w"] - first["w"])
+                points.append({"time": f"{minute//60:02d}:{minute%60:02d}", "w": power})
+            result[month_day] = points
+    return result
+
+
+def model_entries(config, profile):
+    learned = profile.get("strings", {})
+    return {source["id"]: {**learned.get(source["id"], {}),
+                           "geometry": source.get("geometry")}
+            for source in config["strings"] if source.get("geometry") or source["id"] in learned}
+
+
+def learned_fraction(sun, model, position, timezone):
+    tiles = model.get("tiles", {})
+    if "power_w" not in tiles:
+        return np.zeros(len(sun))
+    if not model.get("geometry") or "coverage_pct" not in tiles:
+        return np.ones(len(sun))
+    coverage = np.asarray(tiles["coverage_pct"], dtype=float)
+    days = calendar_days(sun.index, timezone)
+    quarter = solar_minutes(sun, position.longitude) / MINUTES_PER_QUARTER - .5
+    left = np.floor(quarter).astype(int).clip(0, coverage.shape[1]-1)
+    frac = (quarter - left).clip(0, 1)
+    right = (left+1).clip(max=coverage.shape[1]-1)
+    return (coverage[days, left]*(1-frac) + coverage[days, right]*frac) / 100
+
+
+def baseline(sun, model, position, timezone, calculated, weight):
+    tiles = model.get("tiles", {})
+    if "power_w" not in tiles:
+        return calculated.to_numpy()
+    learned = learned_power(sun, np.asarray(tiles["power_w"]), position, timezone, tiles.get("twilight_w"))
+    if calculated is None:
+        return learned
+    return learned*weight + calculated.to_numpy()*(1-weight)
+
+
+def weather_power(value, clear_beam, clear_diffuse, beam, diffuse):
+    """Apply local shade to direct sunlight before reducing diffuse light."""
+    clear_total = clear_beam + clear_diffuse
+    # A deficit in measured clear-sky power first removes direct sunlight.
+    # Keep measured surplus in proportion to roof irradiance. Cap its own
+    # scaling to keep a tiny clear-sky denominator from amplifying it at dawn.
+    surplus = (value - clear_total).clip(lower=0)
+    surplus_share = (beam + diffuse).div(clear_total.where(clear_total > 0)).clip(0, 1)
+    remaining_diffuse = value.clip(upper=clear_diffuse)
+    beam_share = (value - remaining_diffuse).div(clear_beam.where(clear_beam > 0))
+    diffuse_share = remaining_diffuse.div(clear_diffuse.where(clear_diffuse > 0))
+    return (beam * beam_share.clip(0, 1).fillna(1)
+            + diffuse * diffuse_share.clip(0, 1).fillna(1)
+            + surplus * surplus_share.fillna(0))
+
+
+def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None):
+    """Return clear power, weather power and the two fractions of its basis."""
+    roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
+    if weather is None:
+        calculated = physical_power(sun, position, roofs)
+    else:
+        clear_beam, clear_diffuse = physical_components(sun, position, roofs)
+        beam, diffuse = physical_components(sun, position, roofs, weather)
+        calculated = clear_beam + clear_diffuse
+
+    clear, expected, learned, manual = {}, {}, {}, {}
+    for scope, model in models.items():
+        weight = learned_fraction(sun, model, position, timezone)
+        roof_power = calculated.get(scope)
+        base = baseline(sun, model, position, timezone, roof_power, weight)
+        correction = (overrides or {}).get(scope)
+        recurring = period_points((periods or {}).get(scope, []))
+        twilight = model.get("tiles", {}).get("twilight_w")
+        value = base
+        if correction or recurring:
+            def at_anchors(anchor_sun):
+                watts = physical_power(anchor_sun, position, roofs).get(scope)
+                support = learned_fraction(anchor_sun, model, position, timezone)
+                return baseline(anchor_sun, model, position, timezone, watts, support)
+
+            def with_periods(anchor_sun):
+                return apply_overrides(anchor_sun, position, timezone, at_anchors(anchor_sun),
+                                       at_anchors, twilight, recurring, connect=True)
+
+            value = apply_overrides(sun, position, timezone, base, at_anchors, twilight, recurring, connect=True)
+            value = apply_overrides(sun, position, timezone, value, with_periods, twilight, correction)
+        delta = value - base
+        changed = np.abs(delta) >= .05
+        clear[scope] = value
+        learned[scope] = np.where(changed, 0, weight*100)
+        manual[scope] = changed.astype(float)*100
+        if weather is not None:
+            expected[scope] = weather_power(pd.Series(value, index=sun.index),
+                                            clear_beam[scope], clear_diffuse[scope],
+                                            beam[scope], diffuse[scope])
+    return tuple(pd.DataFrame(values, index=sun.index) for values in (
+        clear, expected if weather is not None else clear, learned, manual))
+
+
+def preview(profile, config, scope, day, points, periods=None):
+    import pvlib
+    timezone = config["timezone"]
+    start = pd.Timestamp(day).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
+    end = (pd.Timestamp(day)+pd.Timedelta(days=1)).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
+    position = pvlib.location.Location(config["latitude"], config["longitude"], tz="UTC",
+                                       altitude=config["elevation_m"])
+    times = pd.date_range(start, end, freq="1min", inclusive="left").tz_convert("UTC")
+    sun = position.get_solarposition(times)
+    models = model_entries(config, profile)
+    if scope not in models:
+        raise ValueError("Für diesen String ist noch kein gelerntes Schattenprofil verfügbar.")
+    anchors = anchor_times(day, points, timezone) if points else times[:0]
+    if anchors.isna().any():
+        raise ValueError("Eine Uhrzeit entfällt an diesem Tag durch die Zeitumstellung.")
+    model = models[scope]
+    if points:
+        anchor_sun = position.get_solarposition(anchors)
+        twilight = model.get("tiles", {}).get("twilight_w")
+        earliest = TWILIGHT_EDGES[0] if twilight is not None else 0
+        night = (anchor_sun["elevation"] <= earliest).to_numpy()
+        if any(is_night and point["w"] > 0 for is_night, point in zip(night, points)):
+            raise ValueError("Außerhalb der Dämmerung gilt 0 W.")
+    base, _, _, _ = power_curves(sun, models, position, timezone)
+    corrected, _, learned, manual = power_curves(
+        sun, models, position, timezone, {scope: {day.strftime("%m-%d"): points}}, periods={scope: periods or []})
+    local_times = times.tz_convert(timezone)
+    return [[timestamp.strftime("%H:%M"), round(a, 1), round(b, 1), round(c, 1), round(d, 1)]
+            for timestamp, a, b, c, d in zip(
+                local_times, base[scope], corrected[scope], learned[scope], manual[scope])]

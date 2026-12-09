@@ -1,0 +1,7 @@
+SPDX-FileCopyrightText: Natural Earth contributors
+SPDX-License-Identifier: PDDL-1.0
+
+Simplified country boundary data for DE, AT and CH from Natural Earth via geo-countries.
+https://github.com/datasets/geo-countries/tree/72f7d8069cbeef76757b3a49a1c38f8a7b5b5fd0
+Natural Earth places its original data in the public domain. The converted dataset is
+dedicated to the public domain under PDDL-1.0. See ../../LICENSES/PDDL-1.0.txt.

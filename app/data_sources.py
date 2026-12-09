@@ -1,0 +1,311 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Data access for the local PV forecast. All internal times are UTC."""
+import json
+import logging
+import os
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+import pandas as pd
+
+STATE = Path(os.environ.get("PV_STATE", "/state"))
+APP = Path(__file__).parent
+from settings import canonical_influx, load, quoted, tag_filter, influx_query
+from outputs import Point, map_output, write_points
+from weather_models import MODELS, VARS, weather_choices
+
+SETTINGS = load()
+CONNECTION = SETTINGS["influx"]
+DESTINATION = canonical_influx(SETTINGS)
+CFG = {key:value for key,value in SETTINGS.items() if key not in ("influx","export","shade_overrides","shade_periods","output_influx")}
+EXPORT = SETTINGS["export"]
+FORECAST = CFG["forecast"]
+INFLUX = (CONNECTION or DESTINATION)["url"]
+DB = CFG["output_db"]
+STRINGS = CFG["strings"]
+MEASURED = [spec for spec in STRINGS if "db" in spec]
+FORECAST_GRID = CFG["forecast_weather_grid"]
+ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
+WEATHER_COLUMNS = dict(zip(VARS.split(","), ["ghi", "dni", "dhi", "temp", "wind"]))
+TZ = CFG["timezone"]
+
+
+def get_json(url, params, timeout=30):
+    request = Request(url + "?" + urlencode(params), headers={"User-Agent": "PV-Prognose/1.0"})
+    with urlopen(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+def query(database, statement, precision="s", *, output=None):
+    link = DESTINATION if (database==DB if output is None else output) else CONNECTION
+    return influx_query(link, statement, db=database, precision=precision, timeout=60)
+
+def frame(database, statement, precision="s", *, output=None):
+    series = query(database, statement, precision, output=output)
+    if not series:
+        return pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC"))
+    points = []
+    for item in series:
+        part = pd.DataFrame(item["values"], columns=item["columns"])
+        for key, value in item.get("tags", {}).items():
+            part[key] = value
+        points.append(part)
+    data = pd.concat(points, ignore_index=True)
+    data.index = pd.to_datetime(data.pop("time"), unit=precision, utc=True)
+    return data.sort_index()
+
+
+def time_filter(start, end):
+    return f"time >= {int(start.timestamp())}s AND time < {int(end.timestamp())}s"
+
+
+def actual(start, end, interval="1m", train=False):
+    groups = {}
+    for spec in MEASURED:
+        key = (spec["db"],spec["measurement"],spec["tag"],spec["tag_value"])
+        groups.setdefault(key,[]).append(spec)
+    frames = []
+    for (db,measurement,tag,tag_value), specs in groups.items():
+        selectors = [f'mean({quoted(spec["field"])}) AS {quoted(spec["id"])}' for spec in specs]
+        if train:
+            selectors.extend(f'count({quoted(spec["field"])}) AS {quoted("count_"+spec["id"])}' for spec in specs)
+        where = time_filter(start,end)
+        if filter_value := tag_filter(specs[0]):
+            where += " AND " + filter_value
+        data = frame(db, f'SELECT {",".join(selectors)} FROM {quoted(measurement)} WHERE {where} GROUP BY time({interval}) fill(none)', output=False)
+        for spec in specs:
+            if spec["unit"]=="kW" and spec["id"] in data:
+                data[spec["id"]] *= 1000
+        frames.append(data)
+    desired = [s["id"] for s in STRINGS]
+    if train:
+        desired.extend(f"count_{s['id']}" for s in STRINGS)
+    if train:
+        ac_groups = {}
+        for spec in MEASURED:
+            if "inverter_limit_w" in spec:
+                key = (spec["db"],spec["ac_measurement"],spec["ac_field"])
+                ac_groups.setdefault(key,[]).append(spec["id"])
+        for (db,measurement,field), ids in ac_groups.items():
+            where = time_filter(start,end)
+            values = frame(db, f'SELECT max({quoted(field)}) AS "watts" FROM {quoted(measurement)} WHERE {where} GROUP BY time({interval}) fill(none)', output=False)
+            frame_ac = pd.DataFrame({"ac_"+scope:values.get("watts") for scope in ids},index=values.index)
+            frames.append(frame_ac)
+            desired.extend("ac_"+scope for scope in ids)
+    if not frames:
+        return pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC"), columns=desired, dtype=float)
+    return pd.concat(frames,axis=1).sort_index().reindex(columns=desired)
+
+
+def atomic_json(path, data):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, allow_nan=False)
+    temporary.replace(path)
+
+
+def weather_params():
+    return {"latitude": CFG["latitude"], "longitude": CFG["longitude"], "elevation": CFG["elevation_m"],
+            "timezone": "UTC", "timeformat": "unixtime", "wind_speed_unit": "ms"}
+
+
+def as_weather(records, interval):
+    data = pd.DataFrame(records).rename(columns={**WEATHER_COLUMNS, "snow_depth": "snow"})
+    if data.empty:
+        raise ValueError("Keine Wetterdaten geliefert")
+    data.index = pd.to_datetime(data.pop("time"), unit="s", utc=True) - interval / 2
+    return data.sort_index().astype(float)
+
+
+WEATHER_META = ["weather_model","weather_interval_min"]
+HOURLY_EXTRAS = ("relative_humidity_2m,dew_point_2m,cloud_cover,cloud_cover_low,cloud_cover_mid,"
+                 "cloud_cover_high,weather_code,precipitation,temperature_2m,wind_speed_10m,"
+                 "pressure_msl,sunshine_duration,snow_depth")
+
+
+def weather_from_snapshot(snapshot, first, stop):
+    params = snapshot["parameters"]
+    model = params["models"]
+    step = 15 if "minutely_15" in params else 60
+    response = snapshot["response"]
+    hourly=pd.DataFrame(response["hourly"]).rename(columns={"relative_humidity_2m":"rh","cloud_cover_low":"low_cloud"})
+    hourly.index=pd.to_datetime(hourly.pop("time"),unit="s",utc=True)
+    if step==15:
+        weather=as_weather(response["minutely_15"],pd.Timedelta(minutes=15))
+        times=weather.index.union(hourly.index)
+        humidity=hourly[["rh","low_cloud"]].reindex(times).sort_index().interpolate(method="time",limit_area="inside")
+        weather=weather.join(humidity.reindex(weather.index))
+    else:
+        # Hourly irradiance is an average for the preceding hour. Repeat its
+        # value in four quarters without extrapolating past the final hour.
+        hourly_weather=hourly.rename(columns=WEATHER_COLUMNS)[["ghi","dni","dhi","temp","wind","rh","low_cloud"]]
+        values=[hourly_weather.set_axis(hourly_weather.index-pd.Timedelta(minutes=minute))
+                for minute in (52.5,37.5,22.5,7.5)]
+        weather=pd.concat(values).sort_index()
+    weather=weather.loc[(weather.index>=first)&(weather.index<stop)].dropna(subset=list(WEATHER_COLUMNS.values()))
+    return weather.assign(weather_model=model,weather_interval_min=step)
+
+
+def forecast_run(params, model, requested_days, first, stop):
+    query_params = {**params,"models":model.api_model,
+                    "forecast_days":max(2,min(model.max_days,requested_days+2)),"past_days":1}
+    if model.step==15:
+        query_params.update(minutely_15=VARS,hourly=HOURLY_EXTRAS)
+    else:
+        query_params["hourly"] = HOURLY_EXTRAS+","+ ",".join(VARS.split(",")[:3])
+    requested=pd.Timestamp.now(tz="UTC")
+    response=model.forecast(query_params,timeout=30)
+    received=pd.Timestamp.now(tz="UTC")
+    raw={"requested_at":requested.isoformat(),"received_at":received.isoformat(),
+         "provider":model.endpoint,"parameters":query_params,"response":response}
+    return weather_from_snapshot(raw, first, stop),raw
+
+
+def live_weather(include_snapshot=False, *, comparison=False, model=None):
+    params=weather_params()
+    if not comparison:
+        params.update(latitude=FORECAST_GRID["latitude"],longitude=FORECAST_GRID["longitude"],
+                      elevation=FORECAST_GRID["elevation_m"],cell_selection="nearest")
+    days=1 if comparison else FORECAST["weather_days"]
+    method="d2" if comparison else model or FORECAST["weather_model"]
+    current=pd.Timestamp.now(tz=TZ).normalize()
+    first=current.tz_convert("UTC")-pd.Timedelta(minutes=30)
+    stop=(current+pd.DateOffset(days=days+1)).tz_convert("UTC")+pd.Timedelta(minutes=30)
+    required=pd.date_range(first+pd.Timedelta(minutes=7.5),stop,freq="15min",inclusive="left")
+    choices = weather_choices(method)
+    weather=None
+    raw=None
+    extras=[]
+    for choice in choices:
+        try:
+            values, snapshot=forecast_run(params,MODELS[choice],days,first,stop)
+        except (OSError,ValueError,KeyError) as error:
+            if len(choices)==1:
+                raise
+            logging.warning("%s: Wetterabruf fehlgeschlagen: %s",MODELS[choice].label,error)
+            continue
+        if values.empty:
+            continue
+        if weather is None:
+            weather,raw=values,snapshot
+        else:
+            weather=pd.concat([weather,values.loc[~values.index.isin(weather.index)]]).sort_index()
+            extras.append(snapshot)
+        if required.isin(weather.index).all():
+            break
+    if weather is None:
+        raise ValueError("Keine Wetterdaten für den gewählten Zeitraum")
+    if include_snapshot:
+        if extras:
+            raw["fallback_runs"]=extras
+        return weather,raw
+    return weather
+
+
+def archive_params(start, end):
+    return {**weather_params(), "start_date": start.date().isoformat(),
+            "end_date": (end - pd.Timedelta(seconds=1)).date().isoformat(),
+            "models": "era5_seamless"}
+
+
+def training_inputs(progress=lambda *_: None):
+    cache = STATE / "training"
+    cache.mkdir(exist_ok=True)
+    start = pd.Timestamp(CFG["train_from"], tz="UTC")
+    # ERA5 archive updates with a short lag. Only retrieve complete UTC days.
+    end = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=6)
+    if end <= start:
+        return pd.DataFrame(), pd.DataFrame()
+    periods = []
+    cursor = start
+    while cursor < end:
+        stop = min(end, cursor + pd.DateOffset(months=3))
+        periods.append((cursor, stop))
+        cursor = stop
+    pv_parts, weather_parts = [], []
+    missing_cloud = []
+    for number, (left, right) in enumerate(periods, 1):
+        complete = right == left + pd.DateOffset(months=3)
+        cache_id = left.strftime("%Y%m")
+        actual_path = cache / f"sma-{cache_id}.pkl"
+        weather_path = cache / f"era5-{cache_id}.json"
+        if complete and actual_path.exists():
+            pv = pd.read_pickle(actual_path)
+        else:
+            pv = actual(left, right, "15m", train=True)
+            if complete and not pv.empty:
+                tmp = actual_path.with_suffix(".tmp")
+                pv.to_pickle(tmp)
+                tmp.replace(actual_path)
+        if pv.empty:
+            continue
+        if complete and weather_path.exists():
+            weather = json.loads(weather_path.read_text())
+            if "cloud_cover" not in weather:
+                missing_cloud.append((weather_path, weather))
+        else:
+            params = {**archive_params(left, right), "hourly": VARS + ",snow_depth,cloud_cover"}
+            weather = get_json(ARCHIVE, params, timeout=60)["hourly"]
+            if complete:
+                atomic_json(weather_path, weather)
+        pv_parts.append(pv)
+        weather_parts.append(weather)
+        logging.info("Trainingsdaten %s bis %s · %s PV-Intervalle", left.date(), right.date(), len(pv))
+        progress(5 + int(22 * number / len(periods)),
+                 f"Historische PV- und Wetterdaten · Block {number} von {len(periods)}")
+    if missing_cloud:
+        progress(28, "Wolkenbedeckung aus dem Wetterarchiv ergänzen")
+        # Fill the additional variable in old cached quarters with one archive request.
+        first = min(rows["time"][0] for _, rows in missing_cloud)
+        last = max(rows["time"][-1] for _, rows in missing_cloud)
+        params = archive_params(pd.Timestamp(first, unit="s", tz="UTC"),
+                                pd.Timestamp(last + 3600, unit="s", tz="UTC"))
+        params["hourly"] = "cloud_cover"
+        archive = get_json(ARCHIVE, params, timeout=60)["hourly"]
+        cloud = dict(zip(archive["time"], archive["cloud_cover"]))
+        for path, rows in missing_cloud:
+            rows["cloud_cover"] = [cloud.get(stamp) for stamp in rows["time"]]
+            if not any(value is not None for value in rows["cloud_cover"]):
+                raise ValueError(f"Wolkenbedeckung im Wetterarchiv fehlt für {path.stem}")
+            atomic_json(path, rows)
+    if not pv_parts:
+        return pd.DataFrame(), pd.DataFrame()
+    actuals = pd.concat(pv_parts).sort_index()
+    actuals.index += pd.Timedelta(minutes=7, seconds=30)
+    weather = pd.concat([as_weather(rows, pd.Timedelta(hours=1)) for rows in weather_parts]).sort_index()
+    return actuals, weather
+
+
+def line(measurement, tags, fields, stamp):
+    return Point(measurement,tags,fields,int(stamp.timestamp()))
+
+
+def write(points, policy=None):
+    if not points:
+        return
+    write_points(DESTINATION,DB,policy,points)
+    if EXPORT["mode"] == "custom":
+        mapped = map_output(points,EXPORT)
+        if not mapped:
+            return
+        try:
+            write_points(EXPORT["influx"],EXPORT["database"],EXPORT["retention"],mapped,timeout=8)
+        except (OSError,ValueError,RuntimeError) as error:
+            logging.warning("Konfigurierter InfluxDB-Export fehlgeschlagen: %s",error)

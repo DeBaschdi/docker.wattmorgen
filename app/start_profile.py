@@ -1,0 +1,80 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Project direct and diffuse irradiance onto each roof."""
+import numpy as np
+import pandas as pd
+from pvlib import irradiance, pvsystem, temperature
+from scipy.ndimage import convolve1d
+
+QUARTERS = 96
+MINUTES_PER_QUARTER = 15
+CALENDAR_DAYS = 366
+
+
+def support_grid(samples):
+    """Use actual daylight minutes to measure nearby coverage for each quarter."""
+    by_slot = samples.assign(quarter=samples["minute"] // MINUTES_PER_QUARTER)
+    counts = by_slot.groupby(["calendar_day", "quarter"])["minute"].nunique()
+    grid = np.zeros((CALENDAR_DAYS, QUARTERS))
+    days, quarters = counts.index.get_level_values(0), counts.index.get_level_values(1)
+    grid[days, quarters] = counts >= 6
+    # Three well-covered calendar dates in the vicinity support the learned
+    # profile. The tapered seasonal window and time filter soften boundaries.
+    days_away = np.arange(-21, 22)
+    seasonal = (1 - abs(days_away) / 22) ** 2
+    coverage = convolve1d(grid, seasonal, axis=0, mode="wrap")
+    coverage = np.clip(coverage / 3, 0, 1)
+    return np.rint(convolve1d(coverage, [.15, .7, .15], axis=1, mode="nearest") * 100).astype(np.uint8)
+
+
+def physical_components(sun, position, parameters, weather=None):
+    """Return direct and diffuse electrical power, including reflected light."""
+    radiation = position.get_clearsky(sun.index, solar_position=sun) if weather is None else weather
+    ambient = 20 if weather is None else weather["temp"].fillna(20)
+    wind = 1 if weather is None else weather["wind"].fillna(1).clip(lower=0)
+    power = {}
+    beam_fraction = {}
+    groups = {}
+    for scope, roof in parameters.items():
+        radiation_on_roof = irradiance.get_total_irradiance(
+            roof["tilt"], roof["azimuth"], sun["apparent_zenith"], sun["azimuth"],
+            radiation["dni"].clip(lower=0), radiation["ghi"].clip(lower=0),
+            radiation["dhi"].clip(lower=0),
+        )
+        poa = radiation_on_roof["poa_global"].clip(lower=0)
+        cell = temperature.faiman(poa, ambient, wind)
+        dc = pvsystem.pvwatts_dc(poa, cell, roof["kwp"] * 1000, -.004)
+        power[scope] = (.96 * dc).clip(lower=0).where(sun["elevation"] > 0, 0)
+        beam_fraction[scope] = radiation_on_roof["poa_direct"].div(
+            poa.where(poa > 0)).fillna(0).clip(0, 1)
+        if group := roof.get("inverter"):
+            groups.setdefault(group, []).append(scope)
+    result = pd.DataFrame(power, index=sun.index)
+    for scopes in groups.values():
+        watts = parameters[scopes[0]]["ac_limit_w"]
+        total = result[scopes].sum(axis=1, min_count=len(scopes))
+        scale = watts / total.clip(lower=watts)
+        result[scopes] = result[scopes].mul(scale, axis=0)
+    beam = result * pd.DataFrame(beam_fraction, index=sun.index)
+    return beam, result - beam
+
+
+def physical_power(sun, position, parameters, weather=None):
+    """Return total calculated power on each roof."""
+    beam, diffuse = physical_components(sun, position, parameters, weather)
+    return beam + diffuse

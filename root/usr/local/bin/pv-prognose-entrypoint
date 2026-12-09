@@ -1,0 +1,52 @@
+#!/bin/sh
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+set -eu
+
+container_zone=${TIMEZONE:-Europe/Berlin}
+case "$container_zone" in
+    /*|*..*) echo "TIMEZONE must be an IANA time zone" >&2; exit 64 ;;
+esac
+if [ ! -f "/usr/share/zoneinfo/$container_zone" ]; then
+    echo "Unknown TIMEZONE: $container_zone" >&2
+    exit 64
+fi
+export TZ="$container_zone"
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec "$@"
+fi
+
+uid=${USER_ID:-10001}
+gid=${GROUP_ID:-10001}
+for numeric_id in "$uid" "$gid"; do
+    case "$numeric_id" in
+        ''|*[!0-9]*) echo "USER_ID and GROUP_ID must be positive integers" >&2; exit 64 ;;
+    esac
+    if ! [ "$numeric_id" -ge 1 ] || ! [ "$numeric_id" -le 2147483647 ]; then
+        echo "USER_ID and GROUP_ID must be in the range 1–2147483647" >&2
+        exit 64
+    fi
+done
+
+state=${PV_HOME:-/state}
+mkdir -p -- "$state"
+# Change the mount directory only. Existing files may belong to a prior UID.
+chown -- "$uid:$gid" "$state"
+export HOME="$state"
+exec gosu "$uid:$gid" "$@"

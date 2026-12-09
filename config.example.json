@@ -1,0 +1,75 @@
+{
+  "_license": [
+    "Copyright (C) 2026 Bastian Kleinschmidt",
+    "SPDX-License-Identifier: AGPL-3.0-only",
+    "",
+    "This file is part of Wattmorgen.",
+    "",
+    "Wattmorgen is free software: you can redistribute it and/or modify",
+    "it under the terms of the GNU Affero General Public License as published by",
+    "the Free Software Foundation, version 3 of the License.",
+    "",
+    "Wattmorgen is distributed in the hope that it will be useful,",
+    "but WITHOUT ANY WARRANTY; without even the implied warranty of",
+    "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the",
+    "GNU Affero General Public License for more details.",
+    "",
+    "You should have received a copy of the GNU Affero General Public License",
+    "along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>."
+  ],
+  "latitude": 50.1,
+  "longitude": 8.7,
+  "elevation_m": 115,
+  "timezone": "Europe/Berlin",
+  "train_from": "2023-07-01",
+  "influx": {
+    "url": "http://influxdb:8086",
+    "user": "",
+    "password": ""
+  },
+  "output_db": "pv_prognose",
+  "strings": [
+    {
+      "id": "ost",
+      "name": "Ostdach",
+      "db": "energiedaten",
+      "measurement": "pv_leistung",
+      "field": "ost",
+      "unit": "W",
+      "tag": "",
+      "tag_value": "",
+      "geometry": {
+        "kwp": 4.8,
+        "azimuth": 90,
+        "tilt": 35
+      }
+    },
+    {
+      "id": "west",
+      "name": "Westdach",
+      "db": "energiedaten",
+      "measurement": "pv_leistung",
+      "field": "west",
+      "unit": "W",
+      "tag": "",
+      "tag_value": "",
+      "geometry": {
+        "kwp": 4.8,
+        "azimuth": 270,
+        "tilt": 35
+      }
+    }
+  ],
+  "forecast": {
+    "clear_days": 365,
+    "clear_step": 60,
+    "weather_days": 6,
+    "weather_model": "auto",
+    "weather_step": 5,
+    "band_percentile": 10
+  },
+  "export": {
+    "mode": "standard"
+  },
+  "output_influx": null
+}

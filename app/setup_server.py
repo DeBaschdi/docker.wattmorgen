@@ -1,0 +1,429 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+
+"""Container entrypoint with authenticated InfluxDB setup."""
+from datetime import date
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from setup_access import SetupAccess
+from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, same_influx
+from output_config import forecast_options, metadata
+from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
+from shade_settings import correction_periods, correction_points, pending_training, site_directory
+from setup_weather import check_weather
+from version import VERSION
+from weather_models import catalog
+
+PAGE = Path(__file__).with_name("setup.html")
+LOCALE_SCRIPT = PAGE.with_name("setup_locale.js")
+BRAND_DIR = PAGE.parent.parent / "docs" / "assets"
+BRAND_IMAGES = {f"/assets/{name}": BRAND_DIR / name for name in (
+    "wattmorgen-banner.png", "wattmorgen-icon.png",
+)}
+APP = Path(__file__).parent
+ACCESS = None
+PORT = int(os.environ.get("PV_SETUP_PORT", "8090"))
+SAVE_LOCK = threading.Lock()
+STOP = threading.Event()
+state = {"message":"Einrichtung offen"}
+active_worker = None
+
+
+def destination(config, *, custom=True):
+    export = config["export"]
+    if custom and export["mode"]=="custom":
+        return export["influx"],export["database"],export["retention"],export["retention_days"]
+    return canonical_influx(config),config["output_db"],"laufzeit",90
+
+
+def prepare_destination(config, *, custom=False):
+    link,db,retention,days = destination(config,custom=custom)
+    known = provision(link,db,retention,days,canonical=not custom or config["export"]["mode"]=="standard")
+    if custom and config["export"]["mode"]=="custom":
+        validate_existing_fields(config["export"])
+    return known
+
+
+def save_config(config, path=CONFIG, *, indent=2):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,encoding="utf-8",delete=False) as f:
+        temporary=Path(f.name)
+        json.dump(config,f,ensure_ascii=False,indent=indent)
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def stored():
+    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+
+
+def reusable_profile(config):
+    """Reuse unchanged learned strings when adding a roof or attaching its source."""
+    target = site_directory(config) / "schattenprofil.json"
+    if target.is_file():
+        return json.loads(target.read_text(encoding="utf-8")), False
+    if not CONFIG.is_file():
+        return {}, False
+    try:
+        old = load()
+    except (OSError, ValueError, TypeError):
+        return {}, False
+    keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from")
+    if any(old[key] != config[key] for key in keys) or not same_influx(old["influx"], config["influx"]):
+        return {}, False
+    previous = site_directory(old) / "schattenprofil.json"
+    if not previous.is_file():
+        return {}, False
+    registry = json.loads(previous.read_text(encoding="utf-8"))
+    settings = {source["id"]: source for source in old["strings"]}
+    scopes = {source["id"] for source in config["strings"] if settings.get(source["id"]) == source}
+    models = {scope: model for scope, model in registry["strings"].items() if scope in scopes}
+    if not models:
+        return {}, False
+    return {**registry, "strings": models, "retrain_after_change": True,
+            "eligible_end": {}, "candidate_end": {}}, True
+
+
+def public_connection(link):
+    return {"version":"1"} | {key:value for key,value in link.items() if key not in ("password","token")} | {
+        "password_set":bool(link.get("password")), "token_set":bool(link.get("token"))}
+
+
+def public_config():
+    try:
+        data=load()
+    except (OSError,ValueError,TypeError):
+        data=stored()
+    data.pop("shade_overrides",None)
+    data.pop("shade_periods",None)
+    data["timezone"] = data.get("timezone") or default_timezone()
+    data.setdefault("output_db",os.environ.get("PV_OUTPUT_DB","pv_prognose"))
+    link=data.get("influx", {
+        "url":os.getenv("INFLUX_URL",""),"version":os.getenv("INFLUX_VERSION","1"),
+        "user":os.getenv("INFLUX_USER",""),"password":os.getenv("INFLUX_PASSWORD",""),
+        "org":os.getenv("INFLUX_ORG",""),"token":os.getenv("INFLUX_TOKEN","")})
+    data["influx"]=public_connection(link) if link else None
+    if data.get("output_influx"):
+        data["output_influx"]=public_connection(data["output_influx"])
+    data["forecast"]=forecast_options(data.get("forecast",{}))
+    export=data.setdefault("export",{"mode":"standard"})
+    if "influx" in export:
+        export["influx"]=public_connection(export["influx"])
+    return data
+
+
+def connection_data(incoming, previous):
+    if not isinstance(incoming,dict):
+        raise ValueError("Ungültige InfluxDB-Verbindung")
+    values=dict(incoming)
+    previous=previous or {}
+    version=str(values.get("version","1"))
+    if (version==str(previous.get("version","1"))
+            and values.get("url","").rstrip("/")==previous.get("url")):
+        association="org" if version=="2" else "user"
+        credential="token" if version=="2" else "password"
+        if values.get(association,"")==previous.get(association,"") and not values.get(credential):
+            values[credential]=previous.get(credential,"")
+    return values
+
+
+def training_state():
+    current = active_worker
+    if current is None:
+        return None
+    directory, pid, started = current
+    path = directory / "training-progress.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.pop("pid",None)==pid and path.stat().st_mtime >= started:
+            return data
+    except (OSError, ValueError):
+        pass
+    if (directory/"schattenprofil.json").is_file():
+        return {"status":"ready","message":"Schattenprofil geladen"}
+    if state.get("calculated"):
+        return {"status":"ready","message":"Berechnetes Startprofil aktiv"}
+    return None
+
+
+def worker():
+    global active_worker
+    previous=None
+    process=None
+    last_start=0
+    try:
+        while not STOP.wait(1):
+            try:
+                config=load()
+            except (OSError,ValueError,TypeError):
+                state["message"]="Einrichtung offen"
+                continue
+            if config==previous and process is not None and process.poll() is None:
+                continue
+            if config==previous and time.monotonic()-last_start<30:
+                continue
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            last_start=time.monotonic()
+            previous=config
+            try:
+                data = site_directory(config)
+                legacy_directory = site_directory(config, include_geometry=True)
+                if not data.exists() and legacy_directory.is_dir():
+                    legacy_directory.rename(data)
+                data.mkdir(parents=True, exist_ok=True)
+                prepare_destination(config)
+                started=time.time()
+                process=subprocess.Popen([sys.executable,"-u",str(APP/"service.py")],
+                    env={**os.environ,"PV_CONFIG":str(CONFIG),"PV_STATE":str(data)})
+                active_worker = (data, process.pid, started)
+                state.update(message="Prognosedienst läuft",
+                             can_train=any("db" in source for source in config["strings"]),
+                             calculated=all("geometry" in source for source in config["strings"]))
+            except (OSError,ValueError) as error:
+                process=None
+                active_worker=None
+                state["message"]="Prognosedienst wartet auf InfluxDB: "+str(error)
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+class Setup(BaseHTTPRequestHandler):
+    def send(self, code, payload, kind="application/json; charset=utf-8", *, challenge=False):
+        if not isinstance(payload,bytes):
+            payload=json.dumps(payload,ensure_ascii=False).encode()
+        self.send_response(code)
+        if challenge:
+            self.send_header("WWW-Authenticate",'Basic realm="PV-Prognose", charset="UTF-8"')
+        self.send_header("Content-Type",kind)
+        self.send_header("Content-Length",str(len(payload)))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Content-Security-Policy","default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors "+ACCESS.frame_ancestors+"; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def authorized(self):
+        if ACCESS.basic_allowed(self.headers.get("Authorization", "")):
+            return True
+        self.send(401, {"error": "Bitte anmelden"}, challenge=True)
+        return False
+
+    def do_GET(self):
+        if not self.authorized():
+            return
+        if self.path=="/":
+            page = (
+                PAGE.read_bytes()
+                .replace(b"{{APP_VERSION}}", escape(VERSION).encode("utf-8"))
+                .replace(b"/* SETUP_LOCALE_SCRIPT */", LOCALE_SCRIPT.read_bytes())
+            )
+            self.send(200, page, "text/html; charset=utf-8")
+        elif self.path in BRAND_IMAGES:
+            self.send(200, BRAND_IMAGES[self.path].read_bytes(), "image/png")
+        elif self.path=="/api/config":
+            self.send(200,public_config())
+        elif self.path=="/api/schema":
+            self.send(200,metadata())
+        elif self.path=="/api/weather-models":
+            self.send(200,{**catalog(), "configured": CONFIG.is_file()})
+        elif self.path=="/api/status":
+            current = active_worker
+            queued = bool(current and pending_training(current[0]))
+            self.send(200,{**state,"version":VERSION,"training":training_state(),"retraining":queued})
+        else:
+            self.send(404,{"error":"Unbekannte Seite"})
+
+    def shade(self, body, save):
+        from shade_profile import preview
+        with SAVE_LOCK:
+            config = load()
+            scope = body.get("scope")
+            if scope not in {source["id"] for source in config["strings"]}:
+                raise ValueError("Bitte einen gespeicherten PV-String auswählen.")
+            day = date.fromisoformat(body.get("date", ""))
+            month_day = day.strftime("%m-%d")
+            overrides = config["shade_overrides"]
+            saved = overrides.get(scope, {}).get(month_day, [])
+            points = correction_points(body["points"]) if "points" in body else saved
+            all_periods = config["shade_periods"]
+            saved_periods = all_periods.get(scope, [])
+            periods = correction_periods(body["periods"]) if "periods" in body else saved_periods
+            profile_path = site_directory(config) / "schattenprofil.json"
+            profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else {}
+            curve = preview(profile, config, scope, day, points, periods)
+            if save and (points != saved or periods != saved_periods):
+                if points:
+                    overrides.setdefault(scope, {})[month_day] = points
+                elif scope in overrides:
+                    overrides[scope].pop(month_day, None)
+                    if not overrides[scope]:
+                        del overrides[scope]
+                if periods:
+                    all_periods[scope] = periods
+                else:
+                    all_periods.pop(scope, None)
+                save_config(config)
+        self.send(200, {"points": points, "periods": periods, "curve": curve})
+
+    def do_POST(self):
+        if not self.authorized():
+            return
+        origin=self.headers.get("Origin")
+        if (self.headers.get("Sec-Fetch-Site")=="cross-site" or
+                (origin and urlsplit(origin).netloc!=self.headers.get("Host"))):
+            self.send(403,{"error":"Anfrage muss von der Einrichtungsseite stammen"})
+            return
+        try:
+            if self.headers.get_content_type()!="application/json":
+                raise ValueError("JSON-Anfrage erwartet")
+            length=int(self.headers.get("Content-Length","0"))
+            if not 0<length<=65536:
+                raise ValueError("Ungültige Anfragegröße")
+            body=json.loads(self.rfile.read(length))
+            if not isinstance(body,dict):
+                raise ValueError("JSON-Objekt erwartet")
+            if self.path == "/api/weather-check":
+                self.send(200, check_weather(body.get("grid"), body.get("model"), suggest=True))
+                return
+            if self.path=="/api/retrain-shade":
+                with SAVE_LOCK:
+                    config = load()
+                    if not any("db" in source for source in config["strings"]):
+                        raise ValueError("Für das Training zuerst mindestens eine PV-Messreihe zuordnen.")
+                    directory = site_directory(config)
+                    if not pending_training(directory):
+                        save_config({"id":uuid4().hex}, directory / "training-request.json")
+                self.send(202,{"retraining":True})
+                return
+            if self.path in ("/api/shade-preview", "/api/shade"):
+                self.shade(body, save=self.path=="/api/shade")
+                return
+            saved=stored()
+            incoming = body.get("influx", {})
+            body["influx"] = connection_data(incoming, saved.get("influx")) if incoming is not None else None
+            if body.get("output_influx"):
+                body["output_influx"]=connection_data(body["output_influx"],saved.get("output_influx"))
+            export=body.get("export",{})
+            if not isinstance(export,dict):
+                raise ValueError("Ungültige Ausgabe-Einstellungen")
+            if export.get("separate") is True:
+                export["influx"]=connection_data(export.get("influx",{}),saved.get("export",{}).get("influx",{}))
+            if self.path=="/api/options":
+                choice=body.get("destination")
+                if choice is True and export.get("separate") is True:
+                    link=connection(export.get("influx",{}),use_env=False)
+                elif choice and body.get("output_influx"):
+                    link=connection(body["output_influx"],use_env=False)
+                else:
+                    link=connection(body["influx"] or {})
+                choices=available(link,body.get("list"),**body.get("selection",{}))
+                self.send(200,{"choices":choices})
+                return
+            if self.path not in ("/api/check","/api/config","/api/output-test","/api/preview"):
+                self.send(404,{"error":"Unbekannte Aktion"})
+                return
+            config=normalize(body)
+            if self.path=="/api/preview":
+                dashboard,queries=grafana_dashboard(config)
+                self.send(200,{"dashboard":dashboard,"queries":queries,"lines":export_preview(config)})
+                return
+            if self.path=="/api/output-test":
+                link,db,retention,_=destination(config)
+                known=prepare_destination(config,custom=True)
+                write_points(link,db,retention,[Point("pv_output_test",{},{"ok":1},int(time.time()))],timeout=8)
+                self.send(200,{"database":db,"retention":retention,"existing_duration":known.get("duration") if known else None})
+                return
+            grid = config["forecast_weather_grid"]
+            model = config["forecast"]["weather_model"]
+            if self.path == "/api/config" and (
+                    grid != saved.get("forecast_weather_grid") or model != saved.get("forecast", {}).get("weather_model")):
+                report = check_weather(grid, model)
+                if not report["primary"] and not report["uncertain"]:
+                    raise ValueError("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.")
+            retained, migrate = reusable_profile(config)
+            checks = []
+            for source in config["strings"]:
+                if "db" not in source:
+                    checks.append({"name": source["name"], "from": None, "to": None, "mode": "calculated"})
+                    continue
+                try:
+                    found = history(config, source)
+                except (OSError, ValueError) as error:
+                    found = {"name": source["name"], "from": None, "to": None, "days": 0, "error": str(error)}
+                found["mode"] = "learning"
+                checks.append(found)
+            if self.path=="/api/config":
+                with SAVE_LOCK:
+                    prepare_destination(config)
+                    if config["export"]["mode"]=="custom":
+                        prepare_destination(config,custom=True)
+                    old_config = stored()
+                    for key in ("shade_overrides", "shade_periods"):
+                        config[key] = old_config.get(key, {})
+                    if migrate:
+                        target = site_directory(config) / "schattenprofil.json"
+                        if not target.is_file():
+                            save_config(retained, target, indent=None)
+                    save_config(normalize(config))
+                state["message"]="Einstellungen gespeichert. Prognosedienst übernimmt sie."
+            self.send(200,{"sources":checks})
+        except (OSError,ValueError,TypeError) as error:
+            self.send(400,{"error":str(error)})
+
+if __name__=="__main__":
+    try:
+        ACCESS = SetupAccess()
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error)) from None
+    ROOT.mkdir(parents=True,exist_ok=True)
+    backend=threading.Thread(target=worker,daemon=True)
+    backend.start()
+    server=ThreadingHTTPServer(("0.0.0.0",PORT),Setup)
+    def shutdown(*_):
+        STOP.set()
+        threading.Thread(target=server.shutdown,daemon=True).start()
+    signal.signal(signal.SIGTERM,shutdown)
+    signal.signal(signal.SIGINT,shutdown)
+    server.serve_forever()
+    backend.join(timeout=27)

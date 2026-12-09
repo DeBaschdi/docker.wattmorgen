@@ -1,0 +1,596 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+
+"""Learn per-string clear-sky power from archived SMA measurements."""
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import time
+
+import numpy as np
+import pandas as pd
+import pvlib
+from scipy.interpolate import PchipInterpolator
+from scipy.ndimage import grey_closing, grey_opening, maximum_filter1d, median_filter
+from scipy.optimize import isotonic_regression
+from scipy.signal import find_peaks
+
+from data_sources import CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json, training_inputs
+from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
+from start_profile import support_grid
+
+PROFILE = Path(os.environ.get("PV_PROFILE", STATE / "schattenprofil.json"))
+PROFILE_VERSION = 8
+STRING_IDS = [string["id"] for string in STRINGS]
+POSITION = pvlib.location.Location(CFG["latitude"], CFG["longitude"], tz="UTC",
+                                  altitude=CFG["elevation_m"])
+CALENDAR_DAYS = 366
+MINUTES = 1440
+HALF_QUARTER = pd.Timedelta(minutes=7.5)
+HALF_MINUTE = pd.Timedelta(seconds=30)
+
+
+def sun_data(times):
+    return POSITION.get_solarposition(times)
+
+
+def on_index(frame, times):
+    joined = frame.reindex(frame.index.union(times)).sort_index()
+    return joined.interpolate(method="time", limit_area="inside").reindex(times)
+
+
+def calendar_days(index):
+    return profile_days(index, TZ)
+
+
+def solar_minutes(sun):
+    return profile_minutes(sun, POSITION.longitude)
+
+
+def quality(rows, spec):
+    ident = spec["id"]
+    valid = rows[ident].between(0, 1_000_000) & (rows[f"count_{ident}"] >= 6)
+    if "inverter_limit_w" in spec:
+        main = f"ac_{ident}"
+        legacy = f"ac_{spec['db']}"
+        power = rows[main] if main in rows else rows[legacy]
+        if main in rows and legacy in rows:
+            power = power.combine_first(rows[legacy])
+        valid &= power.abs() < spec["inverter_limit_w"] * .975
+    return valid
+
+
+def local_reference(rows, sun, valid):
+    """Estimate attainable power for a nearby day and the same solar time."""
+    day = calendar_days(rows.index)
+    slot = (solar_minutes(sun) // 15).astype(int)
+    shape = (CALENDAR_DAYS, MINUTES // 15, len(STRING_IDS))
+    reference = np.full(shape, np.nan)
+    trusted = rows[STRING_IDS].where(valid)
+    for date in range(CALENDAR_DAYS):
+        distance = np.abs(day - date)
+        near = np.minimum(distance, CALENDAR_DAYS - distance) <= 15
+        reference[date] = (trusted.loc[near].groupby(slot[near]).quantile(.88)
+                           .reindex(range(MINUTES // 15)).to_numpy())
+    return pd.DataFrame(reference[day, slot], index=rows.index, columns=STRING_IDS)
+
+
+def training_windows(rows, weather_hourly):
+    sun = sun_data(rows.index)
+    valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
+    snow_free = on_index(weather_hourly[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
+    daylight = sun["elevation"] >= 4
+    reference = local_reference(rows, sun, valid.mul(snow_free & daylight, axis=0))
+    ratio = rows[STRING_IDS].div(reference.where(reference.ge(reference.quantile(.95).mul(.12).clip(lower=25)))).where(valid)
+    strong = ratio.ge(.86).sum(axis=1)
+    very_strong = ratio.ge(.92).any(axis=1)
+
+    # Refuse isolated power spikes. Regional weather corroborates the local
+    # measurement where a single favorably oriented roof receives direct sun.
+    weather = on_index(weather_hourly, rows.index)
+    ideal_ghi = POSITION.get_clearsky(rows.index, solar_position=sun)["ghi"]
+    diffuse_fraction = weather["dhi"].div(weather["ghi"].where(weather["ghi"] > 0))
+    weather_clear = (weather["ghi"].div(ideal_ghi.where(ideal_ghi >= 110)).between(.76, 1.24)
+                     & (weather["cloud_cover"] <= 35) & (diffuse_fraction <= .49))
+    opaque_sky = (weather["cloud_cover"] >= 80) & (
+        (diffuse_fraction >= .45) | (weather["ghi"] < ideal_ghi * .70))
+    supported = snow_free & daylight & ~opaque_sky & ((strong >= 2) | (very_strong & weather_clear))
+    local_days = rows.index.tz_convert(TZ).normalize()
+    good = supported.groupby(local_days).transform(
+        lambda values: values.rolling(5, center=True, min_periods=3).sum().ge(3))
+    # For filling gaps, also consider shorter sunny periods for which the
+    # five-quarter support test did not pass. Actual minutes are checked below.
+    candidate_weather = weather_clear | ((strong >= 2) & (weather["cloud_cover"] < 65))
+    candidates = snow_free & daylight & ~opaque_sky & candidate_weather
+    return valid.mul(supported & good, axis=0), valid.mul(candidates, axis=0)
+
+
+def sunny_windows(rows, weather_hourly):
+    confirmed, _ = training_windows(rows, weather_hourly)
+    return confirmed
+
+
+def minute_measurements(start, end, progress=lambda *_: None):
+    """Use immutable completed-month caches, refresh the current partial month."""
+    cache = STATE / "training-minutes"
+    cache.mkdir(exist_ok=True)
+    windows = []
+    left = start
+    while left < end:
+        right = min(left + pd.offsets.MonthBegin(1), end)
+        windows.append((left,right))
+        left = right
+
+    def load(window):
+        first, stop = window
+        complete = first.day == 1 and stop == first + pd.offsets.MonthBegin(1)
+        path = cache / f"sma-{first:%Y%m}.pkl"
+        if complete and path.exists():
+            return pd.read_pickle(path)
+        data = actual(first, stop, "1m")
+        if complete and not data.empty:
+            with tempfile.NamedTemporaryFile(dir=cache, prefix=path.stem, suffix=".tmp", delete=False) as tmp:
+                staged = Path(tmp.name)
+            try:
+                data.to_pickle(staged)
+                staged.replace(path)
+            finally:
+                staged.unlink(missing_ok=True)
+        return data
+
+    for number, window in enumerate(windows, 1):
+        progress(32 + int(52 * (number-1) / len(windows)),
+                 f"Minutenmessungen auswerten · Monat {number} von {len(windows)}")
+        yield load(window)
+
+
+def day_grid(samples, candidates=None):
+    """Bracket each unmeasured day with measured days at the same solar minute."""
+    matrix = np.full((CALENDAR_DAYS, MINUTES), np.nan)
+    reduced = samples.groupby(["calendar_day","minute"])["watts"].median()
+    if reduced.empty:
+        raise ValueError("Keine bestätigten sonnigen SMA-Minuten")
+    dates, slots = (reduced.index.get_level_values(level) for level in (0, 1))
+    matrix[dates,slots] = reduced.to_numpy()
+    days = int(np.isfinite(matrix).any(axis=1).sum())
+    for slot in range(MINUTES):
+        known = np.flatnonzero(np.isfinite(matrix[:,slot]))
+        if known.size:
+            matrix[:,slot] = np.interp(np.arange(CALENDAR_DAYS), known, matrix[known,slot],
+                                       period=CALENDAR_DAYS)
+    # Isolated spikes in an otherwise measured minute profile come from
+    # measurement noise or different supporting dates in adjacent cells.
+    matrix = (pd.DataFrame(matrix).T.interpolate(limit=2, limit_area="inside")
+              .fillna(0).rolling(3, center=True, min_periods=1).median().T.to_numpy())
+    rounded = np.rint(matrix).astype(np.int32)
+    raised = 0
+    if candidates is not None and not candidates.empty:
+        maxima = candidates.groupby(["calendar_day","minute"])["watts"].max()
+        dates, slots = (maxima.index.get_level_values(level) for level in (0,1))
+        value = np.rint(maxima.to_numpy()).astype(np.int32)
+        # The best supported historical minute can also exceed a measured
+        # median. A cloudy measurement must not lock a calendar cell.
+        found = value > rounded[dates,slots]
+        offered = rounded.copy()
+        offered[dates[found],slots[found]] = value[found]
+        neighboring = (np.pad(offered[:,2:], ((0,0),(0,2)), mode="edge")
+                       + np.pad(offered[:,:-2], ((0,0),(2,0)), mode="edge")) / 2
+        # A peak isolated in the resulting calendar curve can survive the
+        # historical 5-minute check when neighboring slots come from other years.
+        found &= value <= neighboring[dates,slots] * 1.25 + 100
+        rounded[dates[found],slots[found]] = value[found]
+        raised = int(found.sum())
+        references = np.zeros(rounded.shape,dtype=np.int32)
+        references[dates,slots] = value
+        rounded, restored = supported_valleys(rounded, references)
+    else:
+        references = np.zeros(rounded.shape,dtype=np.int32)
+        restored = 0
+    observations = np.zeros_like(rounded)
+    observed_days, observed_slots = (reduced.index.get_level_values(level) for level in (0,1))
+    observations[observed_days,observed_slots] = np.rint(reduced.to_numpy()).astype(np.int32)
+    rounded, protected = interpolate_daylight(rounded,np.maximum(references,observations))
+    return rounded, days, raised, restored, protected
+
+
+def supported_valleys(curve, reference):
+    """Raise enclosed dips only when separate nearby dates support higher power."""
+    # Match the season on both sides of the target date, wrapping at New Year.
+    seasonal_days = np.arange(1,19)
+    enclosing = grey_closing(curve, size=(1,35), mode="nearest")
+    # Flag valleys that repeat in the plant's minute readings. Missing minutes
+    # or sparse flanks are not enough to mark a position as recurring shade.
+    reference_floor = grey_closing(reference,size=(1,35),mode="nearest")
+    valley = ((reference > 0) & (reference_floor-reference >= 70)
+              & (reference <= reference_floor*.92))
+    valley = maximum_filter1d(valley,size=5,axis=1,mode="nearest")
+    corrected = curve.copy()
+    for day, enclosed in enumerate(enclosing):
+        original = curve[day]
+        dips = (original >= 100) & (enclosed > original)
+        positions = np.flatnonzero(dips)
+        if not positions.size:
+            continue
+        earlier_days = (day-seasonal_days)%CALENDAR_DAYS
+        later_days = (day+seasonal_days)%CALENDAR_DAYS
+        earlier = reference[np.ix_(earlier_days,positions)]
+        later = reference[np.ix_(later_days,positions)]
+        # Use the second-highest reading on each side so one bright spike
+        # or one unusual day cannot fill a valley.
+        earlier_supported = np.partition(earlier,-2,axis=0)[-2]
+        later_supported = np.partition(later,-2,axis=0)[-2]
+        cap = np.minimum(earlier_supported,later_supported)
+        earlier_repeats = (valley[np.ix_(earlier_days,positions)] & (earlier>0)).sum(axis=0)
+        later_repeats = (valley[np.ix_(later_days,positions)] & (later>0)).sum(axis=0)
+        observed = (earlier>0).sum(axis=0)+(later>0).sum(axis=0)
+        recurring = ((earlier_repeats >= 1) & (later_repeats >= 1)
+                     & ((earlier_repeats+later_repeats)*2 >= observed))
+        cap = np.where(recurring,original[positions],cap)
+        locally_supported = np.maximum(original[positions],np.minimum(cap,enclosed[positions]))
+        # Treat each connected trough as one interval. A shared floor keeps
+        # gaps in the strength of the historical evidence from creating peaks.
+        breaks = np.flatnonzero(np.diff(positions)>1)+1
+        for segment, bounds in zip(np.split(positions,breaks),np.split(locally_supported,breaks)):
+            floor = bounds.min()
+            values = original[segment]
+            if floor-values.min() >= 35:
+                corrected[day,segment] = np.maximum(values,floor)
+    return corrected,int(np.count_nonzero(corrected>curve))
+
+
+def cap_unconfirmed_peaks(day, reference, before, after):
+    """Cap a local hump using independent measurements on either side of the date."""
+    envelope = grey_opening(day,size=61,mode="nearest")
+    noise_floor = np.clip(day.max() * .01, 5, 30)
+    positions = np.flatnonzero((day-envelope) >= np.maximum(noise_floor,day*.014))
+    corrected = day.copy()
+    if not positions.size:
+        return corrected
+    caps = []
+    for dates in (before,after):
+        group = reference[np.ix_(dates,positions)]
+        counts = (group>0).sum(axis=0)
+        # Zeros mark missing samples. Sort them to the bottom, then use an
+        # upper quantile of the observations left in each column.
+        rank = group.shape[0]-counts+np.floor(np.maximum(0,counts-1)*.70).astype(int)
+        rank = rank.clip(max=group.shape[0]-1)
+        quantile = np.take_along_axis(np.sort(group,axis=0),rank[None,:],axis=0)[0]
+        caps.append(np.where(counts>=4,quantile,np.inf))
+    ceiling = np.maximum(caps[0],caps[1])
+    corrected[positions] = np.minimum(day[positions],ceiling).astype(np.int32)
+    return corrected
+
+
+def unsupported_peak_interiors(representative, reference, before, after):
+    """Mark complete measured intervals whose hump does not recur on either flank."""
+    noise_floor = np.clip(representative.max() * .01, 5, 30)
+    peaks, shapes = find_peaks(representative, prominence=noise_floor, wlen=81,
+                               plateau_size=(None, 79))
+    unsupported = np.zeros(representative.shape, dtype=bool)
+    for peak, left, right, prominence in zip(
+            peaks, shapes["left_bases"], shapes["right_bases"], shapes["prominences"]):
+        if right - left < 6 or min(peak - left, right - peak) < 3:
+            continue
+        if prominence < representative[peak] * .014:
+            continue
+
+        # Require observed power at each shoulder and at the top. Compare
+        # relative prominence so a brighter day does not confirm the shape
+        # on its own. Allow a few solar minutes of drift on neighboring days.
+        def rejects_hump(dates):
+            power = reference[dates]
+            left_samples = power[:, left-2:left+3]
+            right_samples = power[:, right-2:right+3]
+            top = power[:, peak-3:peak+4]
+            complete = ((top > 0).sum(axis=1) >= 5)
+            complete &= (left_samples > 0).sum(axis=1) >= 3
+            complete &= (right_samples > 0).sum(axis=1) >= 3
+            if complete.sum() < 4:
+                return False
+            summit = np.sort(top[complete], axis=1)[:, -3]
+            flank = np.maximum(np.median(left_samples[complete], axis=1),
+                               np.median(right_samples[complete], axis=1))
+            minimum = summit * (prominence / representative[peak]) * .6
+            agrees = (summit - flank >= minimum).sum()
+            return agrees * 3 < complete.sum()
+
+        if left >= 2 and right < representative.size-2 and rejects_hump(before) and rejects_hump(after):
+            unsupported[left+1:right] = True
+    return unsupported
+
+
+def preserve_falling_edge(baseline, falling):
+    """Drop small upward steps from a corroborated, consistently falling edge."""
+    corrected = baseline.copy()
+    positions = np.flatnonzero(falling)
+    breaks = np.flatnonzero(np.diff(positions)>1)+1
+    for segment in np.split(positions,breaks):
+        if segment.size > 1:
+            monotone = isotonic_regression(baseline[segment],increasing=False).x
+            corrected[segment] = np.rint(monotone).astype(np.int32)
+    return corrected
+
+
+def interpolate_daylight(curve, measurements):
+    """Interpolate the full day between stable anchors and confirmed shadow edges."""
+    # Compare windows several minutes apart to detect a rise or fall that
+    # repeats across nearby days. Skip comparisons with incomplete flanks.
+    missing = median_filter(measurements==0,size=(1,5),mode="constant",cval=True)
+    smoothed = median_filter(measurements,size=(1,5),mode="nearest")
+    earlier = np.roll(smoothed,5,axis=1)
+    later = np.roll(smoothed,-5,axis=1)
+    comparable = (~np.roll(missing,5,axis=1) & ~np.roll(missing,-5,axis=1))
+    comparable[:,:7] = comparable[:,-7:] = False
+    cutoff = np.maximum(100,np.maximum(earlier,later)*.12)
+    decline = maximum_filter1d(comparable & (earlier-later >= cutoff),size=5,axis=1)
+    increase = maximum_filter1d(comparable & (later-earlier >= cutoff),size=5,axis=1)
+    shoulders = grey_closing(smoothed,size=(1,35),mode="nearest")
+    local_low = ((smoothed>0) & (shoulders-smoothed >= np.maximum(100,shoulders*.12)))
+    filtered = median_filter(curve,size=(1,13),mode="nearest")
+    result = curve.copy()
+    kept = 0
+    offsets = np.arange(1,15)
+    for day, baseline in enumerate(curve):
+        daylight = np.flatnonzero(baseline>0)
+        if daylight.size < 25:
+            continue
+        first, last = daylight[0],daylight[-1]
+        before = (day-offsets)%CALENDAR_DAYS
+        after = (day+offsets)%CALENDAR_DAYS
+        confirmed = []
+        for signature, observable in ((decline,comparable),(increase,comparable),(local_low,~missing)):
+            samples = observable[before].sum(axis=0)+observable[after].sum(axis=0)
+            prior = signature[before].sum(axis=0)
+            subsequent = signature[after].sum(axis=0)
+            common = ((prior>=2) & (subsequent>=2) & ((prior+subsequent)*5 >= 3*samples))
+            confirmed.append(maximum_filter1d(common,size=7))
+        falling, rising, low = confirmed
+        fixed = falling | rising | low
+        fixed[:first] = fixed[last+1:] = False
+        # Keep the direction backed by the historical flanks, rather than
+        # every raw minute around a falling edge.
+        corrected_edge = preserve_falling_edge(baseline,fixed & falling & ~rising)
+        fixed[first] = fixed[last] = True
+        kept += np.count_nonzero(fixed[first+1:last])
+        regular = np.arange(first,last,15)
+        representative = cap_unconfirmed_peaks(filtered[day],smoothed,before,after)
+        unsupported = unsupported_peak_interiors(representative,smoothed,before,after)
+        # Reconnect the supported shoulders using the same smooth curve as
+        # elsewhere in the day. Confirmed shadow anchors still take priority.
+        supported = regular[~unsupported[regular]]
+        anchors = np.union1d(supported,np.flatnonzero(fixed))
+        values = np.where(fixed[anchors],corrected_edge[anchors],representative[anchors])
+        minutes = np.arange(first,last+1)
+        result[day,minutes] = np.rint(PchipInterpolator(anchors,values)(minutes)).astype(np.int32)
+    return result,int(kept)
+
+
+def eligible_end(eligible):
+    return {name:eligible.index[eligible[name]].max().isoformat()
+            for name in STRING_IDS if eligible[name].any()}
+
+
+
+def common_cloud_minutes(minutes):
+    """Exclude short drops shared by several strings around the same minute."""
+    if len(STRING_IDS) < 2:
+        return pd.Series(False, index=minutes.index)
+
+    # Align to elapsed minutes even when an inverter missed a measurement.
+    timeline = pd.date_range(minutes.index[0], minutes.index[-1], freq="1min")
+    power = minutes[STRING_IDS].reindex(timeline)
+    before = power.shift(3).rolling(6, min_periods=4).median()
+    after = power.shift(-3).iloc[::-1].rolling(6, min_periods=4).median().iloc[::-1]
+    reference = before.where(before <= after, after).where(before.notna() & after.notna())
+    valid = (reference >= 160) & power.notna()
+    drop = valid & (reference - power >= 35) & (power <= reference * .93)
+    count = valid.sum(axis=1)
+    votes = drop.sum(axis=1)
+    shared = (votes >= 2) & (2 * votes > count)
+    # A longer cloud transition may leave one side of the short window in
+    # shade. Compare each direction separately so independent roof ramps
+    # cannot vote together.
+    older = power.shift(3).rolling(14, min_periods=9).median()
+    newer = power.shift(-3).iloc[::-1].rolling(14, min_periods=9).median().iloc[::-1]
+    for flank in (older, newer):
+        exposed = (flank >= 350) & power.notna()
+        dimmed = exposed & (flank - power >= 100) & (power <= flank * .72)
+        count = exposed.sum(axis=1)
+        votes = dimmed.sum(axis=1)
+        shared |= (votes >= 2) & (2 * votes > count)
+    return shared.reindex(minutes.index, fill_value=False)
+
+def stable_offered_minutes(minutes):
+    """Reject candidate peaks that have no same-string support nearby."""
+    timeline = pd.date_range(minutes.index[0],minutes.index[-1],freq="1min")
+    power = minutes[STRING_IDS].reindex(timeline)
+    before = power.shift(1).rolling(3,min_periods=2).median()
+    after = power.shift(-1).iloc[::-1].rolling(3,min_periods=2).median().iloc[::-1]
+    normal = (before+after)/2
+    stable = (power >= normal*.87 - 15) & (power <= normal*1.13 + 15)
+    return stable.reindex(minutes.index,fill_value=False)
+
+
+def twilight_profile(records):
+    if not records:
+        return None
+    values = pd.concat(records,ignore_index=True)
+    # Keep a bright but robust sample per solar-elevation band and time of year.
+    days = values["day"].to_numpy()
+    result = np.zeros((CALENDAR_DAYS,2,len(TWILIGHT_EDGES)-1),dtype=np.int32)
+    for day in range(CALENDAR_DAYS):
+        distance = np.abs(days-day)
+        window = values.loc[np.minimum(distance,CALENDAR_DAYS-distance)<=15]
+        grouped = window.groupby(["evening","band"])["w"]
+        quantile = grouped.quantile(.88).where(grouped.count()>=5)
+        for evening in (0,1):
+            if evening not in quantile.index.get_level_values(0):
+                continue
+            row = quantile.loc[evening].reindex(range(result.shape[2]))
+            if row.notna().any():
+                result[day,evening] = np.rint(row.interpolate(limit_direction="both")).astype(int)
+    return result.tolist()
+
+
+def build_profile(quarter, eligible, months, candidate_windows=None, progress=lambda *_: None,
+                  twilight_valid=None, previous=None):
+    samples = {scope:[] for scope in STRING_IDS}
+    proposals = {scope:[] for scope in STRING_IDS}
+    edges = {scope:[] for scope in STRING_IDS}
+    training_dates = {scope:set() for scope in STRING_IDS}
+    for minutes in months:
+        if minutes.empty:
+            continue
+        centers = minutes.index.floor("15min") + HALF_QUARTER
+        if twilight_valid is not None:
+            # Collect actual dawn/dusk measurements before applying the daytime filter.
+            midpoints = minutes.index + HALF_MINUTE
+            minutes_sun = sun_data(midpoints)
+            elevation = minutes_sun["elevation"].to_numpy()
+            mask = (elevation>=TWILIGHT_EDGES[0]) & (elevation<TWILIGHT_EDGES[-1])
+            shadow_days = calendar_days(midpoints[mask])
+            evening = (solar_minutes(minutes_sun.loc[mask])>=720).astype(int)
+            bands = np.searchsorted(TWILIGHT_EDGES,elevation[mask],side="right")-1
+            for scope in STRING_IDS:
+                observed = minutes.loc[mask,scope].to_numpy()
+                matched = twilight_valid[scope].reindex(centers[mask],fill_value=False).to_numpy()
+                ok = matched & np.isfinite(observed) & (observed>=0) & (observed<=1_000_000)
+                if ok.any():
+                    edges[scope].append(pd.DataFrame({"day":shadow_days[ok],"evening":evening[ok],
+                                                     "band":bands[ok],"w":observed[ok]}))
+        gates = eligible.reindex(centers,fill_value=False).set_axis(minutes.index)
+        possible = gates
+        if candidate_windows is not None:
+            possible = gates | candidate_windows.reindex(centers,fill_value=False).set_axis(minutes.index)
+        offered = possible & stable_offered_minutes(minutes)
+        keep = (gates.any(axis=1) | offered.any(axis=1)) & ~common_cloud_minutes(minutes)
+        minutes = minutes.loc[keep]
+        if minutes.empty:
+            continue
+        sun = sun_data(minutes.index + HALF_MINUTE)
+        days = calendar_days(sun.index)
+        slots = np.floor(solar_minutes(sun)).astype(int)
+        gates = gates.loc[minutes.index]
+        offered = offered.loc[minutes.index]
+        for scope in STRING_IDS:
+            in_range = minutes[scope].between(0,1_000_000)
+            offer = offered[scope] & in_range
+            if offer.any():
+                proposals[scope].append(pd.DataFrame({"calendar_day":days[offer],"minute":slots[offer],
+                                                      "watts":minutes[scope][offer].to_numpy()}))
+            valid = gates[scope] & in_range
+            if not valid.any():
+                continue
+            dates = sun.index[valid.to_numpy()].tz_convert(TZ).date
+            training_dates[scope].update(dates)
+            samples[scope].append(pd.DataFrame({"calendar_day":days[valid],"minute":slots[valid],
+                                               "watts":minutes[scope][valid].to_numpy()}))
+    profile = {"published":pd.Timestamp.now(tz="UTC").isoformat(),
+               "train_from":CFG["train_from"],"trained_until":quarter.index[-1].date().isoformat(),
+               "profile_version":PROFILE_VERSION, "eligible_end":eligible_end(eligible),
+               "candidate_end":eligible_end(candidate_windows) if candidate_windows is not None else {}, "strings":{}}
+    previous = previous or {}
+    for number, spec in enumerate(MEASURED, 1):
+        scope = spec["id"]
+        progress(85 + int(13 * (number-1) / len(MEASURED)),
+                 f"Schattenprofil berechnen · String {number} von {len(STRING_IDS)}")
+        valid = pd.concat(samples[scope]) if samples[scope] else pd.DataFrame()
+        if len(valid) < 500 or eligible[scope].sum() < 20:
+            if scope in previous:
+                profile["strings"][scope] = previous[scope]
+            continue
+        dates = training_dates[scope]
+        candidates = pd.concat(proposals[scope]) if proposals[scope] else None
+        matrix, measured_days, raised, restored, protected = day_grid(valid,candidates)
+        profile["strings"][scope] = {
+            "training_periods": int(eligible[scope].sum()),"training_minutes":len(valid),
+            "training_days":len(dates),"first_training_day":str(min(dates)),
+            "last_training_day":str(max(dates)),
+            "tiles":{"measured_calendar_days":measured_days,"higher_observed_points":raised,
+                     "supported_valley_points":restored,"verified_shadow_points":protected,
+                     "power_w":matrix.tolist(),"twilight_w":twilight_profile(edges[scope])}
+        }
+        profile["strings"][scope]["tiles"]["coverage_pct"] = support_grid(valid).tolist()
+        logging.info("%s: %s sonnige PV-Minuten an %s Tagen",scope,len(valid),len(dates))
+    return profile
+
+
+def stored_profile():
+    return json.loads(PROFILE.read_text()) if PROFILE.exists() else {}
+
+
+def empty_profile():
+    return {"published": pd.Timestamp.now(tz="UTC").isoformat(),
+            "profile_version": PROFILE_VERSION, "strings": {}}
+
+
+def train(force=False):
+    started = time.monotonic()
+    existing = stored_profile()
+    previous = existing.get("strings", {}) if existing.get("profile_version") == PROFILE_VERSION else {}
+    first_run = not previous
+    percent = 0
+
+    def progress(step, message, status="running"):
+        nonlocal percent
+        percent = step
+        atomic_json(STATE / "training-progress.json", {
+            "pid":os.getpid(), "status":status, "percent":percent, "message":message,
+            "initial":first_run, "seconds":int(time.monotonic()-started),
+        })
+
+    progress(2, "Quellen für das Schattenprofil prüfen")
+    try:
+        rows, met = training_inputs(progress)
+        if rows.empty:
+            progress(100, "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.", "waiting")
+            return existing or empty_profile()
+        progress(30, "Sonnige Messfenster erkennen")
+        selected, candidates = training_windows(rows, met)
+        if (not force and not first_run and existing.get("eligible_end") == eligible_end(selected)
+                and existing.get("candidate_end") == eligible_end(candidates)):
+            progress(100, "Schattenprofil aktuell. Keine neuen geeigneten Messfenster.", "done")
+            return existing
+        start = pd.Timestamp(CFG["train_from"],tz="UTC")
+        stop = rows.index[-1].floor("15min") + pd.Timedelta(minutes=15)
+        snow_free = on_index(met[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
+        twilight_valid = pd.DataFrame({spec["id"]:quality(rows,spec) & snow_free for spec in STRINGS})
+        profile = build_profile(rows,selected,minute_measurements(start,stop,progress),
+                                candidates,progress,twilight_valid=twilight_valid,previous=previous)
+        if not profile["strings"]:
+            progress(100, "Startprofil aktiv. Warte auf geeignete sonnige Messdaten.", "waiting")
+            return existing or empty_profile()
+        progress(99, "Fertiges Schattenprofil speichern")
+        atomic_json(PROFILE,profile)
+        progress(100, "Schattenprofil fertig", "done")
+        return profile
+    except Exception as error:
+        progress(percent, str(error), "error")
+        raise
+
+
+def prediction_curves(weather, profile, clear=False):
+    return power_curves(sun_data(weather.index), model_entries(CFG, profile), POSITION, TZ,
+                        profile.get("shade_overrides"), None if clear else weather, profile.get("shade_periods"))
+
+
+def predict(weather, profile, clear=False):
+    measured_sun, expected, _, _ = prediction_curves(weather, profile, clear)
+    return measured_sun, expected

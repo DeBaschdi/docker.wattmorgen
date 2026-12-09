@@ -1,0 +1,1255 @@
+<!doctype html>
+<!--
+Copyright (C) 2026 Bastian Kleinschmidt
+SPDX-License-Identifier: AGPL-3.0-only
+
+This file is part of Wattmorgen.
+
+Wattmorgen is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 of the License.
+
+Wattmorgen is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+-->
+
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wattmorgen einrichten</title>
+<link rel="icon" type="image/png" href="./assets/wattmorgen-icon.png">
+<style>
+:root{color-scheme:dark;--background:#111519;--panel:#1a2229;--line:#36434b;--text:#e9eff3;--dim:#a8b7c1;--accent:#92d9bf;--danger:#ffac98}
+*{box-sizing:border-box}body{margin:0;background:var(--background);color:var(--text);font:16px/1.5 system-ui,sans-serif}
+main{width:min(1120px,100%);margin:0 auto;padding:24px clamp(14px,4vw,36px) 40px}
+h1{font-size:clamp(25px,4vw,34px);line-height:1.15;margin:0 0 6px}h2{font-size:18px;margin:0 0 10px}
+header{margin-bottom:20px}.muted{color:var(--dim);margin:2px 0}.card{padding:16px;border:1px solid var(--line);border-radius:11px;background:var(--panel);margin-bottom:12px}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;align-items:end}
+.field{display:grid;gap:4px;min-width:0;font-size:14px}.wide{grid-column:span 2}
+input,select,button{font:inherit;color:var(--text);min-height:40px;border:1px solid var(--line);border-radius:7px;padding:7px 9px;background:#131a1f}input,select{width:100%;min-width:0}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button{cursor:pointer}button:disabled,select:disabled{opacity:.55}
+.primary{background:var(--accent);color:#152922;border-color:var(--accent);font-weight:650}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}.source{border-top:1px solid var(--line);padding:12px 0}.source:first-child{border-top:0;padding-top:0}
+.source details{margin-top:7px;font-size:14px;color:var(--dim)}.source details .fields{margin-top:6px}.remove{margin-left:auto}
+#custom-output>.fields,#primary-output-connection{margin:10px 0}.note{margin-top:8px}.check{display:flex;align-items:center;gap:7px;margin:9px 0}.check input{width:auto;min-height:auto}.export-mapping{border-top:1px solid var(--line);margin-top:8px;padding:8px 0 0}.export-mapping summary{cursor:pointer}.export-mapping .fields{margin-top:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#131a1f;border-radius:6px;max-height:300px;overflow:auto}[hidden]{display:none!important}
+#feedback{margin:10px 0 0;color:var(--accent)}#feedback[data-state=error]{color:var(--danger)}#checks{margin:6px 0 0;padding-left:22px;color:var(--dim)}
+.shade-fields{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
+#shade-chart-frame{position:relative;margin-top:8px}
+#shade-chart{display:block;width:100%;height:160px;cursor:crosshair}
+#shade-chart:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+#shade-crosshair{position:absolute;top:10px;bottom:25px;border-left:1px dashed var(--dim);pointer-events:none}
+#shade-inspection{position:absolute;top:3px;z-index:1;pointer-events:none;background:#131a1f;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;line-height:1.35;white-space:nowrap;box-shadow:0 2px 6px #0006}
+#shade-inspection strong,#shade-inspection span{display:block}
+#shade-inspection span:last-child{color:var(--accent)}
+.shade-key{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--dim)}
+.shade-key span::before{content:"";display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:5px;background:#a6bbc9}
+.shade-key span+span::before{background:var(--accent)}
+.shade-row{display:grid;grid-template-columns:minmax(83px,1fr) minmax(75px,1fr) minmax(75px,1fr) auto;gap:8px;align-items:end;padding:8px 0;border-top:1px solid var(--line)}
+.shade-row output{min-height:40px;padding-top:7px}.shade-row button{min-width:40px;font-size:20px;padding:3px 6px}
+.correction-section{margin:14px 0 0;padding:12px;border:1px solid var(--line);border-radius:8px}
+.correction-section h3{margin:0;font-size:15px}.period-section{background:#131a1f}
+.period-section summary{cursor:pointer;font-weight:650}.period-card{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:8px}
+.period-days{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
+.period-days fieldset{margin:0;border:1px solid var(--line);border-radius:7px;min-width:0}
+.period-days .shade-row{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto}
+#training-box{margin-top:10px;font-size:14px}
+#training-box progress{width:100%;height:8px;display:block;margin:6px 0;accent-color:var(--accent)}
+#training-box[data-state=error]{color:var(--danger)}
+#shade-status[data-state=error]{color:var(--danger)}#shade-status:not([data-state=error]){color:var(--accent)}
+.brand{margin:0 0 10px}
+.brand img{display:block;width:100%;height:auto;max-height:230px;object-fit:cover;border-radius:11px}
+.header-controls{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.header-controls #status{min-width:0;overflow-wrap:anywhere}
+.header-options{display:flex;align-items:center;gap:10px;flex-shrink:0}
+#setup-language{width:110px}
+.app-version{color:var(--dim);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.setting-with-help{position:relative;min-width:0}
+.setting-with-help:has(>label[hidden]){display:none}
+.setting-with-help:not(.setting-checkbox) .setting-caption{padding-inline-end:30px}
+.setting-with-help.setting-checkbox .check{padding-inline-end:32px}
+.setting-help-button{position:absolute;inset:0 0 auto auto;min-height:26px;min-width:26px;padding:0;border-radius:50%;font-size:13px;font-weight:650;color:var(--dim)}
+.setting-checkbox .setting-help-button{top:50%;transform:translateY(-50%)}
+.setting-help-button[aria-expanded=true]{color:var(--accent);border-color:var(--accent)}
+#setting-tooltip{position:fixed;z-index:10;max-width:min(410px,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;white-space:pre-line;padding:9px 11px;background:#131a1f;color:var(--text);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0007;font-size:13px;line-height:1.45}
+#weather-coverage{margin:8px 0 0;padding-left:22px;font-size:14px}
+#weather-coverage [data-available=true]{color:var(--accent)}
+#weather-coverage [data-available=false]{color:var(--dim)}
+#weather-report[data-state=error]{color:var(--danger)}
+.forecast-fields{align-items:stretch}
+.forecast-fields .field{height:100%;grid-template-rows:1fr auto;align-content:stretch;align-items:end}
+@media(max-width:550px){.wide{grid-column:span 1}}
+@media(pointer:coarse){.setting-help-button{min-height:30px;min-width:30px}.setting-with-help:not(.setting-checkbox) .setting-caption{padding-inline-end:34px}}
+</style>
+</head>
+<body><main>
+<header>
+<h1 class="brand"><img src="./assets/wattmorgen-banner.png" width="2172" height="724" alt="Wattmorgen"></h1>
+<div class="header-controls">
+<p class="muted" id="status" role="status">Lädt den Dienststatus …</p>
+<div class="header-options">
+<select id="setup-language" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option></select>
+<span class="app-version" id="app-version">v{{APP_VERSION}}</span>
+</div>
+</div>
+<div id="training-box" hidden><div id="training-label" role="status"></div>
+<progress id="training-progress" aria-label="Fortschritt des Schattenprofiltrainings" max="100"></progress></div></header>
+<form id="settings">
+<section class="card">
+<h2>Anlagenstandort</h2>
+<div class="fields">
+<label class="field">Breitengrad<input name="latitude" type="number" step="any" min="-90" max="90" required></label>
+<label class="field">Längengrad<input name="longitude" type="number" step="any" min="-180" max="180" required></label>
+<label class="field">Höhe (m)<input name="elevation_m" type="number" value="0" required></label>
+<label class="field">Zeitzone<input name="timezone" value="Europe/Berlin" required></label>
+</div>
+<details><summary>Abweichenden Wetterpunkt verwenden</summary>
+<div class="fields">
+<label class="field">Breitengrad<input name="weather_latitude" type="number" step="any" min="-90" max="90"></label>
+<label class="field">Längengrad<input name="weather_longitude" type="number" step="any" min="-180" max="180"></label>
+<label class="field">Höhe (m)<input name="weather_elevation" type="number"></label>
+</div>
+</details>
+<div class="actions"><button type="button" id="weather-check">Wetterdaten prüfen</button>
+<button type="button" id="weather-use-point" hidden>Wetterpunkt übernehmen</button></div>
+<p id="weather-report" class="muted note" role="status"></p>
+<ul id="weather-coverage" hidden></ul>
+</section>
+<section class="card">
+<h2>InfluxDB-Messquelle</h2>
+<div class="fields">
+<label class="field">Version<select name="version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
+<label class="field wide">Server-URL<input name="url" type="url" placeholder="http://influxdb:8086"></label>
+<label class="field" data-auth-field="1">Benutzer<input name="user" autocomplete="off"></label>
+<label class="field" data-auth-field="1">Kennwort<input name="password" type="password" autocomplete="new-password"></label>
+<label class="field" data-auth-field="2" hidden>Organisation (Name oder ID)<input name="org" autocomplete="off"></label>
+<label class="field" data-auth-field="2" hidden>API-Token<input name="token" type="password" autocomplete="new-password"></label>
+</div>
+<label class="field">Messdaten ab<input name="train_from" type="date"></label>
+<div class="actions"><button type="button" id="refresh">InfluxDB-Auswahl aktualisieren</button></div>
+</section>
+<section class="card">
+<h2>PV-Strings</h2>
+<div id="sources"></div>
+<div class="actions"><button type="button" id="add">String hinzufügen</button></div>
+</section>
+
+<section class="card">
+<h2>Prognose</h2>
+<div class="fields forecast-fields">
+<label class="field">Schönwetter · weitere Tage<input name="clear_days" type="number" min="0" max="365" required></label>
+<label class="field">Schönwetterauflösung<select name="clear_step"><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
+<label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
+<label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
+<label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
+<label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
+</div>
+<p id="weather-chain" class="muted note"></p>
+</section>
+<section class="card">
+<h2>InfluxDB-Ausgabe</h2>
+<label class="check" id="output-choice"><input name="output_separate" type="checkbox"> Eigene Verbindung für die Prognosedaten</label>
+<div id="primary-output-connection" hidden>
+<div class="fields"><label class="field">Version<select name="output_version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
+<label class="field wide">Server-URL<input name="output_url" type="url" placeholder="http://influxdb:8086"></label>
+<label class="field" data-auth-field="output_1">Benutzer<input name="output_user" autocomplete="off"></label>
+<label class="field" data-auth-field="output_1">Kennwort<input name="output_password" type="password" autocomplete="new-password"></label>
+<label class="field" data-auth-field="output_2" hidden>Organisation (Name oder ID)<input name="output_org" autocomplete="off"></label>
+<label class="field" data-auth-field="output_2" hidden>API-Token<input name="output_token" type="password" autocomplete="new-password"></label></div>
+<div class="actions"><button type="button" id="refresh-primary-output">Zieldatenbanken aktualisieren</button></div>
+</div>
+<div class="fields">
+<label class="field">Zieldatenbank<input name="output_db" list="databases" value="pv_prognose" required><datalist id="databases"></datalist></label>
+<label class="field">Ausgabeformat<select name="export_mode"><option value="standard">Standard</option><option value="custom">Benutzerdefiniert</option></select></label>
+</div>
+<div id="custom-output" hidden>
+<label class="check"><input name="export_separate" type="checkbox"> Eigene Verbindung für den zusätzlichen Export</label>
+<div id="export-connection" class="fields" hidden>
+<label class="field">Version<select name="export_version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
+<label class="field wide">Server-URL<input name="export_url" type="url" placeholder="http://influxdb:8086"></label>
+<label class="field" data-auth-field="export_1">Benutzer<input name="export_user" autocomplete="off"></label>
+<label class="field" data-auth-field="export_1">Kennwort<input name="export_password" type="password" autocomplete="new-password"></label>
+<label class="field" data-auth-field="export_2" hidden>Organisation (Name oder ID)<input name="export_org" autocomplete="off"></label>
+<label class="field" data-auth-field="export_2" hidden>API-Token<input name="export_token" type="password" autocomplete="new-password"></label>
+</div>
+<div class="fields">
+<label class="field">Zieldatenbank<input name="export_database" list="export-databases"><datalist id="export-databases"></datalist></label>
+<label class="field">Aufbewahrungsregel<input name="export_retention" list="export-policies" value="pv_export"><datalist id="export-policies"></datalist></label>
+<label class="field">Aufbewahrung neuer Regel (Tage)<input name="export_days" type="number" min="1" max="3650" value="365"></label>
+<label class="field">Umfang<select name="export_scope"><option value="all">Gesamtanlage und Strings</option><option value="total">Nur Gesamtanlage</option><option value="strings">Nur Strings</option></select></label>
+<label class="field">Leistung<select name="export_watt"><option>W</option><option>kW</option></select></label>
+<label class="field">Energie<select name="export_energy"><option>kWh</option><option>Wh</option></select></label>
+</div>
+<details class="export-mapping"><summary>Tag-Namen</summary>
+<div class="fields">
+<label class="field">Dachfläche<input name="tag_scope" value="scope"></label>
+<label class="field">Reihe / Modell<input name="tag_model" value="model"></label>
+<label class="field">Vorlauf<input name="tag_lead" value="lead"></label>
+</div>
+</details>
+<div id="series-map"></div>
+<datalist id="output-measurements"></datalist>
+<div class="actions"><button type="button" id="refresh-output">Auswahl aus InfluxDB aktualisieren</button></div>
+</div>
+<div class="actions">
+<button type="button" id="check-output">Schreibtest</button>
+<button type="button" id="preview-output">Daten und Abfragen ansehen</button>
+<button type="button" id="dashboard-download">Grafana-Dashboard herunterladen</button>
+</div>
+<div id="output-preview" hidden></div>
+</section>
+<div class="actions">
+<button type="button" id="check">Historie prüfen</button>
+<button type="submit" class="primary">Speichern und starten</button>
+</div>
+<p role="status" aria-live="polite" id="feedback"></p><ul id="checks"></ul>
+</form>
+<section class="card">
+<details id="shade-panel">
+<summary>Schattenprofil korrigieren</summary>
+<div class="fields shade-fields">
+<label class="field">PV-String<select id="shade-scope"></select></label>
+<label class="field">Kalendertag<input id="shade-date" type="date"></label>
+</div>
+<div id="shade-chart-frame">
+<canvas id="shade-chart" tabindex="0" aria-label="Schönwetterprofil und korrigierte Leistung im Tagesverlauf. Mit den Pfeiltasten Minuten auswählen." aria-describedby="shade-inspection" role="img"></canvas>
+<div id="shade-crosshair" hidden></div>
+<div id="shade-inspection" role="tooltip" hidden><strong></strong><span></span><span></span></div>
+</div>
+<div class="shade-key"><span>Schönwetterprofil</span><span>Mit Korrektur</span></div>
+<form id="shade-form">
+<section class="correction-section" aria-labelledby="shade-daily-title">
+<h3 id="shade-daily-title">Einzelkorrektur für den gewählten Kalendertag</h3>
+<div id="shade-rows"></div>
+<div class="actions"><button type="button" id="shade-add">Messpunkt hinzufügen</button></div>
+</section>
+<details class="correction-section period-section" id="shade-period-editor">
+<summary>Mehrere Tage korrigieren</summary>
+<div id="shade-periods"></div>
+<div class="actions"><button type="button" id="shade-add-period">Schattenzeitraum hinzufügen</button></div>
+</details>
+<div class="actions">
+<button type="submit" class="primary" id="shade-save">Korrekturen speichern</button>
+</div>
+</form>
+<p id="shade-status" role="status"></p>
+<div class="actions"><button type="button" id="shade-retrain" disabled>Schattenprofil neu trainieren</button></div>
+<p id="shade-training-status" class="muted note" role="status"></p>
+</details>
+</section>
+</main>
+<div id="setting-tooltip" role="tooltip" hidden></div>
+<template id="source">
+<div class="source">
+<label class="field">Stringname<input data-field="name" required></label>
+<details class="geometry">
+<summary>Pflichtangaben zur Modulfläche</summary>
+<div class="fields">
+<label class="field">Modulleistung (kWp)<input data-field="kwp" type="number" step="any" min="0.01" max="1000" required></label>
+<label class="field">Ausrichtung (°)<input data-field="azimuth" type="number" step="any" min="0" max="360" placeholder="180 für Süd" required></label>
+<label class="field">Neigung (°)<input data-field="tilt" type="number" step="any" min="0" max="90" placeholder="0 für flach" required></label>
+</div>
+<details class="filters"><summary>AC-Leistungsgrenze</summary>
+<div class="fields">
+<label class="field">Wechselrichtername<input data-field="inverter" placeholder="Gleicher Name für gemeinsame Grenze"></label>
+<label class="field">AC-Leistungsgrenze (W)<input data-field="ac_limit_w" type="number" step="any" min="50" max="1000000"></label>
+</div>
+</details>
+</details>
+<details class="measurement"><summary>Messreihe für Training und Livekorrektur</summary>
+<div class="fields">
+<label class="field">Datenbank<select data-field="db"></select></label>
+<label class="field">Messreihe<select data-field="measurement"></select></label>
+<label class="field">Leistungsfeld<select data-field="field"></select></label>
+<label class="field">Einheit<select data-field="unit"><option>W</option><option>kW</option></select></label>
+</div>
+<details class="filters">
+<summary>Optionaler Tag-Filter</summary>
+<div class="fields">
+<label class="field">Tag-Schlüssel<select data-field="tag"></select></label>
+<label class="field">Tag-Wert<select data-field="tag_value"></select></label>
+</div>
+</details>
+</details>
+<div class="actions"><button type="button" class="remove">String entfernen</button></div>
+</div>
+</template>
+<script>
+/* SETUP_LOCALE_SCRIPT */
+</script>
+<script>
+const form = document.querySelector("#settings");
+const sources = document.querySelector("#sources");
+const feedback = document.querySelector("#feedback");
+const checks = document.querySelector("#checks");
+const select = (row, key) => row.querySelector('[data-field="' + key + '"]');
+const input = key => form.elements[key].value.trim();
+const sourceRows = () => [...sources.children];
+const connection = (prefix="") => input(prefix+"version")==="2"
+  ? {version:"2",url:input(prefix+"url"),org:input(prefix+"org"),token:form.elements[prefix+"token"].value}
+  : {version:"1",url:input(prefix+"url"),user:input(prefix+"user"),password:form.elements[prefix+"password"].value};
+const mainOutput = () => (form.elements.output_separate.checked || !input("url")) ? connection("output_") : null;
+const geometryFields = ["kwp","azimuth","tilt","inverter","ac_limit_w"];
+function showAuth(prefix) {
+  for (const version of ["1","2"]) {
+    for (const row of form.querySelectorAll('[data-auth-field="'+prefix+version+'"]')) {
+      row.hidden=input(prefix+"version")!==version;
+    }
+  }
+}
+function loadConnection(prefix, data) {
+  data ||= {};
+  form.elements[prefix+"version"].value=data.version||"1";
+  for (const field of ["url","user","org"]) form.elements[prefix+field].value=data[field]||"";
+  for (const field of ["password","token"]) {
+    form.elements[prefix+field].value="";
+    uiAttribute(form.elements[prefix+field],"placeholder",data[field+"_set"]?"Gespeichert":"",true);
+  }
+  showAuth(prefix);
+}
+let nextId = 1;
+let databases = [];
+let revision = 0;
+const requests = new WeakMap();
+
+function message(value, error=false) {
+  uiMessage(feedback, typeof value === "function" ? value : () => uiText(value));
+  feedback.dataset.state = error ? "error" : "ok";
+}
+
+async function api(path, body) {
+  const request = body === undefined ? {} :
+    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
+  const response = await fetch(new URL("api/"+path, location.href), request);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Anfrage fehlgeschlagen");
+  return data;
+}
+
+function displayChoices(element, choices, previous, empty="Auswählen") {
+  const values = previous && !choices.includes(previous) ? [...choices, previous] : choices;
+  const placeholder = new Option("", "");
+  uiMessage(placeholder, () => uiText(empty));
+  element.replaceChildren(placeholder,...values.map(value => sourceOption(value)));
+  element.value = previous || "";
+  element.disabled = values.length===0;
+}
+
+function rowData(row) {
+  const keys = ["name","db","measurement","field","unit","tag","tag_value"];
+  const values = {id:row.dataset.id,...Object.fromEntries(keys.map(key => [key,select(row,key).value]))};
+  if (!input("url")) for (const key of ["db","measurement","field","tag","tag_value"]) values[key]="";
+  const geometry=Object.fromEntries(geometryFields.map(key=>[key,select(row,key).value.trim()]));
+  values.geometry=geometry;
+  const ac = row.acSource;
+  if (ac && ["db","measurement","field","tag","tag_value"].every(key => values[key]===ac[key])) {
+    Object.assign(values,{inverter_limit_w:ac.inverter_limit_w,ac_measurement:ac.ac_measurement,ac_field:ac.ac_field});
+  }
+  return values;
+}
+
+async function options(list, selection) {
+  return (await api("options",{list, selection, influx:connection()})).choices;
+}
+
+async function loadDetails(row, preferred) {
+  const token = (requests.get(row) || 0) + 1;
+  requests.set(row,token);
+  const current = () => requests.get(row)===token && row.isConnected;
+  const values = rowData(row);
+  const clearing = ["field","tag","tag_value"];
+  clearing.forEach(key => displayChoices(select(row,key),[],preferred[key]));
+  if (!values.db || !values.measurement) return;
+  const [fields,tags] = await Promise.all([options("field",values),options("tag",values)]);
+  if (!current()) return;
+  displayChoices(select(row,"field"),fields,preferred.field);
+  displayChoices(select(row,"tag"),tags,preferred.tag,"Alle Werte");
+  if (select(row,"tag").value) {
+    const tagsForKey = await options("tag_value",rowData(row));
+    if (current()) displayChoices(select(row,"tag_value"),tagsForKey,preferred.tag_value);
+  }
+  if (!fields.length) message("Diese Messreihe hat keine numerischen Felder.",true);
+}
+
+async function loadMeasurements(row, preferred) {
+  requests.set(row,(requests.get(row)||0)+1);
+  const token=requests.get(row);
+  const values=rowData(row);
+  displayChoices(select(row,"measurement"),[],preferred.measurement);
+  for (const key of ["field","tag","tag_value"]) displayChoices(select(row,key),[],preferred[key]);
+  if (!values.db) return;
+  const measurements=await options("measurement",values);
+  if (!row.isConnected || requests.get(row)!==token) return;
+  displayChoices(select(row,"measurement"),measurements,preferred.measurement);
+  await loadDetails(row,preferred);
+}
+
+function addRow(initial={}) {
+  const row = document.querySelector("#source").content.firstElementChild.cloneNode(true);
+  row.dataset.id = initial.id || "string_" + nextId++;
+  if (initial.inverter_limit_w) row.acSource = initial;
+  select(row,"name").value=initial.name || "";
+  select(row,"unit").value=initial.unit || "W";
+  addFieldHelp(row);
+  translateUI(row);
+  sources.append(row);
+  row.querySelector(".measurement .filters").open = Boolean(initial.tag);
+  row.querySelector(".measurement").open = Boolean(initial.db);
+  const moduleFields=row.querySelector(".geometry");
+  moduleFields.open=true;
+  moduleFields.addEventListener("invalid",()=>{ moduleFields.open=true; },true);
+  for (const key of geometryFields) select(row,key).value=initial.geometry?.[key]??"";
+  displayChoices(select(row,"db"),databases,initial.db);
+  for (const key of ["measurement","field","tag","tag_value"]) displayChoices(select(row,key),[],initial[key]);
+  select(row,"db").addEventListener("change",()=>loadMeasurements(row,{}).catch(error=>message(error.message,true)));
+  select(row,"measurement").addEventListener("change",()=>loadDetails(row,{}).catch(error=>message(error.message,true)));
+  select(row,"tag").addEventListener("change",async()=>{
+    const values = rowData(row);
+    const token = (requests.get(row) || 0) + 1;
+    requests.set(row,token);
+    displayChoices(select(row,"tag_value"),[],"");
+    if (!values.tag) return;
+    try {
+      const results=await options("tag_value",values);
+      if (requests.get(row)===token) displayChoices(select(row,"tag_value"),results,"");
+    } catch (error) { message(error.message,true); }
+  });
+  row.querySelector(".remove").addEventListener("click",()=>{
+    if (sourceRows().length>1) row.remove();
+    else message("Mindestens ein String muss eingerichtet sein.",true);
+  });
+  return row;
+}
+
+async function refresh(preferred = sourceRows().map(rowData)) {
+  if (!input("url")) {message("Zuerst die InfluxDB-Adresse eingeben.",true); return;}
+  const token=++revision;
+  message("Lädt Datenbanken aus InfluxDB …");
+  try {
+    const list=await options("db",{});
+    if (token!==revision) return;
+    databases=list;
+    if (!mainOutput()) fillList("databases",list);
+    await Promise.all(sourceRows().map(async (row,i)=>{
+      displayChoices(select(row,"db"),list,preferred[i]?.db);
+      await loadMeasurements(row,preferred[i] || {});
+    }));
+    if (token===revision) message(list.length ? "InfluxDB-Auswahl aktualisiert." : "Der Zugang meldet keine Datenbanken.",!list.length);
+  } catch (error) { if (token===revision) message(error.message,true); }
+}
+
+for (const key of ["url","user","password","org","token"]) {
+  form.elements[key].addEventListener("change",()=>{
+    if (key==="url") togglePrimaryOutput();
+    if (input("url")) refresh();
+  });
+}
+for (const prefix of ["","output_","export_"]) {
+  form.elements[prefix+"version"].addEventListener("change",()=>showAuth(prefix));
+}
+document.querySelector("#refresh").addEventListener("click",()=>refresh());
+document.querySelector("#add").addEventListener("click",()=>{
+  if (sourceRows().length<16) addRow();
+});
+
+
+const customOutput=document.querySelector("#custom-output");
+const exportConnection=document.querySelector("#export-connection");
+const exportPreview=document.querySelector("#output-preview");
+const exportMode=()=>input("export_mode")==="custom";
+const separate=()=>form.elements.export_separate.checked;
+let schema={};
+
+function fillList(id, values) {
+  document.getElementById(id).replaceChildren(...values.map(value=>sourceOption(value)));
+}
+
+function exportPayload() {
+  if (!exportMode()) return {mode:"standard"};
+  return {
+    mode:"custom",separate:separate(),
+    influx:separate()?connection("export_"):null,
+    database:input("export_database"),retention:input("export_retention"),
+    retention_days:input("export_days"),scope:input("export_scope"),
+    power_unit:input("export_watt"),energy_unit:input("export_energy"),
+    tags:Object.fromEntries(["scope","model","lead"].map(key=>[key,input("tag_"+key)])),
+    series:Object.fromEntries([...document.querySelectorAll("[data-series]")].map(row=>{
+      const key=row.dataset.series;
+      return [key,{enabled:form.elements["enable_"+key].checked,
+        measurement:input("measurement_"+key),
+        fields:Object.fromEntries(schema[key].fields.map(field=>[field,input("field_"+key+"_"+field)]))}];
+    }))
+  };
+}
+
+async function destinationList(list, selection={}) {
+  const exportConfig=exportPayload();
+  return (await api("options",{list,selection,influx:connection(),output_influx:mainOutput(),export:exportConfig,destination:true})).choices;
+}
+
+async function refreshExportLists() {
+  try {
+    const databases=await destinationList("db");
+    fillList("export-databases",databases);
+    const db=input("export_database");
+    if (databases.includes(db)) {
+      const [policies,measurements]=await Promise.all([destinationList("retention",{db}),destinationList("measurement",{db})]);
+      if (db!==input("export_database")) return;
+      fillList("export-policies",policies);
+      fillList("output-measurements",measurements);
+    } else {
+      fillList("export-policies",[]);
+      fillList("output-measurements",[]);
+    }
+  } catch (error) {
+    message(error.message,true);
+  }
+}
+
+async function refreshPrimaryOutput() {
+  try {
+    const target=mainOutput();
+    if (!target) {fillList("databases",databases);return;}
+    const response=await api("options",{list:"db",influx:connection(),output_influx:target,destination:"canonical"});
+    if (JSON.stringify(mainOutput())===JSON.stringify(target)) fillList("databases",response.choices);
+  } catch(error) {message(error.message,true);}
+}
+function togglePrimaryOutput() {
+  const direct = Boolean(mainOutput());
+  document.querySelector("#output-choice").hidden=!input("url");
+  document.querySelector("#primary-output-connection").hidden=!direct;
+  form.elements.output_url.required=direct;
+  fillList("databases",direct?[]:databases);
+}
+form.elements.output_separate.addEventListener("change",togglePrimaryOutput);
+document.querySelector("#refresh-primary-output").addEventListener("click",refreshPrimaryOutput);
+
+function toggleExport() {
+  customOutput.hidden=!exportMode();
+  exportConnection.hidden=!separate();
+  exportPreview.hidden=true;
+  if (exportMode() && !input("export_database")) form.elements.export_database.value=input("output_db");
+}
+
+function labelled(name, caption, value, list) {
+  const label=document.createElement("label");
+  label.className="field";
+  label.textContent=caption;
+  const control=document.createElement("input");
+  control.name=name;
+  control.value=value;
+  if (list) control.setAttribute("list",list);
+  label.append(control);
+  return label;
+}
+
+function renderSeries(config) {
+  const mapped=config.mode==="custom" ? config.series : null;
+  const container=document.querySelector("#series-map");
+  container.replaceChildren(...Object.entries(schema).map(([key,item])=>{
+    const row=document.createElement("details");
+    row.className="export-mapping";
+    row.dataset.series=key;
+    const summary=document.createElement("summary");
+    summary.textContent=item.label;
+    const enabled=document.createElement("input");
+    enabled.type="checkbox";
+    enabled.name="enable_"+key;
+    enabled.checked=!mapped || Boolean(mapped[key]);
+    const toggle=document.createElement("label");
+    toggle.className="check";
+    toggle.append(enabled,document.createTextNode(" Ausgeben"));
+    const grid=document.createElement("div");
+    grid.className="fields";
+    grid.append(labelled("measurement_"+key,"Messreihe",mapped?.[key]?.measurement || key,"output-measurements"));
+    const list=document.createElement("datalist");
+    list.id="output-fields-"+key;
+    for (const field of item.fields) {
+      const fieldRow=labelled("field_"+key+"_"+field,field,mapped?.[key]?.fields?.[field] || field,list.id);
+      fieldRow.querySelector("input").dataset.exportField=field;
+      fieldRow.querySelector("input").addEventListener("focus",async()=>{
+        const db=input("export_database");
+        const measurement=input("measurement_"+key);
+        if (!db || !measurement) return;
+        try {
+          const values=await destinationList("all_field",{db,measurement});
+          if (db===input("export_database") && measurement===input("measurement_"+key)) fillList(list.id,values);
+        } catch (error) {
+          if (!String(error.message).includes("not found")) message(error.message,true);
+        }
+      });
+      grid.append(fieldRow);
+    }
+    row.append(summary,toggle,grid,list);
+    addFieldHelp(row);
+    translateUI(row);
+    return row;
+  }));
+}
+
+for (const name of ["export_mode","export_separate"]) form.elements[name].addEventListener("change",toggleExport);
+document.querySelector("#refresh-output").addEventListener("click",refreshExportLists);
+form.elements.export_database.addEventListener("change",refreshExportLists);
+
+async function exportAction(kind) {
+  if (!form.reportValidity()) return;
+  const button=document.querySelector("#"+kind);
+  button.disabled=true;
+  try {
+    if (kind==="check-output") {
+      const result=await api("output-test",payload());
+      message(() => {
+        const duration=result.existing_duration ? " · "+uiText("vorhandene Laufzeit")+" "+result.existing_duration : "";
+        return uiText("Schreibtest erfolgreich")+" · "+result.database+" / "+result.retention+duration;
+      });
+      return;
+    }
+    const result=await api("preview",payload());
+    if (kind==="dashboard-download") {
+      const link=document.createElement("a");
+      const url=URL.createObjectURL(new Blob([JSON.stringify(result.dashboard,null,2)],{type:"application/json"}));
+      link.href=url;
+      link.download="pv-prognose-grafana.json";
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),2000);
+      return;
+    }
+    const rows=document.createElement("pre");
+    rows.textContent=result.lines.join("\n");
+    const queries=document.createElement("pre");
+    uiMessage(queries, () => result.queries.map(item=>uiText(item.title)+"\n"+item.query).join("\n\n"));
+    exportPreview.replaceChildren(rows,queries);
+    exportPreview.hidden=false;
+  } catch (error) {
+    message(error.message,true);
+  } finally { button.disabled=false; }
+}
+
+for (const id of ["check-output","preview-output","dashboard-download"]) {
+  document.getElementById(id).addEventListener("click",()=>exportAction(id));
+}
+
+function loadOutput(data) {
+  for (const [key,value] of Object.entries(data.forecast)) form.elements[key].value=value;
+  const config=data.export;
+  form.elements.output_separate.checked=Boolean(data.output_influx);
+  loadConnection("output_",data.output_influx||{});
+  togglePrimaryOutput();
+  form.elements.export_mode.value=config.mode;
+  form.elements.export_separate.checked=Boolean(config.separate);
+  const fields={export_database:config.database,export_retention:config.retention,export_days:config.retention_days,
+    export_scope:config.scope,export_watt:config.power_unit,export_energy:config.energy_unit};
+  for (const [key,value] of Object.entries(fields)) if (value) form.elements[key].value=value;
+  loadConnection("export_",config.separate?config.influx||{}:{});
+  for (const [key,value] of Object.entries(config.tags || {})) form.elements["tag_"+key].value=value;
+  renderSeries(config);
+  toggleExport();
+}
+
+function locationInputs() {
+  const values = Object.fromEntries(["latitude","longitude","elevation_m"].map(name => [name,input(name)]));
+  if (["weather_latitude","weather_longitude","weather_elevation"].some(name=>input(name))) {
+    values.forecast_weather_grid={latitude:input("weather_latitude"),longitude:input("weather_longitude"),elevation_m:input("weather_elevation")};
+  }
+  return values;
+}
+
+function payload() {
+  const values = {...locationInputs(), ...Object.fromEntries(["timezone","train_from","output_db"].map(name => [name,input(name)]))};
+  const forecast=Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"].map(key=>[key,input(key)]));
+  return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings:sourceRows().map(rowData),forecast,export:exportPayload()};
+}
+
+const weatherCheck = document.querySelector("#weather-check");
+const weatherReport = document.querySelector("#weather-report");
+const weatherCoverage = document.querySelector("#weather-coverage");
+const weatherUsePoint = document.querySelector("#weather-use-point");
+const weatherSelect = form.elements.weather_model;
+const weatherChain = document.querySelector("#weather-chain");
+let weatherCatalog;
+let automaticWeatherChoice = false;
+const weatherStates = {available:"Daten verfügbar", outside:"Kein Modellgitter am Wetterpunkt",
+  missing:"Unvollständige Wetterdaten", unknown:"Wetterdienst nicht erreichbar"};
+let weatherSuggestion;
+let weatherRevision = 0;
+
+function weatherName(key) {
+  return weatherCatalog.models[key]?.name || key;
+}
+
+function ringContains(ring, longitude, latitude) {
+  let inside = false;
+  for (let i=0, j=ring.length-1; i<ring.length; j=i++) {
+    const [x,y] = ring[i], [previousX,previousY] = ring[j];
+    if ((y > latitude) !== (previousY > latitude) &&
+        longitude < x + (previousX-x)*(latitude-y)/(previousY-y)) inside = !inside;
+  }
+  return inside;
+}
+
+function recommendedPreset() {
+  if (!input("latitude") || !input("longitude")) return undefined;
+  const longitude = Number(input("longitude")), latitude = Number(input("latitude"));
+  const includes = ring => ringContains(ring,longitude,latitude);
+  return weatherCatalog.presets.find(preset =>
+    preset.polygons.some(([exterior,...holes]) => includes(exterior) && !holes.some(includes)));
+}
+
+function renderWeatherModels() {
+  if (!weatherCatalog) return;
+  const recommended = recommendedPreset();
+  const selected = automaticWeatherChoice ? recommended?.key || "auto" : weatherSelect.value || "auto";
+  const label = ([de,en]) => setupLanguage === "de" ? de : en;
+  const group = (name,options) => {
+    const element = document.createElement("optgroup");
+    element.label = uiText(name);
+    element.append(...options);
+    return element;
+  };
+  const presets = weatherCatalog.presets.map(preset => sourceOption(
+    preset.country + " · " + label(preset.name) +
+    (preset === recommended ? " · ★ " + uiText("Empfohlen") : ""),preset.key));
+  const individual = Object.keys(weatherCatalog.models).map(key=>sourceOption(weatherName(key),key));
+  weatherSelect.replaceChildren(group("Ländervorauswahl",presets),
+    group("Weitere Auswahl", [sourceOption("ICON-D2 → ICON-EU","d2_eu"), ...individual]));
+  weatherSelect.value = selected;
+  updateWeatherChain();
+}
+
+function weatherModelKeys() {
+  const selected = weatherSelect.value || "auto";
+  return weatherCatalog?.chains[selected] || [selected];
+}
+
+function updateWeatherChain() {
+  if (!weatherCatalog) return;
+  const keys = weatherModelKeys();
+  weatherChain.hidden = keys.length < 2;
+  weatherChain.textContent = keys.map(weatherName).join(" → ");
+}
+
+function weatherModelHelp() {
+  const locale = setupLanguage === "de" ? "de" : "en";
+  const intro = uiText("Ein Länderprofil verwendet je Zeitpunkt das erste Modell mit vollständigen Wetterdaten.");
+  if (!weatherCatalog) return intro;
+  const format = new Intl.NumberFormat(locale);
+  const details = weatherModelKeys().map(key => {
+    const model = weatherCatalog.models[key];
+    const terms = [model.name, format.format(model.grid_km) + " km",
+      uiText("Modellstart alle") + " " + model.update_hours + " h",
+      uiText("Bis zu") + " " + model.horizon_hours + " h",
+      uiText("Zeitauflösung") + " " + model.step + " min"];
+    if (model.ensemble) terms.push(uiText("Ensemble") + " " + model.ensemble);
+    return terms.join(" · ") + (model.availability[locale === "de" ? 0 : 1]
+      ? "\n" + model.availability[locale === "de" ? 0 : 1] : "");
+  });
+  return [intro,...details,uiText("Der Container prüft alle 10 Minuten auf neue Wetterdaten.")].join("\n\n");
+}
+
+function resetWeatherCheck() {
+  weatherRevision++;
+  weatherSuggestion = null;
+  weatherUsePoint.hidden = true;
+  weatherCoverage.hidden = true;
+  weatherCoverage.replaceChildren();
+  weatherReport.dataset.state = "";
+  uiMessage(weatherReport, () => "");
+}
+
+async function checkWeather(data) {
+  resetWeatherCheck();
+  const revision = weatherRevision;
+  const grid = data.forecast_weather_grid || Object.fromEntries(
+    ["latitude","longitude","elevation_m"].map(key => [key, data[key]]));
+  if ([grid.latitude,grid.longitude,grid.elevation_m].some(value => value === "" || value == null)) {
+    throw new Error("Breitengrad, Längengrad und Höhe des Wetterpunkts angeben.");
+  }
+  uiMessage(weatherReport, () => uiText("Prüft die Wetterdaten …"));
+  const result = await api("weather-check", {grid, model:data.forecast.weather_model});
+  if (revision !== weatherRevision) return null;
+  weatherSuggestion = result.suggestion;
+  weatherUsePoint.hidden = !weatherSuggestion;
+  weatherCoverage.replaceChildren(...result.models.map(row => {
+    const item = document.createElement("li");
+    item.dataset.available = row.status === "available";
+    uiMessage(item, () => weatherName(row.model) + " · " + uiText(weatherStates[row.status]));
+    return item;
+  }));
+  weatherCoverage.hidden = false;
+  weatherReport.dataset.state = result.primary ? "ok" : "error";
+  uiMessage(weatherReport, () => {
+    if (weatherSuggestion) {
+      const {latitude,longitude,distance_km,model} = weatherSuggestion;
+      return uiText("Geprüfter Wetterpunkt in der Nähe") + " · " + weatherName(model) +
+        " · " + distance_km + " km (" + latitude + ", " + longitude + ")";
+    }
+    if (result.primary) return uiText("Erstes verfügbares Modell") + " · " + weatherName(result.primary);
+    return uiText(result.uncertain ? "Wetterdaten konnten gerade nicht geprüft werden." :
+      "Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
+  });
+  return result;
+}
+
+async function manualWeatherCheck() {
+  weatherCheck.disabled = true;
+  try { await checkWeather({...locationInputs(),forecast:{weather_model:input("weather_model")}}); }
+  catch (error) {
+    weatherReport.dataset.state = "error";
+    uiMessage(weatherReport, () => uiText(error.message));
+  } finally { weatherCheck.disabled = false; }
+}
+weatherCheck.addEventListener("click", manualWeatherCheck);
+weatherUsePoint.addEventListener("click", () => {
+  if (!weatherSuggestion) return;
+  form.elements.weather_latitude.value = weatherSuggestion.latitude;
+  form.elements.weather_longitude.value = weatherSuggestion.longitude;
+  form.elements.weather_elevation.value = weatherSuggestion.elevation_m;
+  form.elements.weather_latitude.closest("details").open = true;
+  manualWeatherCheck();
+});
+for (const name of ["latitude","longitude","elevation_m","weather_latitude","weather_longitude","weather_elevation","weather_model"]) {
+  form.elements[name].addEventListener("input", resetWeatherCheck);
+}
+for (const key of ["latitude","longitude"]) form.elements[key].addEventListener("input",renderWeatherModels);
+weatherSelect.addEventListener("change",()=>{
+  automaticWeatherChoice = false;
+  updateWeatherChain();
+});
+
+async function submit(path) {
+  if (!form.reportValidity()) return;
+  const data=payload();
+  const buttons=[...form.querySelectorAll("button")];
+  buttons.forEach(button=>button.disabled=true);
+  checks.replaceChildren();
+  message("Prüft die Wetterdaten …");
+  try {
+    const weatherResult = await checkWeather(data);
+    if (!weatherResult) return;
+    if (path === "config" && !weatherResult.primary && !weatherResult.uncertain)
+      throw new Error("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
+    message("Prüft Moduldaten und ausgewählte Messreihen …");
+    const answer=await api(path,data);
+    checks.replaceChildren(...answer.sources.map(source=>{
+      const item=document.createElement("li");
+      uiMessage(item, () => {
+        const date=value=>new Date(value).toLocaleDateString(setupLanguage==="de"?"de-DE":"en-GB");
+        const modes={calculated:"Berechnetes Startprofil",learning:"Startprofil mit Nachlernen"};
+        const period=source.from ? " · "+date(source.from)+" – "+date(source.to) : "";
+        const note=source.error ? " · "+uiText("Messquelle nicht erreichbar") : "";
+        return source.name+" · "+uiText(modes[source.mode])+period+note;
+      });
+      return item;
+    }));
+    message(path==="config" ? "Gespeichert. Der Prognosedienst übernimmt die Einrichtung." : "Einrichtung geprüft.");
+    if (path==="config") {
+      automaticWeatherChoice = false;
+      const saved=await api("config");
+      loadConnection("",saved.influx);
+      loadConnection("output_",saved.output_influx||{});
+      loadConnection("export_",saved.export.separate?saved.export.influx||{}:{});
+      if (!shadeDirty) initializeShade(saved);
+    }
+  } catch(error) { message(error.message,true); }
+  finally { buttons.forEach(button=>button.disabled=false); }
+}
+document.querySelector("#check").addEventListener("click",()=>submit("check"));
+form.addEventListener("submit",event=>{event.preventDefault(); submit("config");});
+
+const shadePanel=document.querySelector("#shade-panel");
+const shadeScope=document.querySelector("#shade-scope");
+const shadeDate=document.querySelector("#shade-date");
+const shadeRows=document.querySelector("#shade-rows");
+const shadeChart=document.querySelector("#shade-chart");
+const shadeInspection=document.querySelector("#shade-inspection");
+const shadeCrosshair=document.querySelector("#shade-crosshair");
+const shadeStatus=document.querySelector("#shade-status");
+const shadeRetrain=document.querySelector("#shade-retrain");
+const shadeTrainingStatus=document.querySelector("#shade-training-status");
+const shadeSave=document.querySelector("#shade-save");
+const shadeAdd=document.querySelector("#shade-add");
+const shadePeriods=document.querySelector("#shade-periods");
+const shadeAddPeriod=document.querySelector("#shade-add-period");
+let shadeCurve=[], shadeSelection={}, shadeReady=false, shadeDirty=false;
+let shadeRevision=0, shadeTimer, shadeSaving=false;
+let shadePlot=null, shadeHoverIndex=null, retrainSubmitting=false, trainingState=null;
+const wattFormats = {
+  de: new Intl.NumberFormat("de-DE",{maximumFractionDigits:0}),
+  en: new Intl.NumberFormat("en-GB",{maximumFractionDigits:0}),
+};
+const watts = value => wattFormats[setupLanguage].format(value);
+function shadeMessage(text, error=false) {
+  uiMessage(shadeStatus, () => uiText(text));
+  shadeStatus.dataset.state=error?"error":"ok";
+}
+function shadeButtons() {
+  shadeSave.disabled=!shadeReady||!shadeDirty||shadeSaving;
+  shadeAdd.disabled=shadeAddPeriod.disabled=!shadeReady||shadeSaving;
+  shadeScope.disabled=shadeSaving;
+  shadeDate.disabled=shadeSaving;
+}
+function drawShade() {
+  const width=shadeChart.clientWidth, height=shadeChart.clientHeight;
+  shadePlot=null;
+  if (!width || !height || !shadeCurve.length) inspectShade(null);
+  if (!width || !height) return;
+  const scale=window.devicePixelRatio || 1;
+  shadeChart.width=width*scale;
+  shadeChart.height=height*scale;
+  const ctx=shadeChart.getContext("2d");
+  ctx.scale(scale,scale);
+  if (!shadeCurve.length) return;
+  const left=width<350?44:62, right=width-10, upper=10, lower=height-25;
+  shadePlot={left,right,width};
+  const maximum=Math.max(100,Math.ceil(Math.max(...shadeCurve.flatMap(row=>[row[1],row[2]]))/100)*100);
+  ctx.strokeStyle="#36434b";
+  ctx.fillStyle="#a8b7c1";
+  ctx.font="11px system-ui";
+  for (const fraction of [0,.5,1]) {
+    const y=lower-(lower-upper)*fraction;
+    ctx.beginPath(); ctx.moveTo(left,y); ctx.lineTo(right,y); ctx.stroke();
+    ctx.fillText(watts(maximum*fraction)+" W",0,Math.max(11,y+3));
+  }
+  for (const time of ["00:00","06:00","12:00","18:00","23:59"]) {
+    const index=shadeCurve.findIndex(row=>row[0]===time);
+    if (index<0) continue;
+    const x=left+(right-left)*index/(shadeCurve.length-1);
+    ctx.textAlign=index===0?"left":time==="23:59"?"right":"center";
+    ctx.fillText(time==="23:59"?"24:00":time,x,height-6);
+  }
+  for (const [column,color] of [[1,"#a6bbc9"],[2,"#92d9bf"]]) {
+    ctx.strokeStyle=color;
+    ctx.lineWidth=2;
+    ctx.setLineDash(column===1?[4,4]:[]);
+    ctx.beginPath();
+    shadeCurve.forEach((point,index)=>{
+      const x=left+(right-left)*index/(shadeCurve.length-1), y=lower-(lower-upper)*point[column]/maximum;
+      if (index) ctx.lineTo(x,y); else ctx.moveTo(x,y);
+    });
+    ctx.stroke();
+  }
+  inspectShade(shadeHoverIndex);
+}
+function inspectShade(index) {
+  const point=shadePlot && index!==null ? shadeCurve[index] : null;
+  shadeHoverIndex=point ? index : null;
+  shadeCrosshair.hidden=shadeInspection.hidden=!point;
+  if (!point) return;
+  const {left,right,width}=shadePlot;
+  const x=left+(right-left)*index/(shadeCurve.length-1);
+  const [time,learned,corrected,learnedPct,manualPct]=point;
+  const basis=learnedPct>=99.9?uiText("Gelernt"):learnedPct>0?uiText("Gelernt")+" "+watts(learnedPct)+" %":uiText("Berechnet");
+  const [label,base,adjusted]=shadeInspection.children;
+  label.textContent=time;
+  base.textContent=(manualPct ? uiText("Schönwetterprofil") : basis)+" · "+watts(learned)+" W";
+  adjusted.textContent=uiText(manualPct ? "Manuell korrigiert" : "Ohne Korrektur")+" · "+watts(corrected)+" W";
+  shadeCrosshair.style.left=x+"px";
+  const outer=shadeInspection.offsetWidth;
+  const tipLeft=x+outer+10<=width ? x+8 : x-outer-8;
+  shadeInspection.style.left=Math.max(0,tipLeft)+"px";
+}
+function shadePoints() {
+  return [...shadeRows.children].map(row=>({time:row.querySelector("input[type=time]").value,
+                                             w:row.querySelector("input[type=number]").value}));
+}
+function shadePeriodPayload() {
+  return [...shadePeriods.children].map(row=>{
+    const groups=[...row.querySelectorAll("fieldset")].map(group=>({
+      date:group.querySelector("input[type=date]").value.slice(5),
+      points:[...group.querySelectorAll("input[type=time]")].map(time=>({
+        time:time.value,w:time.closest(".shade-row").querySelector("input[type=number]").value
+      }))
+    }));
+    return {first:groups[0].date,last:groups[1].date,at_start:groups[0].points,at_end:groups[1].points};
+  });
+}
+function addShadePeriod(value={}) {
+  const box=document.createElement("div");
+  box.className="period-card";
+  const days=document.createElement("div");
+  days.className="period-days";
+  const dayGroups=[];
+  function addAnchor(group, point, label) {
+    const row=document.createElement("div");
+    row.className="shade-row";
+    row.innerHTML='<label class="field"><span></span><input type="time" data-help="period_time" required></label>'+
+      '<label class="field">Leistung (W)<input type="number" step="any" min="0" max="1000000" data-help="period_watts" required></label>';
+    row.querySelector("span").textContent=label;
+    row.querySelector("input[type=time]").value=point?.time||"";
+    row.querySelector("input[type=number]").value=point?.w??"";
+    addFieldHelp(row);
+    translateUI(row);
+    const end=group.querySelector("[data-period-end]");
+    if (end) group.insertBefore(row,end); else group.append(row);
+    return row;
+  }
+  function addPair(points=[]) {
+    const rows=dayGroups.map((group,index)=>addAnchor(group,points[index],"Zwischenpunkt"));
+    const remove=document.createElement("button");
+    remove.type="button";
+    remove.textContent="×";
+    remove.setAttribute("aria-label","Zwischenpunkt an beiden Tagen entfernen");
+    remove.onclick=()=>{rows.forEach(row=>row.remove());add.disabled=false;changeShade();};
+    rows[0].append(remove);
+    translateUI(rows[0]);
+    return rows;
+  }
+  for (const [label, day, points] of [
+    ["Erster Tag",value.first,value.at_start],["Letzter Tag",value.last,value.at_end]
+  ]) {
+    const group=document.createElement("fieldset");
+    group.innerHTML='<legend>'+label+'</legend>'+
+      '<label class="field">Datum<input type="date" data-help="period_date" required></label>';
+    const year=day==="02-29"?"2000":shadeDate.value.slice(0,4);
+    group.querySelector("input[type=date]").value=day?year+"-"+day:shadeDate.value;
+    addAnchor(group,points?.[0],"Schattenbeginn");
+    const end=addAnchor(group,points?.at(-1),"Schattenende");
+    end.dataset.periodEnd="";
+    dayGroups.push(group);
+    days.append(group);
+  }
+  const actions=document.createElement("div");
+  actions.className="actions";
+  const add=document.createElement("button"), remove=document.createElement("button");
+  add.type=remove.type="button";
+  add.textContent="Messpunkt hinzufügen";
+  remove.textContent="Zeitraum entfernen";
+  add.onclick=()=>{
+    if (dayGroups[0].querySelectorAll('input[type=time]').length>=24) return;
+    addPair()[0].querySelector("input").focus();
+    add.disabled=dayGroups[0].querySelectorAll('input[type=time]').length>=24;
+    changeShade();
+  };
+  remove.onclick=()=>{box.remove();changeShade();};
+  for(let i=1;i<(value.at_start?.length??2)-1;i++) addPair([value.at_start[i],value.at_end[i]]);
+  add.disabled=dayGroups[0].querySelectorAll('input[type=time]').length>=24;
+  actions.append(add,remove);
+  box.append(days,actions);
+  box.addEventListener("input",changeShade);
+  addFieldHelp(box);
+  translateUI(box);
+  shadePeriods.append(box);
+}
+function updateLearnedPower() {
+  const values=new Map(shadeCurve.map(row=>[row[0], row[1]]));
+  for (const row of shadeRows.children) {
+    const value=values.get(row.querySelector("input[type=time]").value);
+    row.querySelector("output").value=value===undefined?"–":watts(value)+" W";
+  }
+}
+function addShadeRow(point={}) {
+  const row=document.createElement("div");
+  row.className="shade-row";
+  row.innerHTML='<label class="field">Uhrzeit<input type="time" data-help="shade_time" required></label>'+
+    '<label class="field">Schönwetter<output>–</output></label>'+
+    '<label class="field">Neu (W)<input type="number" min="0" max="1000000" step="any" data-help="shade_watts" required></label>'+
+    '<button type="button" aria-label="Messpunkt entfernen" title="Messpunkt entfernen">×</button>';
+  row.querySelector("input[type=time]").value=point.time||"";
+  row.querySelector("input[type=number]").value=point.w??"";
+  row.addEventListener("input",changeShade);
+  row.querySelector("button").addEventListener("click",()=>{row.remove(); changeShade();});
+  addFieldHelp(row);
+  translateUI(row);
+  shadeRows.append(row);
+  return row;
+}
+async function requestShade(mode) {
+  clearTimeout(shadeTimer);
+  const number=++shadeRevision;
+  if (!shadeSelection.scope || !shadeSelection.date) return;
+  const body={...shadeSelection};
+  if (mode!=="load") {
+    const editor=document.querySelector("#shade-form");
+    if (mode==="preview" && !editor.checkValidity()) return;
+    body.points=shadePoints();
+    body.periods=shadePeriodPayload();
+  }
+  if (mode==="save") {
+    shadeSaving=true;
+    shadeButtons();
+    for (const control of document.querySelectorAll("#shade-rows input,#shade-rows button,#shade-periods input,#shade-periods button")) control.disabled=true;
+  }
+  try {
+    const result=await api(mode==="save"?"shade":"shade-preview", body);
+    if (number!==shadeRevision) return;
+    shadeReady=true;
+    shadeCurve=result.curve;
+    if (mode!=="preview") {
+      shadeRows.replaceChildren();
+      result.points.forEach(addShadeRow);
+      shadePeriods.replaceChildren();
+      result.periods.forEach(addShadePeriod);
+      if (result.periods.length) document.querySelector("#shade-period-editor").open=true;
+      shadeDirty=false;
+    }
+    updateLearnedPower();
+    drawShade();
+    shadeMessage(mode==="save"?"Gespeichert. Die Prognose wird neu berechnet.":"");
+  } catch(error) {
+    if (number===shadeRevision) shadeMessage(error.message,true);
+  } finally {
+    if (mode==="save") {
+      shadeSaving=false;
+      for (const control of document.querySelectorAll("#shade-rows input,#shade-rows button,#shade-periods input,#shade-periods button")) control.disabled=false;
+    }
+    shadeButtons();
+  }
+}
+function changeShade() {
+  shadeDirty=true;
+  shadeButtons();
+  updateLearnedPower();
+  ++shadeRevision;
+  clearTimeout(shadeTimer);
+  shadeTimer=setTimeout(()=>requestShade("preview"),350);
+}
+function selectShade() {
+  if (shadeDirty && !window.confirm(uiText("Ungespeicherte Korrekturen verwerfen?"))) {
+    shadeScope.value=shadeSelection.scope;
+    shadeDate.value=shadeSelection.date;
+    return;
+  }
+  shadeSelection={scope:shadeScope.value,date:shadeDate.value};
+  shadeReady=false;
+  shadeDirty=false;
+  shadeCurve=[];
+  shadeRows.replaceChildren();
+  shadePeriods.replaceChildren();
+  drawShade();
+  shadeButtons();
+  shadeMessage(shadeSelection.scope?"Lade Schattenprofil …":"Zuerst einen PV-String speichern.");
+  requestShade("load");
+}
+function initializeShade(data) {
+  shadeScope.replaceChildren(...(data.strings||[]).map(spec=>sourceOption(spec.name,spec.id)));
+  if (!shadeDate.value) {
+    const parts=new Intl.DateTimeFormat("en-CA",{timeZone:data.timezone||"Europe/Berlin",
+      year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+    const date=Object.fromEntries(parts.map(part=>[part.type,part.value]));
+    shadeDate.value=[date.year,date.month,date.day].join("-");
+  }
+  if (shadePanel.open) selectShade();
+}
+shadeScope.addEventListener("change",selectShade);
+shadeDate.addEventListener("change",selectShade);
+shadePanel.addEventListener("toggle",()=>{
+  if (!shadePanel.open) return;
+  if (!shadeReady) selectShade(); else drawShade();
+});
+new ResizeObserver(drawShade).observe(shadeChart);
+function shadePointer(event) {
+  if (!shadePlot) return;
+  const rect=shadeChart.getBoundingClientRect();
+  const x=(event.clientX-rect.left)*shadePlot.width/rect.width;
+  const {left,right}=shadePlot;
+  inspectShade(x>=left && x<=right ? Math.round((x-left)*(shadeCurve.length-1)/(right-left)) : null);
+}
+shadeChart.addEventListener("pointermove",shadePointer);
+shadeChart.addEventListener("pointerdown",shadePointer);
+shadeChart.addEventListener("pointerleave",()=>inspectShade(null));
+shadeChart.addEventListener("blur",()=>inspectShade(null));
+shadeChart.addEventListener("keydown",event=>{
+  if (!shadePlot || !["ArrowLeft","ArrowRight","Home","End","Escape"].includes(event.key)) return;
+  event.preventDefault();
+  const last=shadeCurve.length-1;
+  const current=shadeHoverIndex??Math.round(last/2);
+  if (event.key==="Escape") inspectShade(null);
+  else if (event.key==="Home") inspectShade(0);
+  else if (event.key==="End") inspectShade(last);
+  else inspectShade(Math.min(last,Math.max(0,current+(event.key==="ArrowLeft"?-1:1))));
+});
+shadeAdd.addEventListener("click",()=>{addShadeRow().querySelector("input").focus(); changeShade();});
+shadeAddPeriod.addEventListener("click",()=>{addShadePeriod(); changeShade();});
+document.querySelector("#shade-form").addEventListener("submit",event=>{event.preventDefault(); requestShade("save");});
+shadeButtons();
+
+shadeRetrain.addEventListener("click",async()=>{
+  retrainSubmitting=true;
+  shadeRetrain.disabled=true;
+  try {
+    await api("retrain-shade",{});
+    uiMessage(shadeTrainingStatus, () => uiText("Neutraining eingeplant."));
+  } catch(error) {
+    uiMessage(shadeTrainingStatus, () => uiText(error.message));
+    return;
+  } finally { retrainSubmitting=false; }
+  await status();
+});
+
+async function status() {
+  try {
+    const update=await api("status");
+    uiMessage(document.querySelector("#status"), () => uiText(update.message));
+    const training=update.training, box=document.querySelector("#training-box");
+    const running=training?.status==="running";
+    const queued=update.retraining && !running;
+    shadeRetrain.disabled=retrainSubmitting || !update.can_train || running || update.retraining;
+    box.hidden=!training && !queued;
+    if (training || queued) {
+      box.dataset.state=queued?"queued":training.status;
+      const progress=document.querySelector("#training-progress");
+      progress.hidden=!(running || (!queued && training.status==="done"));
+      progress.value=training?.percent??0;
+      const initial=training?.initial && training.status!=="ready";
+      const progressLabel=() => {
+        let label=uiText(queued?"Neutraining eingeplant.":training.message);
+        if (initial && !queued) label=uiText("Ersttraining")+" · "+label;
+        if (running) label+=" · "+training.percent+" %";
+        if (!queued && training.status==="done") label+=" · "+Math.floor(training.seconds/60)+" min "+training.seconds%60+" s";
+        if (!queued && training.status==="error") label=uiText("Training fehlgeschlagen")+" · "+label;
+        return label;
+      };
+      uiMessage(document.querySelector("#training-label"), progressLabel);
+      uiMessage(shadeTrainingStatus, progressLabel);
+    } else {
+      uiMessage(shadeTrainingStatus, () => "");
+    }
+    if (training?.status==="done" && !queued && (trainingState==="running" || trainingState==="queued") && shadePanel.open) {
+      requestShade(shadeDirty?"preview":"load");
+    }
+    trainingState=queued?"queued":training?.status;
+  } catch (_) {
+    uiMessage(document.querySelector("#status"), () => uiText("Dienststatus vorübergehend nicht verfügbar."));
+  }
+}
+async function initialize() {
+  const [data,configSchema,catalog]=await Promise.all([api("config"),api("schema"),api("weather-models")]);
+  schema=configSchema;
+  weatherCatalog=catalog;
+  automaticWeatherChoice=!catalog.configured;
+  initializeShade(data);
+  for (const key of ["latitude","longitude","elevation_m","timezone","train_from","output_db"]) {
+    if (data[key]!=null) form.elements[key].value=data[key];
+  }
+  loadConnection("",data.influx);
+  renderWeatherModels();
+  loadOutput(data);
+  if (automaticWeatherChoice) renderWeatherModels();
+  else updateWeatherChain();
+  const grid=data.forecast_weather_grid;
+  if (grid && (grid.latitude!==data.latitude || grid.longitude!==data.longitude || grid.elevation_m!==data.elevation_m)) {
+    form.elements.weather_latitude.value=grid.latitude;
+    form.elements.weather_longitude.value=grid.longitude;
+    form.elements.weather_elevation.value=grid.elevation_m;
+    form.elements.weather_latitude.closest("details").open=true;
+  }
+  nextId=1+Math.max(0,...(data.strings||[]).map(s=>Number(/^string_(\d+)$/.exec(s.id)?.[1])||0));
+  (data.strings?.length ? data.strings : [{}]).forEach(addRow);
+  if (input("url")) await refresh(data.strings);
+  if (mainOutput()) await refreshPrimaryOutput();
+  await status();
+}
+document.addEventListener("setup-language-change", () => {
+  renderWeatherModels();
+  updateLearnedPower();
+  drawShade();
+});
+initialize().catch(error=>message(error.message,true));
+setInterval(status,6000);
+</script>
+</body></html>
