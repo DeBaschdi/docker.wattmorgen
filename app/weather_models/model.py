@@ -39,7 +39,6 @@ class EnsembleSource:
     read: Callable | None = None
     fixed_percentile: int | None = None
     max_run_age_hours: int = 3
-    fallback: bool = True
 
 
 @dataclass(frozen=True)

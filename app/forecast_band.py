@@ -24,7 +24,7 @@ import pandas as pd
 
 from data_sources import FORECAST, FORECAST_GRID, TZ, WEATHER_COLUMNS, get_json, line, weather_params
 import forecast_audit as audit
-from pv_model import on_index, predict
+from pv_model import on_weather_grid, predict
 from weather_models import ENSEMBLE_API, MODELS, VARS, weather_choices
 
 SHORT_LEADS = (5, 10, 15, 30)
@@ -67,40 +67,30 @@ def member_weather(block, step):
 
 def ensemble_range(members, model, step, received, profile, percentile, *, run=None, published_members=None):
     power = []
+    interval = pd.Timedelta(minutes=FORECAST["weather_step"])
+    starts = members[0].index
+    targets = pd.date_range(starts[0].ceil(interval), starts[-1] + QUARTER,
+                            freq=interval, inclusive="left")
     for member in members:
         midpoint = member.set_axis(member.index + QUARTER / 2)
         _, estimated = predict(midpoint, profile)
         estimate_total = estimated.sum(axis=1, min_count=estimated.shape[1])
-        power.append(estimated.assign(gesamt=estimate_total).set_axis(member.index))
+        power.append(on_weather_grid(estimated.assign(gesamt=estimate_total), targets))
     estimated = np.stack([result.to_numpy() for result in power])
     if published_members is None:
         low, middle, high = np.percentile(estimated, [percentile, 50, 100 - percentile], axis=0)
     else:
         low, middle, high = estimated
-    schema = {"index": power[0].index, "columns": power[0].columns}
-    lower = upper = None
-    if model == MODELS["d2"].ensemble.name:
-        # Match the deterministic D2 series: calculate power at interval midpoints,
-        # then sample each member on the configured output grid before taking quantiles.
-        midpoints = power[0].index + QUARTER / 2
-        interval = pd.Timedelta(minutes=FORECAST["weather_step"])
-        start = max(received.floor(interval) + interval, midpoints[0].ceil(interval))
-        targets = pd.date_range(start, midpoints[-1], freq=interval, inclusive="left")
-        coverage = midpoints.get_indexer(targets, method="nearest", tolerance=QUARTER / 2) >= 0
-        targets = targets[coverage]
-        if not targets.empty:
-            samples = np.stack([on_index(member.set_axis(midpoints), targets).to_numpy() for member in power])
-            d2_low, d2_high = np.percentile(samples, [percentile, 100 - percentile], axis=0)
-            lower = pd.DataFrame(d2_low, index=targets, columns=power[0].columns)
-            upper = pd.DataFrame(d2_high, index=targets, columns=power[0].columns)
+    schema = {"index": targets, "columns": power[0].columns}
     return EnsembleBand(model, step, received, published_members or len(members),
                         pd.DataFrame(np.maximum(middle - low, 0), **schema),
-                        pd.DataFrame(np.maximum(high - middle, 0), **schema), run, lower, upper)
+                        pd.DataFrame(np.maximum(high - middle, 0), **schema), run,
+                        pd.DataFrame(low, **schema), pd.DataFrame(high, **schema))
 
 
 def refresh(now, profile, weather=None):
     stop = (now.tz_convert(TZ).normalize() + pd.DateOffset(days=FORECAST["weather_days"] + 1)).tz_convert("UTC")
-    choices = dict.fromkeys((*weather_choices(FORECAST["weather_model"]), "d2"))
+    choices = weather_choices(FORECAST["weather_model"])
     percentile = FORECAST["band_percentile"]
     bands = {}
     params = weather_params()
@@ -144,56 +134,37 @@ def refresh(now, profile, weather=None):
     return bands
 
 
-def bound_points(lower, upper, band, issued, model):
-    available = lower.notna() & upper.notna()
-    return [
-        line("forecast_band", {"scope": scope, "model": model},
-             {"lower_w": float(lower.at[stamp, scope]), "upper_w": float(upper.at[stamp, scope]),
-              "percentile": FORECAST["band_percentile"], "issued_s": int(issued.timestamp()),
-              "weather_model": band.model, "weather_interval_min": band.step,
-              "ensemble_members": band.members,
-              "ensemble_issued_s": int((band.run or band.received).timestamp())}, stamp)
-        for stamp, row in available.iterrows()
-        for scope in row.index[row]
-    ]
-
-
-def d2_points(band):
-    """Write the D2 ensemble's own quantiles, without recentering them."""
-    if band is None or band.lower is None or band.upper is None:
-        return []
-    future = band.lower.index > band.received.floor("min")
-    return bound_points(band.lower.loc[future], band.upper.loc[future], band, band.received, "d2")
-
-
-def points(predicted, now, bands, weather_models=None):
-    """Center the ensemble deviations on the combined forecast."""
-    remaining = predicted.index[predicted.index > now.floor("min")]
+def points(predicted, now, bands, weather_models, model):
+    """Match each band's ensemble to the model that supplied the power forecast."""
+    predicted = predicted.loc[predicted.index > now]
+    weather_models = weather_models.reindex(predicted.index)
+    available_bands = {MODELS[key].api_model: (MODELS[key].ensemble, bands[key])
+                       for key in weather_choices(FORECAST["weather_model"]) if key in bands}
     result = []
-    ordered = [choice for choice in weather_choices(FORECAST["weather_model"]) if choice in bands]
-    available_bands = [(MODELS[choice], bands[choice]) for choice in ordered]
-    # Prefer the ensemble matching the weather at each point, then use an
-    # available ensemble from the selected chain for remaining intervals.
-    passes = [(model, band, exact) for exact in ((True, False) if weather_models is not None else (False,))
-              for model, band in available_bands if exact or model.ensemble.fallback]
-    for model, band, exact in passes:
-        source = model.ensemble
-        if (now - band.received > MAX_AGE or
-                (band.run is not None and now - band.run > pd.Timedelta(hours=source.max_run_age_hours))):
-            continue
-        candidates = remaining
-        if exact:
-            candidates = remaining[weather_models.reindex(remaining).eq(model.api_model)]
-        offset = band.below.index.get_indexer(candidates, method="pad", tolerance=QUARTER-pd.Timedelta(seconds=1))
-        selected = candidates[offset >= 0]
-        if selected.empty:
-            continue
-        source = band.below.index[offset[offset >= 0]]
-        below = band.below.loc[source].set_axis(selected)
-        above = band.above.loc[source].set_axis(selected)
-        power = predicted.loc[selected]
-        lower = (power - below).clip(lower=0)
-        upper = power + above
-        result.extend(bound_points(lower, upper, band, now, "prognose"))
-        remaining = remaining.difference(selected)
+    for weather_model, stamps in weather_models.groupby(weather_models, sort=False):
+        index = stamps.index
+        power = predicted.loc[index]
+        source, band = available_bands.get(weather_model, (None, None))
+        if (band is not None and (now - band.received > MAX_AGE or
+                (band.run is not None and now - band.run > pd.Timedelta(hours=source.max_run_age_hours)))):
+            band = None
+        if band is not None:
+            if model == "prognose":
+                lower = (power - band.below.reindex(index)).clip(lower=0)
+                upper = power + band.above.reindex(index)
+            else:
+                lower = band.lower.reindex(index)
+                upper = band.upper.reindex(index)
+            valid = lower.notna() & upper.notna()
+        for stamp, row in power.iterrows():
+            for scope in row.dropna().index:
+                # A duplicate InfluxDB point merges fields. The zero count hides
+                # older bounds when the new weather has no matching ensemble.
+                fields = {"issued_s": int(now.timestamp()), "ensemble_members": 0}
+                if band is not None and valid.at[stamp, scope]:
+                    fields.update(lower_w=float(lower.at[stamp, scope]), upper_w=float(upper.at[stamp, scope]),
+                                  percentile=FORECAST["band_percentile"], weather_model=band.model,
+                                  weather_interval_min=band.step, ensemble_members=band.members,
+                                  ensemble_issued_s=int((band.run or band.received).timestamp()))
+                result.append(line("forecast_band", {"scope": scope, "model": model}, fields, stamp))
     return result

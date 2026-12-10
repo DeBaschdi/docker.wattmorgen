@@ -23,7 +23,8 @@ import pandas as pd
 from scipy.interpolate import PchipInterpolator
 
 from shade_settings import annual_day
-from start_profile import MINUTES_PER_QUARTER, physical_components, physical_power
+from beam_shade import transmission_at
+from start_profile import MINUTES_PER_QUARTER, physical_components, thermal_factor
 
 MINUTES = 1440
 MONTH_STARTS = np.array([0,31,60,91,121,152,182,213,244,274,305,335])
@@ -142,7 +143,8 @@ def period_points(periods):
 def model_entries(config, profile):
     learned = profile.get("strings", {})
     return {source["id"]: {**learned.get(source["id"], {}),
-                           "geometry": source.get("geometry")}
+                           "geometry": source.get("geometry"),
+                           "temperature_normalized": profile.get("temperature_reference_c") == 25}
             for source in config["strings"] if source.get("geometry") or source["id"] in learned}
 
 
@@ -166,19 +168,25 @@ def baseline(sun, model, position, timezone, calculated, weight):
     if "power_w" not in tiles:
         return calculated.to_numpy()
     learned = learned_power(sun, np.asarray(tiles["power_w"]), position, timezone, tiles.get("twilight_w"))
+    if model.get("temperature_normalized") and model.get("geometry"):
+        radiation = position.get_clearsky(sun.index, solar_position=sun)
+        learned *= thermal_factor(sun, model["geometry"], radiation, 20, 1).to_numpy()
     if calculated is None:
         return learned
     return learned*weight + calculated.to_numpy()*(1-weight)
 
 
-def weather_power(value, clear_beam, clear_diffuse, beam, diffuse):
+def weather_power(value, clear_beam, clear_diffuse, beam, diffuse, *, direct_surplus=False):
     """Apply local shade to direct sunlight before reducing diffuse light."""
     clear_total = clear_beam + clear_diffuse
     # A deficit in measured clear-sky power first removes direct sunlight.
-    # Keep measured surplus in proportion to roof irradiance. Cap its own
-    # scaling to keep a tiny clear-sky denominator from amplifying it at dawn.
+    # Limit clear-sky surplus by available roof irradiance and, in forecasts,
+    # by the direct component. Diffuse light alone cannot carry this surplus.
     surplus = (value - clear_total).clip(lower=0)
     surplus_share = (beam + diffuse).div(clear_total.where(clear_total > 0)).clip(0, 1)
+    if direct_surplus:
+        beam_ratio = beam.div(clear_beam.where(clear_beam > 0)).clip(0, 1).fillna(0)
+        surplus_share = np.minimum(surplus_share, beam_ratio)
     remaining_diffuse = value.clip(upper=clear_diffuse)
     beam_share = (value - remaining_diffuse).div(clear_beam.where(clear_beam > 0))
     diffuse_share = remaining_diffuse.div(clear_diffuse.where(clear_diffuse > 0))
@@ -190,27 +198,37 @@ def weather_power(value, clear_beam, clear_diffuse, beam, diffuse):
 def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
-    if weather is None:
-        calculated = physical_power(sun, position, roofs)
-    else:
-        clear_beam, clear_diffuse = physical_components(sun, position, roofs)
+    clear_beam, clear_diffuse = physical_components(sun, position, roofs)
+    calculated = clear_beam + clear_diffuse
+    if weather is not None:
         beam, diffuse = physical_components(sun, position, roofs, weather)
-        calculated = clear_beam + clear_diffuse
 
     clear, expected, learned, manual = {}, {}, {}, {}
     for scope, model in models.items():
         weight = learned_fraction(sun, model, position, timezone)
         roof_power = calculated.get(scope)
-        base = baseline(sun, model, position, timezone, roof_power, weight)
+        legacy = baseline(sun, model, position, timezone, roof_power, weight)
+        cells = model.get("beam_transmission") if scope in roofs else None
+        transmission, beam_weight = transmission_at(sun, cells)
+        base = legacy
+        if cells:
+            physical = clear_beam[scope].to_numpy()*transmission + clear_diffuse[scope].to_numpy()
+            base = legacy*(1-beam_weight) + physical*beam_weight
         correction = (overrides or {}).get(scope)
         recurring = period_points((periods or {}).get(scope, []))
         twilight = model.get("tiles", {}).get("twilight_w")
         value = base
         if correction or recurring:
             def at_anchors(anchor_sun):
-                watts = physical_power(anchor_sun, position, roofs).get(scope)
+                anchor_beam, anchor_diffuse = physical_components(anchor_sun, position, roofs)
+                watts = (anchor_beam+anchor_diffuse).get(scope)
                 support = learned_fraction(anchor_sun, model, position, timezone)
-                return baseline(anchor_sun, model, position, timezone, watts, support)
+                legacy_anchor = baseline(anchor_sun, model, position, timezone, watts, support)
+                if not cells:
+                    return legacy_anchor
+                factor, verified = transmission_at(anchor_sun, cells)
+                actual = anchor_beam[scope].to_numpy()*factor + anchor_diffuse[scope].to_numpy()
+                return legacy_anchor*(1-verified) + actual*verified
 
             def with_periods(anchor_sun):
                 return apply_overrides(anchor_sun, position, timezone, at_anchors(anchor_sun),
@@ -221,12 +239,22 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         delta = value - base
         changed = np.abs(delta) >= .05
         clear[scope] = value
-        learned[scope] = np.where(changed, 0, weight*100)
+        learned[scope] = np.where(changed, 0, (weight + (1-weight)*beam_weight)*100)
         manual[scope] = changed.astype(float)*100
         if weather is not None:
-            expected[scope] = weather_power(pd.Series(value, index=sun.index),
-                                            clear_beam[scope], clear_diffuse[scope],
-                                            beam[scope], diffuse[scope])
+            fallback = weather_power(pd.Series(value if not cells else legacy, index=sun.index),
+                                     clear_beam[scope], clear_diffuse[scope],
+                                     beam[scope], diffuse[scope], direct_surplus=True)
+            if not cells:
+                expected[scope] = fallback
+                continue
+            physical = beam[scope]*transmission + diffuse[scope]
+            estimate = fallback*(1-beam_weight) + physical*beam_weight
+            if changed.any():
+                manual_estimate = weather_power(pd.Series(value, index=sun.index), clear_beam[scope],
+                                                clear_diffuse[scope], beam[scope], diffuse[scope], direct_surplus=True)
+                estimate = estimate.where(~changed, manual_estimate)
+            expected[scope] = estimate
     return tuple(pd.DataFrame(values, index=sun.index) for values in (
         clear, expected if weather is not None else clear, learned, manual))
 

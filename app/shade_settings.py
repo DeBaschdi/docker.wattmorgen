@@ -26,7 +26,8 @@ from settings import ROOT, numeric
 
 def site_directory(config, *, include_geometry=False):
     fingerprint = {key: value for key, value in config.items()
-                   if key not in ("forecast", "export", "shade_overrides", "shade_periods", "output_influx")}
+                   if key not in ("forecast", "export", "shade_overrides", "shade_periods", "output_influx",
+                                  "training_station", "use_training_weather")}
     if not include_geometry:
         fingerprint["strings"] = [{key: value for key, value in source.items() if key != "geometry"}
                                   for source in config["strings"]]
@@ -36,6 +37,13 @@ def site_directory(config, *, include_geometry=False):
         fingerprint["influx"].update(version="2", org=link["org"])
     digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:20]
     return ROOT / "sites" / digest
+
+def shade_profile_path(directory, config):
+    if config.get("use_training_weather", True):
+        return directory / "schattenprofil.json"
+    if config.get("training_station"):
+        return directory / "schattenprofil-station.json"
+    return directory / "schattenprofil-pv.json"
 
 def pending_training(directory):
     request = directory / "training-request.json"

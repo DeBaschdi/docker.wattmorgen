@@ -25,14 +25,14 @@ from xml.etree import ElementTree
 import numpy as np
 import pandas as pd
 
-from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, weather_from_snapshot, write
-from weather_models.dwd import DWD_MODEL, RUC_MODEL
-from pv_model import PROFILE_VERSION, STRING_IDS, empty_profile, on_index, predict, prediction_curves, stored_profile, sun_data, train
+from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, write
+from pv_model import PROFILE_VERSION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train, training_signature
 from shade_settings import pending_training
 import forecast_audit as audit
 import forecast_band
 POLICY = "laufzeit"
 MODEL = "prognose"
+WEATHER_MODEL_TAG = "d2"  # Stable InfluxDB tag for the forecast before live correction.
 LIVE_ONLY_MINUTES = 15
 WEATHER_ONLY_MINUTES = 60
 MEASURED_IDS = [spec["id"] for spec in MEASURED]
@@ -170,41 +170,8 @@ def refresh_dwd(profile, comparison=False):
                 write(plot_points("day_ahead",total,MODEL,"kwh",now,metadata=meta,lead=lead),POLICY)
             if offset==1:
                 save_daily(MODEL,baseline,day,end,15,now)
-    try:
-        local_model = weather["weather_model"].eq(DWD_MODEL)
-        if weather["weather_model"].eq(RUC_MODEL).any() or FORECAST["weather_model"] in ("auto_at", "auto_ch"):
-            snapshots = [raw, *raw.get("fallback_runs", [])]
-            d2 = next((snap for snap in snapshots if snap["parameters"]["models"] == DWD_MODEL), None)
-            explicit = (weather_from_snapshot(d2, first, stop) if d2 is not None
-                        else live_weather(model="d2"))
-            _, clear_with_weather = predict(explicit, profile)
-            d2_power = with_total(clear_with_weather)
-        elif local_model.any():
-            d2_power = baseline.loc[local_model]
-        elif FORECAST["weather_model"] not in ("auto", "d2_eu", "d2"):
-            explicit = live_weather(model="d2")
-            _, clear_with_weather = predict(explicit,profile)
-            d2_power = with_total(clear_with_weather)
-        else:
-            d2_power = baseline.iloc[:0]
-        publish_d2(now,d2_power,profile)
-    except (OSError,ValueError,KeyError):
-        logging.exception("ICON-D2-Vergleich ohne Livekorrektur fehlgeschlagen")
     return weather, baseline, now, weather_id, profile_id
 
-
-def publish_d2(now, baseline, profile):
-    if baseline.empty:
-        return
-    step = f'{FORECAST["weather_step"]}min'
-    start = max(now.floor(step)+pd.Timedelta(step),baseline.index[0].ceil(step))
-    _, stop = day_boundaries(now,FORECAST["weather_days"])
-    targets = pd.date_range(start,min(stop,baseline.index[-1]),freq=step,inclusive="left")
-    d2_power = on_index(baseline,targets)
-    coverage = baseline.reindex(targets,method="nearest",tolerance=pd.Timedelta(minutes=7.5))
-    d2_power = d2_power.where(coverage.notna())
-    meta = {stamp:{"weather_model":DWD_MODEL,"weather_interval_min":15} for stamp in targets}
-    write(plot_points("weather_power",d2_power,"d2","w",now,metadata=meta,basis=point_basis(targets,profile)),POLICY)
 
 def archive_scores(profile):
     stamp = pd.Timestamp(profile["published"])
@@ -241,9 +208,7 @@ def save_scores(observed, target):
 
 
 def apply_live_power(now, targets, weather, base, latest, profile):
-    forecast = on_index(base[STRING_IDS],targets)
-    coverage = weather["weather_model"].reindex(targets,method="nearest",tolerance=pd.Timedelta(minutes=7.5)).notna()
-    forecast = forecast.where(coverage,axis=0)
+    forecast = on_weather_grid(base[STRING_IDS], targets, weather["weather_model"])
     minutes_ahead = (targets - now.floor("min")).total_seconds().to_numpy() / 60
     active = minutes_ahead < WEATHER_ONLY_MINUTES
     if latest.empty or not active.any():
@@ -278,7 +243,7 @@ def point_basis(targets, profile):
     return [group.assign(gesamt=group.mean(axis=1)) for group in (learned, manual)]
 
 
-def publish_forecast(now, dwd, latest, profile, full, record_run, record_extended, band):
+def publish_forecast(now, dwd, latest, profile, full, record_run, record_extended, bands, weather_written):
     weather, baseline, source_issue, weather_id, profile_id = dwd
     issue = now.floor("min")
     step = f'{FORECAST["weather_step"]}min'
@@ -294,13 +259,24 @@ def publish_forecast(now, dwd, latest, profile, full, record_run, record_extende
     if targets.empty:
         return
     predicted = apply_live_power(now, targets, weather, baseline, latest, profile)
-    source = weather[WEATHER_META].reindex(targets,method="nearest",tolerance=pd.Timedelta(minutes=7.5)).dropna()
+    centers = targets.floor("15min") + pd.Timedelta(minutes=7.5)
+    source = weather[WEATHER_META].reindex(centers).set_axis(targets).dropna()
     metadata = {stamp:{"weather_model":record.weather_model,"weather_interval_min":int(record.weather_interval_min)}
                 for stamp, record in source.iterrows()}
     audit.archive_forecast(now, weather_id, profile_id, predicted, plot_times,lead_times,latest,full)
     published = predicted.reindex(plot_times)
-    write(plot_points("forecast", published, MODEL, "w", now, metadata=metadata,basis=point_basis(plot_times,profile)), POLICY)
-    write(forecast_band.points(published, now, band, source["weather_model"]), POLICY)
+    basis = point_basis(plot_times, profile)
+    models = source["weather_model"]
+    write(plot_points("forecast", published, MODEL, "w", now, metadata=metadata, basis=basis), POLICY)
+    if bands is not None:
+        write(forecast_band.points(published, now, bands, models, MODEL), POLICY)
+    if full:
+        weather_power = with_total(on_weather_grid(baseline[STRING_IDS], plot_times, weather["weather_model"]))
+        rows = plot_points("weather_power", weather_power, WEATHER_MODEL_TAG, "w", now,
+                           metadata=metadata, basis=basis)
+        if bands is not None:
+            rows.extend(forecast_band.points(weather_power, now, bands, models, WEATHER_MODEL_TAG))
+        publish_weather_changes(rows, now, weather_written)
     if not leads:
         return
     points = []
@@ -311,6 +287,24 @@ def publish_forecast(now, dwd, latest, profile, full, record_run, record_extende
                       "source_issued_s": int(source_issue.timestamp()), **metadata.get(target,{})}
             points.append(line("forecast_runs", tags, fields, target))
     write(points, POLICY)
+
+def publish_weather_changes(rows, now, written):
+    # A provider may return an unchanged prefix from an older run. Preserve its issue time.
+    for key in list(written):
+        if key[0] <= int(now.timestamp()):
+            del written[key]
+    updated = {}
+    pending = []
+    for row in rows:
+        key = (row.timestamp, row.measurement, row.tags["scope"])
+        values = {name: value for name, value in row.fields.items()
+                  if name not in ("issued_s", "ensemble_issued_s")}
+        if written.get(key) != values:
+            pending.append(row)
+            updated[key] = values
+    write(sorted(pending, key=lambda row: row.timestamp), POLICY)
+    written.update(updated)
+
 
 def save_actual_day(now):
     start, end = day_boundaries(now, -1)
@@ -347,7 +341,8 @@ def supervise():
         local_audit = import_module(os.environ["PV_LOCAL_AUDIT"]).configure(audit)
     audit.initialize()
     profile = stored_profile()
-    needs_training = not profile or profile.get("profile_version") != PROFILE_VERSION
+    needs_training = (not profile or profile.get("profile_version") != PROFILE_VERSION
+                      or profile.get("training_signature") != training_signature())
     if not profile:
         profile = empty_profile()
     profile.update(shade_overrides=SETTINGS["shade_overrides"], shade_periods=SETTINGS["shade_periods"])
@@ -355,7 +350,8 @@ def supervise():
     tasks, next_check = {}, {}
     weather, last_issue = None, None
     last_extended_issue = None
-    bands = {}
+    weather_written = {}
+    bands = None
     needs_full_publish = False
     last_had_live_sample = None
     last_clear = None
@@ -366,13 +362,13 @@ def supervise():
         while True:
             now, clock = pd.Timestamp.now(tz="UTC"), time.monotonic()
             local_now = now.tz_convert(TZ)
-            methods = {"dwd": (10 * 60, refresh_dwd, (profile,)),
+            methods = {"dwd": (5 * 60, refresh_dwd, (profile,)),
                        "satellite": (5 * 60, check_satellite, ()),
                        "satellite_radiation": (10 * 60, audit.audit_satellite_radiation, (now,)),
                        "station_weather": (15 * 60, audit.audit_station, (now,)),
                        "archive_maintenance": (24 * 60 * 60, audit.prune, (now,))}
             if weather is not None:
-                methods["weather_ensemble"] = (15 * 60, forecast_band.refresh, (now, profile, weather[0]))
+                methods["weather_ensemble"] = (10 * 60, forecast_band.refresh, (now, profile, weather[0]))
             if MEASURED:
                 methods.update(sma=(5 * 60, audit.audit_sma, (now,)),
                                sma_complete_day=(60 * 60, audit.reconcile_sma, (now,)),
@@ -398,9 +394,8 @@ def supervise():
                         weather = result
                         needs_full_publish = True
                     elif name == "weather_ensemble":
-                        bands.update(result)
+                        bands = (bands or {}) | result
                         needs_full_publish = True
-                        write(forecast_band.d2_points(result.get("d2")), POLICY)
                     elif name == "clear":
                         last_clear = result
                         next_check["clear"] = clock
@@ -456,7 +451,7 @@ def supervise():
                 record_extended = last_extended_issue != weather_slot
                 if (weather is not None and now - weather[2] <= pd.Timedelta(hours=3)
                         and (needs_full_publish or record_run or record_extended or has_live_sample != last_had_live_sample)):
-                    publish_forecast(now,weather,fresh,profile,needs_full_publish,record_run,record_extended,bands)
+                    publish_forecast(now, weather, fresh, profile, needs_full_publish, record_run, record_extended, bands, weather_written)
                     if record_extended:
                         last_extended_issue = weather_slot
                     needs_full_publish = False

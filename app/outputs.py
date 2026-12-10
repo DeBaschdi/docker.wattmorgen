@@ -180,11 +180,11 @@ def grafana_dashboard(cfg):
     groups = [
         ("PV-Leistung", [("forecast","w","Kombinierte Prognose","prognose"),
             ("clear_power","w","Schönwetterprofil","klar"),
-            ("weather_power","w","ICON-D2 ohne Livekorrektur","d2"),
+            ("weather_power","w","Wetterprognose ohne Livekorrektur","d2"),
             ("forecast_band","lower_w","Kombiniert · Untere Prognosegrenze","prognose"),
             ("forecast_band","upper_w","Kombiniert · Obere Prognosegrenze","prognose"),
-            ("forecast_band","lower_w","ICON-D2 · Untere Prognosegrenze","d2"),
-            ("forecast_band","upper_w","ICON-D2 · Obere Prognosegrenze","d2"),
+            ("forecast_band","lower_w","Wetter · Untere Prognosegrenze","d2"),
+            ("forecast_band","upper_w","Wetter · Obere Prognosegrenze","d2"),
             ("actual","w","Gemessen","ist")]),
         ("Grundlage des Schönwetterprofils", [
             ("clear_power","calculated_pct","Berechnet (%)","klar"),
@@ -213,9 +213,6 @@ def grafana_dashboard(cfg):
                 lead_tag = quoted(names.get("lead","lead"))
                 predicate += f" AND {lead_tag}=" + ("'1d'" if key=="day_ahead" else "'15m'")
             field_name = quoted(mapping["fields"][field])
-            if cfg["forecast"]["weather_model"] == "d2_eu" and key in ("forecast", "daily_forecast"):
-                weather_field = quoted(mapping["fields"].get("weather_model", "weather_model"))
-                predicate += f" AND {weather_field} !~ /dwd_icon_global/"
             if key == "forecast_band":
                 member_field = quoted(mapping["fields"].get("ensemble_members", "ensemble_members"))
                 predicate += f" AND {member_field} > 0"
@@ -228,7 +225,7 @@ def grafana_dashboard(cfg):
                 )
             elif key in ("forecast", "weather_power", "forecast_band"):
                 step = cfg["forecast"]["weather_step"]
-                query = f'SELECT first({field_name}) FROM {selected} WHERE {predicate} GROUP BY time({step}m) fill(none)'
+                query = f'SELECT first({field_name}) FROM {selected} WHERE {predicate} GROUP BY time({step}m) fill(null)'
             elif daily:
                 query = f'SELECT {field_name} AS {quoted(label)} FROM {selected} WHERE {predicate}'
             else:
@@ -250,7 +247,7 @@ def grafana_dashboard(cfg):
         if title == "PV-Leistung" and (not custom or "forecast_band" in output["series"]):
             panel["description"] = (
                 "Die kombinierten Grenzen folgen der Leistungsprognose mit Livekorrektur. "
-                "Die ICON-D2-Grenzen stammen aus dem D2-Ensemble ohne Livekorrektur."
+                "Die Wettergrenzen stammen aus dem Ensemble des Wettermodells, das den jeweiligen Prognosepunkt liefert."
             )
         if daily:
             panel.update(

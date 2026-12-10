@@ -229,10 +229,13 @@ def training_inputs(progress=lambda *_: None):
     cache = STATE / "training"
     cache.mkdir(exist_ok=True)
     start = pd.Timestamp(CFG["train_from"], tz="UTC")
-    # ERA5 archive updates with a short lag. Only retrieve complete UTC days.
-    end = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=6)
+    use_weather = CFG.get("use_training_weather", True)
+    # Only use complete UTC days. ERA5 is available with a delay.
+    end = pd.Timestamp.now(tz="UTC").normalize()
+    if use_weather:
+        end -= pd.Timedelta(days=6)
     if end <= start:
-        return pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame() if use_weather else None
     periods = []
     cursor = start
     while cursor < end:
@@ -256,6 +259,12 @@ def training_inputs(progress=lambda *_: None):
                 tmp.replace(actual_path)
         if pv.empty:
             continue
+        pv_parts.append(pv)
+        logging.info("Trainingsdaten %s bis %s · %s PV-Intervalle", left.date(), right.date(), len(pv))
+        phase = "Historische PV- und Wetterdaten" if use_weather else "Historische PV-Messwerte"
+        progress(5 + int(22 * number / len(periods)), f"{phase} · Block {number} von {len(periods)}")
+        if not use_weather:
+            continue
         if complete and weather_path.exists():
             weather = json.loads(weather_path.read_text())
             if "cloud_cover" not in weather:
@@ -265,11 +274,7 @@ def training_inputs(progress=lambda *_: None):
             weather = get_json(ARCHIVE, params, timeout=60)["hourly"]
             if complete:
                 atomic_json(weather_path, weather)
-        pv_parts.append(pv)
         weather_parts.append(weather)
-        logging.info("Trainingsdaten %s bis %s · %s PV-Intervalle", left.date(), right.date(), len(pv))
-        progress(5 + int(22 * number / len(periods)),
-                 f"Historische PV- und Wetterdaten · Block {number} von {len(periods)}")
     if missing_cloud:
         progress(28, "Wolkenbedeckung aus dem Wetterarchiv ergänzen")
         # Fill the additional variable in old cached quarters with one archive request.
@@ -286,10 +291,11 @@ def training_inputs(progress=lambda *_: None):
                 raise ValueError(f"Wolkenbedeckung im Wetterarchiv fehlt für {path.stem}")
             atomic_json(path, rows)
     if not pv_parts:
-        return pd.DataFrame(), pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame() if use_weather else None
     actuals = pd.concat(pv_parts).sort_index()
     actuals.index += pd.Timedelta(minutes=7, seconds=30)
-    weather = pd.concat([as_weather(rows, pd.Timedelta(hours=1)) for rows in weather_parts]).sort_index()
+    weather = (pd.concat([as_weather(rows, pd.Timedelta(hours=1)) for rows in weather_parts]).sort_index()
+               if use_weather else None)
     return actuals, weather
 
 

@@ -81,6 +81,19 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 #weather-coverage [data-available=true]{color:var(--accent)}
 #weather-coverage [data-available=false]{color:var(--dim)}
 #weather-report[data-state=error]{color:var(--danger)}
+.setup-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0;padding:5px;border:1px solid var(--line);border-radius:8px;background:#141c21}
+.setup-tabs button{flex:1 1 auto;padding:7px 12px;border-color:transparent;background:transparent;color:var(--dim);white-space:nowrap}
+.setup-tabs button[aria-selected=true]{border-color:#426757;background:#263a33;color:var(--text);font-weight:650}
+.setup-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.setup-submit{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;background:var(--bg)}
+.setup-submit #feedback{margin:0;min-width:0}
+.setup-submit button{flex-shrink:0;margin-left:auto}
+@media(max-width:620px){
+  .setup-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  .setup-tabs button{white-space:normal;padding-inline:5px}
+  .setup-submit{position:static;align-items:flex-start;flex-wrap:wrap}
+}
+@media(max-width:360px){.setup-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .forecast-fields{align-items:stretch}
 .forecast-fields .field{height:100%;grid-template-rows:1fr auto;align-content:stretch;align-items:end}
 @media(max-width:550px){.wide{grid-column:span 1}}
@@ -99,9 +112,18 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 <div id="training-box" hidden><div id="training-label" role="status"></div>
 <progress id="training-progress" aria-label="Fortschritt des Schattenprofiltrainings" max="100"></progress></div></header>
+<div class="setup-tabs" role="tablist" aria-label="Wattmorgen-Einstellungen">
+<button type="button" role="tab" id="tab-site" aria-selected="true" aria-controls="panel-site">Standort</button>
+<button type="button" role="tab" id="tab-influx" aria-selected="false" aria-controls="panel-influx" tabindex="-1">InfluxDB</button>
+<button type="button" role="tab" id="tab-strings" aria-selected="false" aria-controls="panel-strings" tabindex="-1">PV-Strings</button>
+<button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Training</button>
+<button type="button" role="tab" id="tab-forecast" aria-selected="false" aria-controls="panel-forecast" tabindex="-1">Prognose</button>
+<button type="button" role="tab" id="tab-shade" aria-selected="false" aria-controls="shade-panel" tabindex="-1">Schattenkorrektur</button>
+</div>
 <form id="settings">
-<section class="card">
+<section class="card" role="tabpanel" id="panel-site" aria-labelledby="tab-site">
 <h2>Anlagenstandort</h2>
+<p class="muted note">Trage die Koordinaten und die Höhe deiner PV-Anlage ein. Daraus berechnet Wattmorgen den Sonnenstand für jede Dachfläche.</p>
 <div class="fields">
 <label class="field">Breitengrad<input name="latitude" type="number" step="any" min="-90" max="90" required></label>
 <label class="field">Längengrad<input name="longitude" type="number" step="any" min="-180" max="180" required></label>
@@ -120,8 +142,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <p id="weather-report" class="muted note" role="status"></p>
 <ul id="weather-coverage" hidden></ul>
 </section>
+<div role="tabpanel" id="panel-influx" aria-labelledby="tab-influx" hidden>
 <section class="card">
 <h2>InfluxDB-Messquelle</h2>
+<p class="muted note">Gib die Adresse der InfluxDB an, in der deine PV-Leistung bereits gespeichert wird. Klicke dann auf „InfluxDB-Auswahl aktualisieren“ und wähle unter „PV-Strings“ pro Dachfläche das Feld mit der Momentanleistung in W oder kW.</p>
+<p class="muted note">Aus älteren Messungen lernt Wattmorgen die Verschattung. Die jüngsten Messwerte ermöglichen die Livekorrektur. Hast du noch keine Messwerte, lass die Messquelle frei und richte nur die InfluxDB-Ausgabe ein.</p>
 <div class="fields">
 <label class="field">Version<select name="version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
 <label class="field wide">Server-URL<input name="url" type="url" placeholder="http://influxdb:8086"></label>
@@ -130,29 +155,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <label class="field" data-auth-field="2" hidden>Organisation (Name oder ID)<input name="org" autocomplete="off"></label>
 <label class="field" data-auth-field="2" hidden>API-Token<input name="token" type="password" autocomplete="new-password"></label>
 </div>
-<label class="field">Messdaten ab<input name="train_from" type="date"></label>
 <div class="actions"><button type="button" id="refresh">InfluxDB-Auswahl aktualisieren</button></div>
 </section>
 <section class="card">
-<h2>PV-Strings</h2>
-<div id="sources"></div>
-<div class="actions"><button type="button" id="add">String hinzufügen</button></div>
-</section>
-
-<section class="card">
-<h2>Prognose</h2>
-<div class="fields forecast-fields">
-<label class="field">Schönwetter · weitere Tage<input name="clear_days" type="number" min="0" max="365" required></label>
-<label class="field">Schönwetterauflösung<select name="clear_step"><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
-<label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
-<label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
-<label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
-<label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
-</div>
-<p id="weather-chain" class="muted note"></p>
-</section>
-<section class="card">
 <h2>InfluxDB-Ausgabe</h2>
+<p class="muted note">Wähle die Datenbank, in die Wattmorgen seine Prognosen für Grafana oder andere Anwendungen schreibt.</p>
 <label class="check" id="output-choice"><input name="output_separate" type="checkbox"> Eigene Verbindung für die Prognosedaten</label>
 <div id="primary-output-connection" hidden>
 <div class="fields"><label class="field">Version<select name="output_version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
@@ -203,15 +210,91 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 <div id="output-preview" hidden></div>
 </section>
+</div>
+<section class="card" role="tabpanel" id="panel-strings" aria-labelledby="tab-strings" hidden>
+<h2>PV-Strings</h2>
+<p class="muted note">Hinterlege für jeden String seine Modulleistung, Dachausrichtung und Neigung. Mit der passenden Leistungsreihe in W oder kW kann Wattmorgen zusätzlich aus Messdaten lernen.</p>
+<div id="sources"></div>
+<div class="actions"><button type="button" id="add">String hinzufügen</button></div>
+</section>
+
+<div role="tabpanel" id="panel-training" aria-labelledby="tab-training" hidden>
+<section class="card">
+<h2>Aus PV-Messungen lernen</h2>
+<p id="training-source-note" class="muted note">Wattmorgen kann sofort mit den Moduldaten rechnen. Wenn du im Reiter PV-Strings eine Leistungsreihe zuordnest, lernt es zusätzlich, wann die Dachfläche bei Sonne im Schatten liegt.</p>
+<div id="training-history" hidden>
+<p class="muted note">Wattmorgen vergleicht die Leistung jedes Strings in sonnigen Abschnitten. Daraus lernt es, wann im Jahresverlauf etwa ein Gebäude die Sonne verdeckt und welche Leistung bei klarem Himmel zu erwarten ist. Wähle als Start das Datum, ab dem die Messungen zur heutigen Modulbelegung passen.</p>
+<label class="field">PV-Messdaten verwenden ab<input name="train_from" type="date"></label>
+<div class="actions"><button type="button" id="check">Verfügbare PV-Messungen prüfen</button></div>
+<ul id="checks"></ul>
+</div>
+</section>
+<section class="card" id="training-station" hidden>
+<h2>Datengrundlage fürs Schattentraining</h2>
+<p class="muted note">Wattmorgen lernt die Verschattung aus deinen historischen PV-Messwerten. Wähle, welche Wetterdaten das Training zusätzlich verwenden soll.</p>
+<label class="check"><input type="checkbox" name="use_training_weather" checked> ERA5-Wetterarchiv über Open-Meteo verwenden</label>
+<label class="field">Wetterstation<select name="station_provider">
+<option value="">Keine Wetterstation</option>
+<option value="dwd">DWD (Deutschland)</option>
+<option value="geosphere">GeoSphere Austria (Österreich)</option>
+<option value="meteoswiss">MeteoSchweiz (Schweiz)</option>
+<option value="csv">Eigene Stationsdatei (CSV)</option>
+</select></label>
+<p id="station-default-help" class="muted note">ERA5 liefert historische Wetterdaten für deinen Standort, damit Wattmorgen sonnige Stunden erkennt und den Einfluss der Temperatur berücksichtigt.</p>
+<p id="station-disabled-help" class="muted note" hidden>Wattmorgen lernt den Schattenverlauf aus deiner PV-Leistung und dem Sonnenstand. Wetterarchiv und Wetterstation sind für dieses Training abgeschaltet. Die Wetterprognose hat ihre eigene Einstellung.</p>
+<div id="station-options">
+<p class="muted note">Die Suche prüft die Strahlungsmessungen im gewählten Trainingszeitraum. Vergleiche Entfernung, Höhe und Tage mit Global- und Diffusstrahlung. Der Abgleich nach der Auswahl berücksichtigt deine vorhandenen PV-Messungen.</p>
+<div id="station-csv-help" hidden>
+<p class="muted note">Lege den Stationsexport im Container unter /state/weather-stations/ ab und gib den tatsächlichen Dateinamen ein. Bei der Auswahl einer hinterlegten Station wird er automatisch übernommen.</p>
+<details><summary>CSV-Format und Beispiel</summary>
+<p class="muted note">Speichere die Datei als UTF-8-CSV mit Kommas und Dezimalpunkt. Die erste Zeile enthält die Spaltennamen. time ist Pflicht, dazu kommt mindestens eine Messspalte.</p>
+<ul class="muted"><li>time · ISO-8601-Zeitpunkt mit UTC (Z) oder Zeitversatz</li>
+<li>ghi_w_m2 · Globalstrahlung auf die Horizontale (W/m²)</li>
+<li>dhi_w_m2 · Diffusstrahlung auf die Horizontale (W/m²)</li>
+<li>temp_c · Lufttemperatur (°C)</li>
+<li>wind_m_s · Windgeschwindigkeit (m/s)</li></ul>
+<pre>time,ghi_w_m2,dhi_w_m2,temp_c,wind_m_s
+2025-05-11T09:05:00Z,610,175,16,2</pre>
+<p class="muted note">Bei Mittelwerten gibst du die Mitte des Messintervalls an. Lass Messspalten weg, die deine Station nicht liefert.</p>
+</details>
+</div>
+<div class="fields">
+<label class="field" id="station-id-row" hidden>Stationskennung<input name="station_id" maxlength="8"></label>
+<label class="field" id="station-file-row" hidden>Stationsdatei<input name="station_file" placeholder="stationsdaten.csv"></label>
+</div>
+<p id="station-partial-help" class="muted note" hidden>Wattmorgen verwendet Stationswerte, wo sie vorliegen. ERA5 ergänzt fehlende Zeiträume und Messgrößen.</p>
+<p id="station-only-help" class="muted note" hidden>Wattmorgen verwendet die Wetterstation gemeinsam mit deinen PV-Messwerten. Für Lücken lernt es aus PV-Leistung und Sonnenstand.</p>
 <div class="actions">
-<button type="button" id="check">Historie prüfen</button>
+<button type="button" id="suggest-station">Stationen in der Nähe suchen</button>
+<button type="button" id="check-station" hidden>Stationsdaten mit PV-Historie abgleichen</button>
+</div>
+<label class="field" id="station-choice-row" hidden>Stationen in der Nähe<select name="station_choice"></select></label>
+<p id="station-report" class="muted note" role="status"></p>
+<ul id="station-fields" class="muted" hidden></ul>
+</div>
+</section>
+</div>
+<section class="card" role="tabpanel" id="panel-forecast" aria-labelledby="tab-forecast" hidden>
+<h2>Prognose</h2>
+<p class="muted note">Die Wetterprognose zeigt den erwarteten Ertrag mit dem gewählten Wettermodell. Das Schönwetterprofil zeigt das Potenzial bei klarem Himmel.</p>
+<div class="fields forecast-fields">
+<label class="field">Schönwetter · weitere Tage<input name="clear_days" type="number" min="0" max="365" required></label>
+<label class="field">Schönwetterauflösung<select name="clear_step"><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
+<label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
+<label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
+<label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
+<label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
+</div>
+<p id="weather-chain" class="muted note"></p>
+</section>
+<div class="setup-submit" id="setup-submit">
+<p role="status" aria-live="polite" id="feedback"></p>
 <button type="submit" class="primary">Speichern und starten</button>
 </div>
-<p role="status" aria-live="polite" id="feedback"></p><ul id="checks"></ul>
 </form>
-<section class="card">
-<details id="shade-panel">
-<summary>Schattenprofil korrigieren</summary>
+<section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
+<h2>Schattenprofil korrigieren</h2>
+<p class="muted note">Wähle einen String und einen Tag. Gespeicherte Wattwerte an diesen Uhrzeiten haben Vorrang vor dem berechneten oder gelernten Profil und gelten jedes Jahr.</p>
 <div class="fields shade-fields">
 <label class="field">PV-String<select id="shade-scope"></select></label>
 <label class="field">Kalendertag<input id="shade-date" type="date"></label>
@@ -240,7 +323,6 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <p id="shade-status" role="status"></p>
 <div class="actions"><button type="button" id="shade-retrain" disabled>Schattenprofil neu trainieren</button></div>
 <p id="shade-training-status" class="muted note" role="status"></p>
-</details>
 </section>
 </main>
 <div id="setting-tooltip" role="tooltip" hidden></div>
@@ -253,6 +335,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <label class="field">Modulleistung (kWp)<input data-field="kwp" type="number" step="any" min="0.01" max="1000" required></label>
 <label class="field">Ausrichtung (°)<input data-field="azimuth" type="number" step="any" min="0" max="360" placeholder="180 für Süd" required></label>
 <label class="field">Neigung (°)<input data-field="tilt" type="number" step="any" min="0" max="90" placeholder="0 für flach" required></label>
+<label class="field">Temperaturkoeffizient (%/°C)<input data-field="temperature_coefficient_pct" type="number" step="any" min="-1" max="0" placeholder="-0.4"></label>
 </div>
 <details class="filters"><summary>AC-Leistungsgrenze</summary>
 <div class="fields">
@@ -284,6 +367,45 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </script>
 <script>
 const form = document.querySelector("#settings");
+const setupTabs=[...document.querySelectorAll(".setup-tabs [role=tab]")];
+
+function openSetupTab(tab) {
+  if (tab.getAttribute("aria-selected")==="true") return;
+  for (const item of setupTabs) {
+    const active=item===tab;
+    item.setAttribute("aria-selected",active?"true":"false");
+    item.tabIndex=active?0:-1;
+    document.getElementById(item.getAttribute("aria-controls")).hidden=!active;
+  }
+  document.querySelector("#setup-submit").hidden=tab.id==="tab-shade";
+  document.dispatchEvent(new CustomEvent("wattmorgen-tab-change",{detail:tab.id}));
+}
+
+for (const tab of setupTabs) {
+  tab.addEventListener("click",()=>openSetupTab(tab));
+  tab.addEventListener("keydown",event=>{
+    const index=setupTabs.indexOf(tab);
+    const last=setupTabs.length-1;
+    const target={ArrowLeft:(index+last)%(last+1),ArrowRight:(index+1)%(last+1),Home:0,End:last}[event.key];
+    if (target===undefined) return;
+    event.preventDefault();
+    openSetupTab(setupTabs[target]);
+    setupTabs[target].focus();
+  });
+}
+
+let reportingInvalidField=false;
+form.addEventListener("invalid",event=>{
+  if (reportingInvalidField) return;
+  reportingInvalidField=true;
+  queueMicrotask(()=>reportingInvalidField=false);
+  const panel=event.target.closest("[role=tabpanel]");
+  const tab=setupTabs.find(item=>item.getAttribute("aria-controls")===panel?.id);
+  if (tab) openSetupTab(tab);
+  for (let details=event.target.closest("details");details;details=details.parentElement.closest("details")) {
+    details.open=true;
+  }
+},true);
 const sources = document.querySelector("#sources");
 const feedback = document.querySelector("#feedback");
 const checks = document.querySelector("#checks");
@@ -294,7 +416,7 @@ const connection = (prefix="") => input(prefix+"version")==="2"
   ? {version:"2",url:input(prefix+"url"),org:input(prefix+"org"),token:form.elements[prefix+"token"].value}
   : {version:"1",url:input(prefix+"url"),user:input(prefix+"user"),password:form.elements[prefix+"password"].value};
 const mainOutput = () => (form.elements.output_separate.checked || !input("url")) ? connection("output_") : null;
-const geometryFields = ["kwp","azimuth","tilt","inverter","ac_limit_w"];
+const geometryFields = ["kwp","azimuth","tilt","temperature_coefficient_pct","inverter","ac_limit_w"];
 function showAuth(prefix) {
   for (const version of ["1","2"]) {
     for (const row of form.querySelectorAll('[data-auth-field="'+prefix+version+'"]')) {
@@ -422,6 +544,7 @@ function addRow(initial={}) {
   row.querySelector(".remove").addEventListener("click",()=>{
     if (sourceRows().length>1) row.remove();
     else message("Mindestens ein String muss eingerichtet sein.",true);
+    stationMode();
   });
   return row;
 }
@@ -439,13 +562,16 @@ async function refresh(preferred = sourceRows().map(rowData)) {
       displayChoices(select(row,"db"),list,preferred[i]?.db);
       await loadMeasurements(row,preferred[i] || {});
     }));
-    if (token===revision) message(list.length ? "InfluxDB-Auswahl aktualisiert." : "Der Zugang meldet keine Datenbanken.",!list.length);
+    if (token===revision) {
+      stationMode();
+      message(list.length ? "InfluxDB-Auswahl aktualisiert." : "Der Zugang meldet keine Datenbanken.",!list.length);
+    }
   } catch (error) { if (token===revision) message(error.message,true); }
 }
 
 for (const key of ["url","user","password","org","token"]) {
   form.elements[key].addEventListener("change",()=>{
-    if (key==="url") togglePrimaryOutput();
+    if (key==="url") { togglePrimaryOutput(); stationMode(); }
     if (input("url")) refresh();
   });
 }
@@ -662,8 +788,133 @@ function locationInputs() {
 function payload() {
   const values = {...locationInputs(), ...Object.fromEntries(["timezone","train_from","output_db"].map(name => [name,input(name)]))};
   const forecast=Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"].map(key=>[key,input(key)]));
-  return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings:sourceRows().map(rowData),forecast,export:exportPayload()};
+  const strings=sourceRows().map(rowData);
+  const provider=input("station_provider");
+  const useWeather=form.elements.use_training_weather.checked;
+  const station=strings.some(row=>row.db && row.measurement && row.field) && provider
+    ? {provider,id:input("station_id"),file:input("station_file")} : null;
+  return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings,forecast,
+          training_station:station,use_training_weather:useWeather,export:exportPayload()};
 }
+
+const stationCard=document.querySelector("#training-station");
+const stationReport=document.querySelector("#station-report");
+const stationFields=document.querySelector("#station-fields");
+const choice=form.elements.station_choice;
+let stationOptions=new Map();
+const stationDate=value=>new Date(value).toLocaleDateString(setupLanguage==="de"?"de-DE":"en-GB",
+  {timeZone:value.length===10 ? "UTC" : input("timezone") || "UTC"});
+
+function stationMode() {
+  const hasSource=sourceRows().some(row=>{
+    const values=rowData(row);
+    return values.db && values.measurement && values.field;
+  });
+  const mode=input("station_provider");
+  const hasStation=Boolean(mode);
+  const hasId=hasStation && mode!=="csv";
+  const archive=form.elements.use_training_weather.checked;
+  stationCard.hidden=!hasSource;
+  document.querySelector("#training-history").hidden=!hasSource;
+  document.querySelector("#training-source-note").hidden=hasSource;
+  form.elements.train_from.required=Boolean(hasSource);
+  document.querySelector("#station-id-row").hidden=!hasId;
+  document.querySelector("#station-file-row").hidden=mode!=="csv";
+  document.querySelector("#check-station").hidden=!hasStation;
+  document.querySelector("#station-default-help").hidden=!archive || hasStation;
+  document.querySelector("#station-disabled-help").hidden=archive || hasStation;
+  document.querySelector("#station-only-help").hidden=archive || !hasStation;
+  document.querySelector("#station-csv-help").hidden=mode!=="csv";
+  document.querySelector("#station-partial-help").hidden=!hasStation || !archive;
+  document.querySelector("#station-choice-row").hidden=choice.options.length<2;
+  form.elements.station_id.disabled=!hasSource || !hasId;
+  form.elements.station_id.required=hasSource && hasId;
+  form.elements.station_id.pattern=mode==="meteoswiss"?"[A-Za-z]{3}":mode==="dwd"?"[0-9]{1,5}":"[0-9]{1,8}";
+  form.elements.station_id.placeholder={dwd:"05906",geosphere:"105",meteoswiss:"BER"}[mode]||"";
+  form.elements.station_file.required=hasSource && mode==="csv";
+  form.elements.station_file.disabled=!hasSource || mode!=="csv";
+}
+
+function stationRadiation(radiation) {
+  if (!radiation) return uiText("Strahlungsarchiv nicht erreichbar");
+  if (radiation.paired_days) return radiation.paired_days.toLocaleString(setupLanguage)
+    +" "+uiText("Tage mit Global- und Diffusstrahlung");
+  if (radiation.global_days) return radiation.global_days.toLocaleString(setupLanguage)
+    +" "+uiText("Tage mit Globalstrahlung");
+  return uiText("Keine verwertbare Strahlung");
+}
+
+function showStationReport(report) {
+  stationFields.replaceChildren();
+  stationFields.hidden=true;
+  if (!report) return;
+  uiMessage(stationReport,()=> report.error ? uiText(report.error)
+    : report.available ? uiText("Tage mit Stationswerten und PV-Messungen")+
+      " · "+report.days.toLocaleString(setupLanguage)+(report.radiation?" · "+stationRadiation(report.radiation):"")
+    : uiText("Für den gewählten Zeitraum gibt es keine passenden Stationswerte. Prüfe Stationsnummer, CSV-Zeitstempel und den Beginn deiner PV-Messdaten."));
+  const names={ghi:"Globalstrahlung",dhi:"Diffusstrahlung",temp:"Lufttemperatur",wind:"Windgeschwindigkeit"};
+  for (const [field,data] of Object.entries(report.fields || {})) {
+    const row=document.createElement("li");
+    uiMessage(row,()=>uiText(names[field])+" · "+stationDate(data.from)+" – "+stationDate(data.to)
+      +" · "+data.samples.toLocaleString(setupLanguage)+" "+uiText("Messwerte")
+      +" · "+data.days.toLocaleString(setupLanguage)+" "+uiText("Tage")
+      +(data.interval_min ? " · "+data.interval_min.toLocaleString(setupLanguage)+" min" : ""));
+    stationFields.append(row);
+  }
+  stationFields.hidden=!stationFields.children.length;
+}
+
+async function suggestStations() {
+  const button=document.querySelector("#suggest-station");
+  button.disabled=true;
+  const data=locationInputs();
+  try {
+    const result=await api("stations",{...data,train_from:input("train_from"),timezone:input("timezone")});
+    stationOptions=new Map(result.stations.map(station=>[`${station.provider}:${station.id}`,station]));
+    const options=Array.from(stationOptions,([key,station])=>{
+      const option=new Option("",key);
+      uiMessage(option,()=>station.name+" · "+station.source+(station.provider==="csv"?" · CSV":"")+" · "+station.distance_km.toLocaleString(setupLanguage)+" km · "
+        +station.elevation_m+" m ("+(station.delta_m>0?"+":"")+station.delta_m+" m) · "+stationDate(station.from)+" – "+stationDate(station.to)
+        +" · "+stationRadiation(station.radiation)+(station.recommended?" · "+uiText("Empfohlen"):""));
+      return option;
+    });
+    choice.replaceChildren(sourceOption("Auswählen",""),...options);
+    document.querySelector("#station-choice-row").hidden=!options.length;
+    uiMessage(stationReport,()=>uiText(options.length
+      ? "Vergleiche Entfernung, Höhenlage und Messzeitraum. Prüfe danach, welche Messgrößen mit deiner PV-Historie zusammenpassen."
+      : "Keine Station mit Messdaten im gewählten Zeitraum gefunden."));
+  } catch (error) {
+    uiMessage(stationReport,()=>uiText(error.message));
+  } finally { button.disabled=false; }
+}
+
+choice.addEventListener("change",()=>{
+  const station=stationOptions.get(choice.value);
+  if (!station) return;
+  form.elements.station_provider.value=station.provider;
+  if (station.provider==="csv") form.elements.station_file.value=station.id;
+  else form.elements.station_id.value=station.id;
+  stationMode();
+  showStationReport(null);
+  uiMessage(stationReport,()=>uiText("Stationsdaten mit PV-Historie abgleichen"));
+});
+form.addEventListener("change",event=>{
+  stationMode();
+  if (["use_training_weather","station_provider","station_id","station_file","train_from"].includes(event.target.name)) {
+    showStationReport(null);
+    uiMessage(stationReport,()=>"");
+  }
+});
+document.querySelector("#suggest-station").addEventListener("click",suggestStations);
+document.querySelector("#check-station").addEventListener("click",async event=>{
+  const button=event.currentTarget;
+  if (!form.reportValidity()) return;
+  button.disabled=true;
+  uiMessage(stationReport,()=>uiText("Stationshistorie wird geprüft …"));
+  try { showStationReport((await api("station-check",payload())).station); }
+  catch(error) { showStationReport({error:error.message}); }
+  finally {button.disabled=false;}
+});
 
 const weatherCheck = document.querySelector("#weather-check");
 const weatherReport = document.querySelector("#weather-report");
@@ -835,6 +1086,7 @@ async function submit(path) {
       throw new Error("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
     message("Prüft Moduldaten und ausgewählte Messreihen …");
     const answer=await api(path,data);
+    if (answer.station) showStationReport(answer.station);
     checks.replaceChildren(...answer.sources.map(source=>{
       const item=document.createElement("li");
       uiMessage(item, () => {
@@ -1126,6 +1378,8 @@ function selectShade() {
   requestShade("load");
 }
 function initializeShade(data) {
+  shadeReady=false;
+  shadeCurve=[];
   shadeScope.replaceChildren(...(data.strings||[]).map(spec=>sourceOption(spec.name,spec.id)));
   if (!shadeDate.value) {
     const parts=new Intl.DateTimeFormat("en-CA",{timeZone:data.timezone||"Europe/Berlin",
@@ -1133,12 +1387,12 @@ function initializeShade(data) {
     const date=Object.fromEntries(parts.map(part=>[part.type,part.value]));
     shadeDate.value=[date.year,date.month,date.day].join("-");
   }
-  if (shadePanel.open) selectShade();
+  if (!shadePanel.hidden) selectShade();
 }
 shadeScope.addEventListener("change",selectShade);
 shadeDate.addEventListener("change",selectShade);
-shadePanel.addEventListener("toggle",()=>{
-  if (!shadePanel.open) return;
+document.addEventListener("wattmorgen-tab-change",event=>{
+  if (event.detail!=="tab-shade") return;
   if (!shadeReady) selectShade(); else drawShade();
 });
 new ResizeObserver(drawShade).observe(shadeChart);
@@ -1209,7 +1463,7 @@ async function status() {
     } else {
       uiMessage(shadeTrainingStatus, () => "");
     }
-    if (training?.status==="done" && !queued && (trainingState==="running" || trainingState==="queued") && shadePanel.open) {
+    if (training?.status==="done" && !queued && (trainingState==="running" || trainingState==="queued") && !shadePanel.hidden) {
       requestShade(shadeDirty?"preview":"load");
     }
     trainingState=queued?"queued":training?.status;
@@ -1241,6 +1495,11 @@ async function initialize() {
   nextId=1+Math.max(0,...(data.strings||[]).map(s=>Number(/^string_(\d+)$/.exec(s.id)?.[1])||0));
   (data.strings?.length ? data.strings : [{}]).forEach(addRow);
   if (input("url")) await refresh(data.strings);
+  form.elements.use_training_weather.checked=data.use_training_weather!==false;
+  form.elements.station_provider.value=data.training_station?.provider||"";
+  form.elements.station_id.value=data.training_station?.id||"";
+  form.elements.station_file.value=data.training_station?.file||"";
+  stationMode();
   if (mainOutput()) await refreshPrimaryOutput();
   await status();
 }

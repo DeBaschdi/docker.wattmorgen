@@ -33,12 +33,13 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from setup_access import SetupAccess
-from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, same_influx
+from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
-from shade_settings import correction_periods, correction_points, pending_training, site_directory
+from shade_settings import correction_periods, correction_points, pending_training, shade_profile_path, site_directory
 from setup_weather import check_weather
 from version import VERSION
+from station_weather import coverage as station_coverage, nearby as nearby_stations
 from weather_models import catalog
 
 PAGE = Path(__file__).with_name("setup.html")
@@ -88,7 +89,7 @@ def stored():
 
 def reusable_profile(config):
     """Reuse unchanged learned strings when adding a roof or attaching its source."""
-    target = site_directory(config) / "schattenprofil.json"
+    target = shade_profile_path(site_directory(config), config)
     if target.is_file():
         return json.loads(target.read_text(encoding="utf-8")), False
     if not CONFIG.is_file():
@@ -97,10 +98,10 @@ def reusable_profile(config):
         old = load()
     except (OSError, ValueError, TypeError):
         return {}, False
-    keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from")
+    keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from", "use_training_weather")
     if any(old[key] != config[key] for key in keys) or not same_influx(old["influx"], config["influx"]):
         return {}, False
-    previous = site_directory(old) / "schattenprofil.json"
+    previous = shade_profile_path(site_directory(old), old)
     if not previous.is_file():
         return {}, False
     registry = json.loads(previous.read_text(encoding="utf-8"))
@@ -160,7 +161,7 @@ def training_state():
     current = active_worker
     if current is None:
         return None
-    directory, pid, started = current
+    directory, pid, started, profile = current
     path = directory / "training-progress.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -168,7 +169,7 @@ def training_state():
             return data
     except (OSError, ValueError):
         pass
-    if (directory/"schattenprofil.json").is_file():
+    if profile.is_file():
         return {"status":"ready","message":"Schattenprofil geladen"}
     if state.get("calculated"):
         return {"status":"ready","message":"Berechnetes Startprofil aktiv"}
@@ -210,7 +211,7 @@ def worker():
                 started=time.time()
                 process=subprocess.Popen([sys.executable,"-u",str(APP/"service.py")],
                     env={**os.environ,"PV_CONFIG":str(CONFIG),"PV_STATE":str(data)})
-                active_worker = (data, process.pid, started)
+                active_worker = (data, process.pid, started, shade_profile_path(data, config))
                 state.update(message="Prognosedienst läuft",
                              can_train=any("db" in source for source in config["strings"]),
                              calculated=all("geometry" in source for source in config["strings"]))
@@ -289,7 +290,7 @@ class Setup(BaseHTTPRequestHandler):
             all_periods = config["shade_periods"]
             saved_periods = all_periods.get(scope, [])
             periods = correction_periods(body["periods"]) if "periods" in body else saved_periods
-            profile_path = site_directory(config) / "schattenprofil.json"
+            profile_path = shade_profile_path(site_directory(config), config)
             profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else {}
             curve = preview(profile, config, scope, day, points, periods)
             if save and (points != saved or periods != saved_periods):
@@ -326,6 +327,13 @@ class Setup(BaseHTTPRequestHandler):
             if self.path == "/api/weather-check":
                 self.send(200, check_weather(body.get("grid"), body.get("model"), suggest=True))
                 return
+            if self.path == "/api/stations":
+                latitude = numeric(body.get("latitude"), "Breitengrad", -90, 90)
+                longitude = numeric(body.get("longitude"), "Längengrad", -180, 180)
+                elevation = numeric(body.get("elevation_m"), "Höhe", -430, 9000)
+                self.send(200, {"stations": nearby_stations(latitude, longitude, elevation, body.get("train_from"),
+                                                           body.get("timezone") or "UTC")})
+                return
             if self.path=="/api/retrain-shade":
                 with SAVE_LOCK:
                     config = load()
@@ -360,7 +368,7 @@ class Setup(BaseHTTPRequestHandler):
                 choices=available(link,body.get("list"),**body.get("selection",{}))
                 self.send(200,{"choices":choices})
                 return
-            if self.path not in ("/api/check","/api/config","/api/output-test","/api/preview"):
+            if self.path not in ("/api/check","/api/config","/api/output-test","/api/preview","/api/station-check"):
                 self.send(404,{"error":"Unbekannte Aktion"})
                 return
             config=normalize(body)
@@ -393,6 +401,11 @@ class Setup(BaseHTTPRequestHandler):
                     found = {"name": source["name"], "from": None, "to": None, "days": 0, "error": str(error)}
                 found["mode"] = "learning"
                 checks.append(found)
+            try:
+                station_report = (station_coverage(config, checks) if self.path != "/api/config"
+                                  or config.get("training_station") != saved.get("training_station") else None)
+            except (OSError, ValueError) as error:
+                station_report = {"available": False, "error": str(error), "fields": {}, "days": 0}
             if self.path=="/api/config":
                 with SAVE_LOCK:
                     prepare_destination(config)
@@ -402,12 +415,12 @@ class Setup(BaseHTTPRequestHandler):
                     for key in ("shade_overrides", "shade_periods"):
                         config[key] = old_config.get(key, {})
                     if migrate:
-                        target = site_directory(config) / "schattenprofil.json"
+                        target = shade_profile_path(site_directory(config), config)
                         if not target.is_file():
                             save_config(retained, target, indent=None)
                     save_config(normalize(config))
                 state["message"]="Einstellungen gespeichert. Prognosedienst übernimmt sie."
-            self.send(200,{"sources":checks})
+            self.send(200,{"sources":checks, "station":station_report})
         except (OSError,ValueError,TypeError) as error:
             self.send(400,{"error":str(error)})
 
@@ -417,6 +430,14 @@ if __name__=="__main__":
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from None
     ROOT.mkdir(parents=True,exist_ok=True)
+    print(
+        f"\n{'=' * 68}\n"
+        f"Wattmorgen {VERSION}\n"
+        "Support the project via PayPal\n"
+        "https://www.paypal.com/donate/?hosted_button_id=CZLBELZ8NE9L4\n"
+        f"{'=' * 68}\n",
+        flush=True,
+    )
     backend=threading.Thread(target=worker,daemon=True)
     backend.start()
     server=ThreadingHTTPServer(("0.0.0.0",PORT),Setup)

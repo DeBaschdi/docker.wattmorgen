@@ -42,6 +42,25 @@ def support_grid(samples):
     return np.rint(convolve1d(coverage, [.15, .7, .15], axis=1, mode="nearest") * 100).astype(np.uint8)
 
 
+def roof_conditions(sun, roof, radiation, ambient, wind):
+    components = irradiance.get_total_irradiance(
+        roof["tilt"], roof["azimuth"], sun["apparent_zenith"], sun["azimuth"],
+        radiation["dni"].clip(lower=0), radiation["ghi"].clip(lower=0),
+        radiation["dhi"].clip(lower=0))
+    poa = components["poa_global"].clip(lower=0)
+    cell = temperature.faiman(poa, ambient, wind)
+    return poa, components["poa_direct"], cell
+
+
+def coefficient(roof):
+    return roof.get("temperature_coefficient_pct", -.4) / 100
+
+
+def thermal_factor(sun, roof, radiation, ambient, wind):
+    _, _, cell = roof_conditions(sun, roof, radiation, ambient, wind)
+    return 1 + coefficient(roof) * (cell-25)
+
+
 def physical_components(sun, position, parameters, weather=None):
     """Return direct and diffuse electrical power, including reflected light."""
     radiation = position.get_clearsky(sun.index, solar_position=sun) if weather is None else weather
@@ -51,16 +70,10 @@ def physical_components(sun, position, parameters, weather=None):
     beam_fraction = {}
     groups = {}
     for scope, roof in parameters.items():
-        radiation_on_roof = irradiance.get_total_irradiance(
-            roof["tilt"], roof["azimuth"], sun["apparent_zenith"], sun["azimuth"],
-            radiation["dni"].clip(lower=0), radiation["ghi"].clip(lower=0),
-            radiation["dhi"].clip(lower=0),
-        )
-        poa = radiation_on_roof["poa_global"].clip(lower=0)
-        cell = temperature.faiman(poa, ambient, wind)
-        dc = pvsystem.pvwatts_dc(poa, cell, roof["kwp"] * 1000, -.004)
+        poa, direct, cell = roof_conditions(sun, roof, radiation, ambient, wind)
+        dc = pvsystem.pvwatts_dc(poa, cell, roof["kwp"] * 1000, coefficient(roof))
         power[scope] = (.96 * dc).clip(lower=0).where(sun["elevation"] > 0, 0)
-        beam_fraction[scope] = radiation_on_roof["poa_direct"].div(
+        beam_fraction[scope] = direct.div(
             poa.where(poa > 0)).fillna(0).clip(0, 1)
         if group := roof.get("inverter"):
             groups.setdefault(group, []).append(scope)

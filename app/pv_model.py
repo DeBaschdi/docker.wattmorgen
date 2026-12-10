@@ -32,12 +32,15 @@ from scipy.ndimage import grey_closing, grey_opening, maximum_filter1d, median_f
 from scipy.optimize import isotonic_regression
 from scipy.signal import find_peaks
 
+from beam_shade import confirmed_transmission, matched_minutes, stable_intervals, transmission_samples
 from data_sources import CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json, training_inputs
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
-from start_profile import support_grid
+from shade_settings import shade_profile_path
+from start_profile import support_grid, thermal_factor
+import station_weather
 
-PROFILE = Path(os.environ.get("PV_PROFILE", STATE / "schattenprofil.json"))
-PROFILE_VERSION = 8
+PROFILE = Path(os.environ.get("PV_PROFILE", shade_profile_path(STATE, CFG)))
+PROFILE_VERSION = 10
 STRING_IDS = [string["id"] for string in STRINGS]
 POSITION = pvlib.location.Location(CFG["latitude"], CFG["longitude"], tz="UTC",
                                   altitude=CFG["elevation_m"])
@@ -54,6 +57,23 @@ def sun_data(times):
 def on_index(frame, times):
     joined = frame.reindex(frame.index.union(times)).sort_index()
     return joined.interpolate(method="time", limit_area="inside").reindex(times)
+
+
+def on_weather_grid(frame, times, models=None):
+    """Sample each quarter-hour without mixing models or bridging missing quarters."""
+    quarter = 2 * HALF_QUARTER
+    center = times.floor("15min") + HALF_QUARTER
+    left = (times - HALF_QUARTER).floor("15min") + HALF_QUARTER
+    right = left + quarter
+    current = frame.reindex(center).set_axis(times)
+    before = frame.reindex(left).set_axis(times)
+    after = frame.reindex(right).set_axis(times)
+    weight = (times - left) / quarter
+    interpolated = before + (after - before).mul(weight, axis=0)
+    if models is not None:
+        same_model = models.reindex(left).set_axis(times).eq(models.reindex(right).set_axis(times))
+        interpolated = interpolated.where(same_model, axis=0)
+    return interpolated.fillna(current).where(current.notna())
 
 
 def calendar_days(index):
@@ -92,33 +112,92 @@ def local_reference(rows, sun, valid):
     return pd.DataFrame(reference[day, slot], index=rows.index, columns=STRING_IDS)
 
 
-def training_windows(rows, weather_hourly):
+def training_signature():
+    signature = {"station": CFG.get("training_station"),
+                 "geometry": {spec["id"]: spec["geometry"] for spec in MEASURED}}
+    if not CFG.get("use_training_weather", True):
+        signature["use_training_weather"] = False
+    return signature
+
+
+def apply_observations(weather, observations, sun):
+    if observations is None or observations.empty:
+        return weather
+    measured = station_weather.aligned(observations, sun.index)
+    combined = weather.copy()
+    for key in ("temp", "wind"):
+        combined[key] = measured[key].combine_first(weather[key])
+    direct = measured.ghi.sub(measured.dhi).clip(lower=0)
+    zenith = np.cos(np.radians(sun["apparent_zenith"])).where(sun["elevation"] >= 5)
+    measured["dni"] = direct.div(zenith).clip(upper=1250)
+    paired = measured[["ghi","dni","dhi"]].notna().all(axis=1)
+    combined.loc[paired, ["ghi","dni","dhi"]] = measured.loc[paired, ["ghi","dni","dhi"]]
+    return combined.assign(station_ghi=measured.ghi, station_radiation=paired)
+
+
+def normalized_power(values, sun, weather):
+    result = values.copy()
+    for spec in MEASURED:
+        scope = spec["id"]
+        factor = thermal_factor(sun, spec["geometry"], weather, weather.temp, weather.wind.clip(lower=0))
+        result[scope] = values[scope].div(factor.where(factor.between(.65, 1.4)))
+    return result
+
+
+def training_windows(rows, weather_hourly, observations=None):
     sun = sun_data(rows.index)
     valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
-    snow_free = on_index(weather_hourly[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
     daylight = sun["elevation"] >= 4
-    reference = local_reference(rows, sun, valid.mul(snow_free & daylight, axis=0))
-    ratio = rows[STRING_IDS].div(reference.where(reference.ge(reference.quantile(.95).mul(.12).clip(lower=25)))).where(valid)
+    local_days = rows.index.tz_convert(TZ).normalize()
+
+    def sustained(windows):
+        return windows.groupby(local_days).transform(
+            lambda values: values.rolling(5, center=True, min_periods=3).sum().ge(3))
+
+    snow_free = True
+    normalized = rows
+    if weather_hourly is not None:
+        snow_free = on_index(weather_hourly[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
+        weather = on_index(weather_hourly, rows.index)
+        weather = apply_observations(weather, observations, sun)
+        if {"ghi","dni","dhi","temp","wind"} <= set(weather):
+            normalized = normalized_power(rows, sun, weather)
+    reference = local_reference(normalized, sun, valid.mul(snow_free & daylight, axis=0))
+    ratio = normalized[STRING_IDS].div(reference.where(reference.ge(reference.quantile(.95).mul(.12).clip(lower=25)))).where(valid)
     strong = ratio.ge(.86).sum(axis=1)
     very_strong = ratio.ge(.92).any(axis=1)
+    if weather_hourly is None:
+        bright = daylight & (strong.ge(2) | very_strong)
+        if observations is not None and not observations.empty:
+            local = station_weather.aligned(observations, rows.index)
+            ideal = POSITION.get_clearsky(rows.index, solar_position=sun)["ghi"].where(lambda ghi: ghi >= 110)
+            relative = local.ghi.div(ideal)
+            diffuse = local.dhi.div(local.ghi.where(local.ghi > 0))
+            clear = relative.between(.76, 1.22) & (diffuse.le(.42) | (diffuse.isna() & strong.ge(2)))
+            overcast = relative.lt(.60) | diffuse.ge(.80)
+            bright = daylight & ~overcast & (bright | (clear & (strong.ge(1) | very_strong)))
+        return valid.mul(bright & sustained(bright), axis=0), valid.mul(bright, axis=0)
 
     # Refuse isolated power spikes. Regional weather corroborates the local
     # measurement where a single favorably oriented roof receives direct sun.
-    weather = on_index(weather_hourly, rows.index)
     ideal_ghi = POSITION.get_clearsky(rows.index, solar_position=sun)["ghi"]
     diffuse_fraction = weather["dhi"].div(weather["ghi"].where(weather["ghi"] > 0))
     weather_clear = (weather["ghi"].div(ideal_ghi.where(ideal_ghi >= 110)).between(.76, 1.24)
                      & (weather["cloud_cover"] <= 35) & (diffuse_fraction <= .49))
     opaque_sky = (weather["cloud_cover"] >= 80) & (
         (diffuse_fraction >= .45) | (weather["ghi"] < ideal_ghi * .70))
-    supported = snow_free & daylight & ~opaque_sky & ((strong >= 2) | (very_strong & weather_clear))
-    local_days = rows.index.tz_convert(TZ).normalize()
-    good = supported.groupby(local_days).transform(
-        lambda values: values.rolling(5, center=True, min_periods=3).sum().ge(3))
+    confirmed_station = weather.get("station_radiation", pd.Series(False, index=rows.index))
+    station_ghi = weather.get("station_ghi", pd.Series(np.nan, index=rows.index))
+    station_clear = (station_ghi.div(ideal_ghi.where(ideal_ghi >= 110)).between(.76, 1.22)
+                     & ((confirmed_station & diffuse_fraction.le(.42)) | (~confirmed_station & strong.ge(2))))
+    # Regional models can miss local clear windows. Check nearby measurements as additional evidence.
+    supported = (snow_free & daylight & (((strong >= 2) & (~opaque_sky | station_clear))
+                 | (very_strong & (weather_clear | station_clear) & (~opaque_sky | station_clear))))
+    good = sustained(supported)
     # For filling gaps, also consider shorter sunny periods for which the
     # five-quarter support test did not pass. Actual minutes are checked below.
-    candidate_weather = weather_clear | ((strong >= 2) & (weather["cloud_cover"] < 65))
-    candidates = snow_free & daylight & ~opaque_sky & candidate_weather
+    candidate_weather = weather_clear | station_clear | ((strong >= 2) & (weather["cloud_cover"] < 65))
+    candidates = snow_free & daylight & (~opaque_sky | station_clear) & candidate_weather
     return valid.mul(supported & good, axis=0), valid.mul(candidates, axis=0)
 
 
@@ -449,16 +528,54 @@ def twilight_profile(records):
     return result.tolist()
 
 
+def fit_beam_samples(minutes, valid, intervals, roofs, weather_hourly):
+    midpoints = minutes.index + HALF_MINUTE
+    labels = matched_minutes(midpoints, intervals)
+    use = labels.notna()
+    if not use.any():
+        return {}
+    times, labels = midpoints[use], labels[use]
+    weather = intervals.reindex(labels).set_axis(times)
+    if weather_hourly is not None:
+        archive = on_index(weather_hourly[["temp", "wind"]], times)
+        weather[["temp", "wind"]] = weather[["temp", "wind"]].combine_first(archive)
+    centers = minutes.index[use].floor("15min") + HALF_QUARTER
+    admitted = valid[list(roofs)].reindex(centers, fill_value=False).set_axis(times)
+    return transmission_samples(minutes.loc[use, list(roofs)].set_axis(times), admitted,
+                                sun_data(times), weather, intervals, labels, POSITION, roofs, TZ)
+
+
 def build_profile(quarter, eligible, months, candidate_windows=None, progress=lambda *_: None,
-                  twilight_valid=None, previous=None):
+                  twilight_valid=None, previous=None, weather_hourly=None, observations=None):
     samples = {scope:[] for scope in STRING_IDS}
     proposals = {scope:[] for scope in STRING_IDS}
     edges = {scope:[] for scope in STRING_IDS}
     training_dates = {scope:set() for scope in STRING_IDS}
+    roofs = {spec["id"]: spec["geometry"] for spec in MEASURED}
+    beam_intervals = {}
+    if twilight_valid is not None:
+        if weather_hourly is not None:
+            beam_intervals["archive"] = stable_intervals(weather_hourly, POSITION, archive=True)
+        if observations is not None and not observations.empty:
+            station_intervals = stable_intervals(observations, POSITION)
+            beam_intervals["station"] = (station_intervals.dropna(subset=["temp", "wind"])
+                                         if weather_hourly is None else station_intervals)
+    beam_samples = {name: {scope: [] for scope in roofs} for name in beam_intervals}
+
+    def normalize_at(values, sample_sun):
+        weather = on_index(weather_hourly[["ghi","dni","dhi","temp","wind"]], sample_sun.index)
+        return normalized_power(values.set_axis(sample_sun.index), sample_sun,
+                                apply_observations(weather, observations, sample_sun)).set_axis(values.index)
     for minutes in months:
         if minutes.empty:
             continue
         centers = minutes.index.floor("15min") + HALF_QUARTER
+        for name, intervals in beam_intervals.items():
+            if not intervals.empty:
+                fits = fit_beam_samples(minutes, twilight_valid, intervals, roofs, weather_hourly)
+                for scope, rows in fits.items():
+                    if not rows.empty:
+                        beam_samples[name][scope].append(rows)
         if twilight_valid is not None:
             # Collect actual dawn/dusk measurements before applying the daytime filter.
             midpoints = minutes.index + HALF_MINUTE
@@ -468,8 +585,11 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
             shadow_days = calendar_days(midpoints[mask])
             evening = (solar_minutes(minutes_sun.loc[mask])>=720).astype(int)
             bands = np.searchsorted(TWILIGHT_EDGES,elevation[mask],side="right")-1
+            twilight_power = minutes.loc[mask]
+            if weather_hourly is not None:
+                twilight_power = normalize_at(twilight_power, minutes_sun.loc[mask])
             for scope in STRING_IDS:
-                observed = minutes.loc[mask,scope].to_numpy()
+                observed = twilight_power[scope].to_numpy()
                 matched = twilight_valid[scope].reindex(centers[mask],fill_value=False).to_numpy()
                 ok = matched & np.isfinite(observed) & (observed>=0) & (observed<=1_000_000)
                 if ok.any():
@@ -489,6 +609,8 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         slots = np.floor(solar_minutes(sun)).astype(int)
         gates = gates.loc[minutes.index]
         offered = offered.loc[minutes.index]
+        if weather_hourly is not None:
+            minutes = normalize_at(minutes, sun)
         for scope in STRING_IDS:
             in_range = minutes[scope].between(0,1_000_000)
             offer = offered[scope] & in_range
@@ -512,9 +634,18 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         progress(85 + int(13 * (number-1) / len(MEASURED)),
                  f"Schattenprofil berechnen · String {number} von {len(STRING_IDS)}")
         valid = pd.concat(samples[scope]) if samples[scope] else pd.DataFrame()
+        by_basis = {name: dict(confirmed_transmission(pd.concat(parts[scope], ignore_index=True),
+                      minimum_days=5 if name == "archive" else 3))
+                    for name, parts in beam_samples.items() if parts[scope]}
+        factors = by_basis.get("archive", {}) | by_basis.get("station", {})
+        beam_model = {"beam_transmission": sorted(factors.items()),
+                      "beam_cells_by_basis": {name: len(cells) for name, cells in by_basis.items()}} if factors else {}
         if len(valid) < 500 or eligible[scope].sum() < 20:
             if scope in previous:
-                profile["strings"][scope] = previous[scope]
+                profile["strings"][scope] = {key: value for key, value in previous[scope].items()
+                                             if key not in ("beam_transmission", "beam_cells_by_basis")}
+            if beam_model:
+                profile["strings"].setdefault(scope, {}).update(beam_model)
             continue
         dates = training_dates[scope]
         candidates = pd.concat(proposals[scope]) if proposals[scope] else None
@@ -528,6 +659,7 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                      "power_w":matrix.tolist(),"twilight_w":twilight_profile(edges[scope])}
         }
         profile["strings"][scope]["tiles"]["coverage_pct"] = support_grid(valid).tolist()
+        profile["strings"][scope].update(beam_model)
         logging.info("%s: %s sonnige PV-Minuten an %s Tagen",scope,len(valid),len(dates))
     return profile
 
@@ -544,8 +676,9 @@ def empty_profile():
 def train(force=False):
     started = time.monotonic()
     existing = stored_profile()
-    previous = existing.get("strings", {}) if existing.get("profile_version") == PROFILE_VERSION else {}
-    first_run = not previous
+    previous = existing.get("strings", {}) if existing.get("profile_version") in (9, PROFILE_VERSION) else {}
+    first_run = not existing.get("strings")
+    signature = training_signature()
     percent = 0
 
     def progress(step, message, status="running"):
@@ -560,24 +693,47 @@ def train(force=False):
     try:
         rows, met = training_inputs(progress)
         if rows.empty:
-            progress(100, "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.", "waiting")
+            message = ("Startprofil aktiv. Warte auf historische PV-Messwerte." if met is None else
+                       "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.")
+            progress(100, message, "waiting")
             return existing or empty_profile()
         progress(30, "Sonnige Messfenster erkennen")
-        selected, candidates = training_windows(rows, met)
-        if (not force and not first_run and existing.get("eligible_end") == eligible_end(selected)
+        observations = None
+        station = CFG.get("training_station")
+        if station:
+            try:
+                observations = station_weather.observations(station, rows.index[0]-HALF_QUARTER,
+                                                             rows.index[-1]+HALF_QUARTER)
+            except (OSError, ValueError, KeyError) as error:
+                if met is None:
+                    raise RuntimeError("Stationsdaten fürs Training konnten nicht geladen werden.") from error
+                logging.warning("Trainingswetterstation konnte nicht geladen werden: %s", error)
+        sources = ({} if met is None and not station else {key: int(count) for key, count in
+                   (station_weather.empty() if observations is None else observations).count().items()})
+        selected, candidates = training_windows(rows, met, observations)
+        if (not force and not first_run and existing.get("profile_version") == PROFILE_VERSION
+                and existing.get("training_signature") == signature
+                and existing.get("station_samples") == sources
+                and existing.get("eligible_end") == eligible_end(selected)
                 and existing.get("candidate_end") == eligible_end(candidates)):
             progress(100, "Schattenprofil aktuell. Keine neuen geeigneten Messfenster.", "done")
             return existing
         start = pd.Timestamp(CFG["train_from"],tz="UTC")
         stop = rows.index[-1].floor("15min") + pd.Timedelta(minutes=15)
-        snow_free = on_index(met[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
-        twilight_valid = pd.DataFrame({spec["id"]:quality(rows,spec) & snow_free for spec in STRINGS})
+        twilight_valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
+        if met is not None:
+            snow_free = on_index(met[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
+            twilight_valid = twilight_valid.mul(snow_free, axis=0)
         profile = build_profile(rows,selected,minute_measurements(start,stop,progress),
-                                candidates,progress,twilight_valid=twilight_valid,previous=previous)
+                                candidates,progress,twilight_valid=twilight_valid,previous=previous,
+                                weather_hourly=met,observations=observations)
         if not profile["strings"]:
             progress(100, "Startprofil aktiv. Warte auf geeignete sonnige Messdaten.", "waiting")
             return existing or empty_profile()
         progress(99, "Fertiges Schattenprofil speichern")
+        profile.update(training_signature=signature, station_samples=sources)
+        if met is not None:
+            profile["temperature_reference_c"] = 25
         atomic_json(PROFILE,profile)
         progress(100, "Schattenprofil fertig", "done")
         return profile

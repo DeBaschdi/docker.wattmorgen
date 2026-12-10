@@ -105,6 +105,9 @@ def geometry(values):
         "azimuth": numeric(values.get("azimuth"), "Ausrichtung", 0, 360) % 360,
         "tilt": numeric(values.get("tilt"), "Neigung", 0, 90),
     }
+    coefficient = values.get("temperature_coefficient_pct")
+    if coefficient not in (None, ""):
+        result["temperature_coefficient_pct"] = numeric(coefficient, "Temperaturkoeffizient (%/°C)", -1, 0)
     group, limit = values.get("inverter"), values.get("ac_limit_w")
     if group not in (None, "") or limit not in (None, ""):
         result.update(
@@ -112,6 +115,31 @@ def geometry(values):
             ac_limit_w=numeric(limit, "AC-Leistungsgrenze (W)", 50, 1_000_000),
         )
     return result
+
+
+def training_station(value, has_history):
+    if not value:
+        return None
+    if not has_history or not isinstance(value, dict):
+        raise ValueError("Die Trainingswetterstation braucht mindestens eine PV-Messreihe.")
+    provider = value.get("provider")
+    if provider == "dwd":
+        identifier = text(value.get("id"), "DWD-Stationsnummer", limit=5)
+        if not re.fullmatch(r"[0-9]{1,5}", identifier):
+            raise ValueError("DWD-Stationsnummer muss numerisch sein.")
+        return {"provider": provider, "id": identifier.zfill(5)}
+    if provider in ("geosphere", "meteoswiss"):
+        identifier = text(value.get("id"), "Stationskennung", limit=8)
+        pattern = r"[0-9]{1,8}" if provider == "geosphere" else r"[A-Za-z]{3}"
+        if not re.fullmatch(pattern, identifier):
+            raise ValueError("Ungültige Stationskennung.")
+        return {"provider": provider, "id": identifier.upper()}
+    if provider == "csv":
+        filename = text(value.get("file"), "Stationsdatei", limit=128)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.csv", filename):
+            raise ValueError("Für die Stationsdatei einen einfachen CSV-Dateinamen angeben.")
+        return {"provider": provider, "file": filename}
+    raise ValueError("Unbekannte Quelle für Trainingswetter.")
 
 
 def normalize(data):
@@ -197,7 +225,12 @@ def normalize(data):
     ids = {s["id"] for s in strings}
     shade_overrides = normalize_overrides(data.get("shade_overrides", {}), ids)
     shade_periods = normalize_periods(data.get("shade_periods", {}), ids)
+    use_training_weather = data.get("use_training_weather", True)
+    if not isinstance(use_training_weather, bool):
+        raise ValueError("Trainingswetter muss ein- oder ausgeschaltet sein.")
+    station = training_station(data.get("training_station"), bool(mapped))
     return {"latitude":latitude,"longitude":longitude,"elevation_m":elevation,"timezone":timezone,
+            "training_station":station,"use_training_weather":use_training_weather,
             "train_from":train_from.isoformat() if train_from else None,"strings":strings,"output_db":output,
             "forecast_weather_grid":grid,"influx":link,"forecast":forecast,"export":export,
             "shade_overrides":shade_overrides,"shade_periods":shade_periods,"output_influx":target}

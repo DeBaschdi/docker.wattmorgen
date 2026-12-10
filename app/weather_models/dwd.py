@@ -31,7 +31,7 @@ def ruc_members(grid, weather, now, stop, percentile):
 
 MODELS = (
     WeatherModel("ruc", "ICON-D2-RUC", RUC_MODEL, 15, 3, 2.1, 27, 1,
-                 EnsembleSource("icon-d2-ruc-eps", 60, 20, read=ruc_members, fallback=False), LIVE_WEATHER,
+                 EnsembleSource("icon-d2-ruc-eps", 60, 20, read=ruc_members), LIVE_WEATHER,
                  ("Vorhersage meist ab Minute 35 bis 45 verfügbar. Ensemble-Strahlung stündlich.",
                   "Forecast usually available 35 to 45 minutes after initialization. Hourly ensemble radiation.")),
     WeatherModel("d2", "ICON-D2", DWD_MODEL, 15, 3, 2.1, 48, 3,

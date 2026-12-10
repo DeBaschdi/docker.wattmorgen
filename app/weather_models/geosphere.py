@@ -55,7 +55,7 @@ def radiation_quantiles(grid, weather, now, stop, percentile):
 MODELS = (
     WeatherModel("claef", "C-LAEF AlpeAdria", "geosphere_claef_austria", 60, 4, 1, 60, 3,
                  EnsembleSource("geosphere_claef_eps_p10_p90", 60, 17, read=radiation_quantiles,
-                                fixed_percentile=10, max_run_age_hours=12, fallback=False),
+                                fixed_percentile=10, max_run_age_hours=12),
                  availability=("GeoSphere liefert Globalstrahlung und feste P10/P50/P90. Direkt- und Diffusstrahlung werden daraus berechnet.",
                                "GeoSphere provides global irradiance and fixed P10/P50/P90. Direct and diffuse radiation are derived from it.")),
 )
