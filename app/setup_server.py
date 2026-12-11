@@ -41,6 +41,8 @@ from setup_weather import check_weather
 from version import VERSION
 from station_weather import coverage as station_coverage, nearby as nearby_stations
 from weather_models import catalog
+from satellite_weather import catalog as satellite_catalog
+from training_recommendation import check as recommend_training
 
 PAGE = Path(__file__).with_name("setup.html")
 LOCALE_SCRIPT = PAGE.with_name("setup_locale.js")
@@ -98,7 +100,8 @@ def reusable_profile(config):
         old = load()
     except (OSError, ValueError, TypeError):
         return {}, False
-    keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from", "use_training_weather")
+    keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from", "use_training_weather",
+            "training_station")
     if any(old[key] != config[key] for key in keys) or not same_influx(old["influx"], config["influx"]):
         return {}, False
     previous = shade_profile_path(site_directory(old), old)
@@ -136,6 +139,7 @@ def public_config():
     if data.get("output_influx"):
         data["output_influx"]=public_connection(data["output_influx"])
     data["forecast"]=forecast_options(data.get("forecast",{}))
+    data["satellite_catalog"] = satellite_catalog()
     export=data.setdefault("export",{"mode":"standard"})
     if "influx" in export:
         export["influx"]=public_connection(export["influx"])
@@ -368,10 +372,14 @@ class Setup(BaseHTTPRequestHandler):
                 choices=available(link,body.get("list"),**body.get("selection",{}))
                 self.send(200,{"choices":choices})
                 return
-            if self.path not in ("/api/check","/api/config","/api/output-test","/api/preview","/api/station-check"):
+            if self.path not in ("/api/check","/api/config","/api/output-test","/api/preview","/api/station-check",
+                                 "/api/training-recommendation"):
                 self.send(404,{"error":"Unbekannte Aktion"})
                 return
             config=normalize(body)
+            if self.path=="/api/training-recommendation":
+                self.send(200,recommend_training(config))
+                return
             if self.path=="/api/preview":
                 dashboard,queries=grafana_dashboard(config)
                 self.send(200,{"dashboard":dashboard,"queries":queries,"lines":export_preview(config)})
@@ -402,8 +410,11 @@ class Setup(BaseHTTPRequestHandler):
                 found["mode"] = "learning"
                 checks.append(found)
             try:
+                station = config.get("training_station") or {}
+                check_on_save = (station.get("provider") != "satellite"
+                                 and config.get("training_station") != saved.get("training_station"))
                 station_report = (station_coverage(config, checks) if self.path != "/api/config"
-                                  or config.get("training_station") != saved.get("training_station") else None)
+                                  or check_on_save else None)
             except (OSError, ValueError) as error:
                 station_report = {"available": False, "error": str(error), "fields": {}, "days": 0}
             if self.path=="/api/config":

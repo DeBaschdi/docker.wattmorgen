@@ -34,8 +34,13 @@ def stable_intervals(observations, position, *, archive=False):
     sun = position.get_solarposition(rows.index)
     clear = position.get_clearsky(rows.index, solar_position=sun).ghi
     step = rows.index.to_series().diff().dt.total_seconds().div(60)
-    valid_step = step.eq(60) if archive else step.between(1, 15) & step.mod(1).eq(0)
-    duration = step.where(step.eq(step.shift(-1)) & valid_step)
+    if "duration" in observations:
+        duration = observations.duration.reindex(rows.index)
+        duration = duration.where(step.eq(duration) & step.shift(-1).eq(duration)
+                                  & duration.eq(duration.shift()) & duration.eq(duration.shift(-1)))
+    else:
+        valid_step = step.eq(60) if archive else step.between(1, 15) & step.mod(1).eq(0)
+        duration = step.where(step.eq(step.shift(-1)) & valid_step)
     cos = np.cos(np.radians(sun.apparent_zenith)).where(sun.elevation.ge(8))
     rows["dni"] = observations.dni.reindex(rows.index) if archive else rows.ghi.sub(rows.dhi).clip(lower=0).div(cos)
     index = rows.ghi.div(clear.where(clear.ge(100)))

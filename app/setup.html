@@ -232,18 +232,39 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <section class="card" id="training-station" hidden>
 <h2>Datengrundlage fürs Schattentraining</h2>
 <p class="muted note">Wattmorgen lernt die Verschattung aus deinen historischen PV-Messwerten. Wähle, welche Wetterdaten das Training zusätzlich verwenden soll.</p>
+<div class="actions">
+<button type="button" id="recommend-training">Trainingsquelle empfehlen</button>
+<button type="button" id="apply-training-source" hidden>Empfehlung übernehmen</button>
+</div>
+<p id="training-recommendation-status" class="muted note" role="status"></p>
+<details id="training-recommendation-details" hidden><summary>Geprüfte Stationen und Satellitenquellen</summary>
+<ul id="training-recommendation-results" class="muted"></ul></details>
 <label class="check"><input type="checkbox" name="use_training_weather" checked> ERA5-Wetterarchiv über Open-Meteo verwenden</label>
-<label class="field">Wetterstation<select name="station_provider">
-<option value="">Keine Wetterstation</option>
+<label class="field">Beobachtungsquelle<select name="station_provider">
+<option value="">Keine zusätzliche Beobachtungsquelle</option>
+<option value="satellite">Satellitenstrahlung am Anlagenstandort</option>
 <option value="dwd">DWD (Deutschland)</option>
 <option value="geosphere">GeoSphere Austria (Österreich)</option>
 <option value="meteoswiss">MeteoSchweiz (Schweiz)</option>
 <option value="csv">Eigene Stationsdatei (CSV)</option>
 </select></label>
 <p id="station-default-help" class="muted note">ERA5 liefert historische Wetterdaten für deinen Standort, damit Wattmorgen sonnige Stunden erkennt und den Einfluss der Temperatur berücksichtigt.</p>
+<p id="satellite-help" class="muted note" hidden>Wattmorgen lädt Global- und Diffusstrahlung am Anlagenstandort und gleicht sie mit deinen PV-Messungen ab. Je nach Zeitraum und Abdeckung kommen 10-, 15- oder 30-Minuten-Werte zum Einsatz. ERA5 kann zusätzlich Lufttemperatur, Wind und Schnee liefern.</p>
+<div id="satellite-options" hidden>
+<label class="field">Satellitenauswahl<select name="satellite_mode">
+<option value="">Automatische Satellitenkette</option>
+<option value="manual">Einzelquelle oder eigene Reihenfolge</option>
+</select></label>
+<p id="satellite-chain" class="muted note"></p>
+<div id="satellite-priority" class="fields" hidden>
+<label class="field">Bevorzugte Satellitenquelle<select name="satellite_first"></select></label>
+<label class="field">Erste Ersatzquelle<select name="satellite_second"></select></label>
+<label class="field">Zweite Ersatzquelle<select name="satellite_third"></select></label>
+</div>
+</div>
 <p id="station-disabled-help" class="muted note" hidden>Wattmorgen lernt den Schattenverlauf aus deiner PV-Leistung und dem Sonnenstand. Wetterarchiv und Wetterstation sind für dieses Training abgeschaltet. Die Wetterprognose hat ihre eigene Einstellung.</p>
 <div id="station-options">
-<p class="muted note">Die Suche prüft die Strahlungsmessungen im gewählten Trainingszeitraum. Vergleiche Entfernung, Höhe und Tage mit Global- und Diffusstrahlung. Der Abgleich nach der Auswahl berücksichtigt deine vorhandenen PV-Messungen.</p>
+<p id="station-search-help" class="muted note">Die Suche prüft die Strahlungsmessungen im gewählten Trainingszeitraum. Vergleiche Entfernung, Höhe und Tage mit Global- und Diffusstrahlung. Der Abgleich nach der Auswahl berücksichtigt deine vorhandenen PV-Messungen.</p>
 <div id="station-csv-help" hidden>
 <p class="muted note">Lege den Stationsexport im Container unter /state/weather-stations/ ab und gib den tatsächlichen Dateinamen ein. Bei der Auswahl einer hinterlegten Station wird er automatisch übernommen.</p>
 <details><summary>CSV-Format und Beispiel</summary>
@@ -785,14 +806,34 @@ function locationInputs() {
   return values;
 }
 
+const satelliteFields=["satellite_first","satellite_second","satellite_third"];
+let satelliteCatalog=[];
+
+function chooseObservation(spec) {
+  form.elements.station_provider.value=spec?.provider||"";
+  form.elements.station_id.value=spec?.id||"";
+  form.elements.station_file.value=spec?.file||"";
+  form.elements.satellite_mode.value=spec?.sources?.length ? "manual" : "";
+  satelliteFields.forEach((name,index)=>{form.elements[name].value=spec?.sources?.[index]||"";});
+  stationMode();
+}
+
+function satelliteLabel(source) {
+  return source.name+" · "+source.interval_min+" min · "+source.grid_km.toLocaleString(setupLanguage)+" km";
+}
+
 function payload() {
   const values = {...locationInputs(), ...Object.fromEntries(["timezone","train_from","output_db"].map(name => [name,input(name)]))};
   const forecast=Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"].map(key=>[key,input(key)]));
   const strings=sourceRows().map(rowData);
   const provider=input("station_provider");
   const useWeather=form.elements.use_training_weather.checked;
-  const station=strings.some(row=>row.db && row.measurement && row.field) && provider
+  let station=strings.some(row=>row.db && row.measurement && row.field) && provider
     ? {provider,id:input("station_id"),file:input("station_file")} : null;
+  if (station?.provider==="satellite") {
+    station={provider};
+    if (input("satellite_mode")==="manual") station.sources=satelliteFields.map(input).filter(Boolean);
+  }
   return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings,forecast,
           training_station:station,use_training_weather:useWeather,export:exportPayload()};
 }
@@ -811,7 +852,9 @@ function stationMode() {
     return values.db && values.measurement && values.field;
   });
   const mode=input("station_provider");
-  const hasStation=Boolean(mode);
+  const satellite=mode==="satellite";
+  const manual=satellite && input("satellite_mode")==="manual";
+  const hasStation=Boolean(mode) && !satellite;
   const hasId=hasStation && mode!=="csv";
   const archive=form.elements.use_training_weather.checked;
   stationCard.hidden=!hasSource;
@@ -820,13 +863,29 @@ function stationMode() {
   form.elements.train_from.required=Boolean(hasSource);
   document.querySelector("#station-id-row").hidden=!hasId;
   document.querySelector("#station-file-row").hidden=mode!=="csv";
-  document.querySelector("#check-station").hidden=!hasStation;
-  document.querySelector("#station-default-help").hidden=!archive || hasStation;
-  document.querySelector("#station-disabled-help").hidden=archive || hasStation;
+  document.querySelector("#check-station").hidden=!mode;
+  uiMessage(document.querySelector("#check-station"),()=>uiText(satellite
+    ? "Satellitenstrahlung mit PV-Historie abgleichen" : "Stationsdaten mit PV-Historie abgleichen"));
+  document.querySelector("#suggest-station").hidden=satellite;
+  document.querySelector("#station-search-help").hidden=satellite;
+  document.querySelector("#satellite-help").hidden=!satellite;
+  document.querySelector("#satellite-options").hidden=!satellite;
+  document.querySelector("#satellite-priority").hidden=!manual;
+  const chosen=satelliteFields.map(input).filter(Boolean);
+  satelliteFields.forEach((name,index)=>{
+    const field=form.elements[name];
+    field.disabled=!manual;
+    field.required=manual && index===0;
+    field.setCustomValidity(manual && field.value && chosen.indexOf(field.value)!==chosen.lastIndexOf(field.value)
+      ? uiText("Wähle jede Satellitenquelle höchstens einmal.") : "");
+  });
+  uiMessage(document.querySelector("#satellite-chain"),()=>manual ? "" : satelliteCatalog.map(satelliteLabel).join(" → "));
+  document.querySelector("#station-default-help").hidden=!archive || Boolean(mode);
+  document.querySelector("#station-disabled-help").hidden=archive || Boolean(mode);
   document.querySelector("#station-only-help").hidden=archive || !hasStation;
   document.querySelector("#station-csv-help").hidden=mode!=="csv";
   document.querySelector("#station-partial-help").hidden=!hasStation || !archive;
-  document.querySelector("#station-choice-row").hidden=choice.options.length<2;
+  document.querySelector("#station-choice-row").hidden=satellite || choice.options.length<2;
   form.elements.station_id.disabled=!hasSource || !hasId;
   form.elements.station_id.required=hasSource && hasId;
   form.elements.station_id.pattern=mode==="meteoswiss"?"[A-Za-z]{3}":mode==="dwd"?"[0-9]{1,5}":"[0-9]{1,8}";
@@ -848,10 +907,12 @@ function showStationReport(report) {
   stationFields.replaceChildren();
   stationFields.hidden=true;
   if (!report) return;
+  const satellite=input("station_provider")==="satellite";
   uiMessage(stationReport,()=> report.error ? uiText(report.error)
-    : report.available ? uiText("Tage mit Stationswerten und PV-Messungen")+
+    : report.available ? uiText(satellite ? "Tage mit Satellitenstrahlung und PV-Messungen" : "Tage mit Stationswerten und PV-Messungen")+
       " · "+report.days.toLocaleString(setupLanguage)+(report.radiation?" · "+stationRadiation(report.radiation):"")
-    : uiText("Für den gewählten Zeitraum gibt es keine passenden Stationswerte. Prüfe Stationsnummer, CSV-Zeitstempel und den Beginn deiner PV-Messdaten."));
+    : uiText(satellite ? "Für den gewählten Zeitraum gibt es keine passenden Satelliten- und PV-Werte."
+      : "Für den gewählten Zeitraum gibt es keine passenden Stationswerte. Prüfe Stationsnummer, CSV-Zeitstempel und den Beginn deiner PV-Messdaten."));
   const names={ghi:"Globalstrahlung",dhi:"Diffusstrahlung",temp:"Lufttemperatur",wind:"Windgeschwindigkeit"};
   for (const [field,data] of Object.entries(report.fields || {})) {
     const row=document.createElement("li");
@@ -875,7 +936,7 @@ async function suggestStations() {
       const option=new Option("",key);
       uiMessage(option,()=>station.name+" · "+station.source+(station.provider==="csv"?" · CSV":"")+" · "+station.distance_km.toLocaleString(setupLanguage)+" km · "
         +station.elevation_m+" m ("+(station.delta_m>0?"+":"")+station.delta_m+" m) · "+stationDate(station.from)+" – "+stationDate(station.to)
-        +" · "+stationRadiation(station.radiation)+(station.recommended?" · "+uiText("Empfohlen"):""));
+        +" · "+stationRadiation(station.radiation));
       return option;
     });
     choice.replaceChildren(sourceOption("Auswählen",""),...options);
@@ -898,9 +959,107 @@ choice.addEventListener("change",()=>{
   showStationReport(null);
   uiMessage(stationReport,()=>uiText("Stationsdaten mit PV-Historie abgleichen"));
 });
+
+const recommendButton=document.querySelector("#recommend-training");
+const applyRecommendation=document.querySelector("#apply-training-source");
+const recommendStatus=document.querySelector("#training-recommendation-status");
+const recommendDetails=document.querySelector("#training-recommendation-details");
+const recommendList=document.querySelector("#training-recommendation-results");
+let recommendation;
+let recommendationKey;
+function recommendationInput() {
+  const current=payload();
+  return {...current,training_station:null};
+}
+
+function recommendationLine(render) {
+  const item=document.createElement("li");
+  uiMessage(item,render);
+  recommendList.append(item);
+}
+
+function showTrainingRecommendation(report) {
+  recommendation=report;
+  const chosen=report.recommendation;
+  const reasons={station:"Wir empfehlen eine nahe Wetterstation mit ausreichender Strahlungsabdeckung.",
+    single:"Wir empfehlen eine einzelne Satellitenquelle am Anlagenstandort.",
+    chain:"Wir empfehlen die automatische Satellitenkette am Anlagenstandort.",
+    no_pv:"Im gewählten Zeitraum wurden noch keine PV-Messtage gefunden.",
+    low_coverage:"Die geprüften Beobachtungsquellen decken zu wenige PV-Messtage ab. Trainiere zunächst mit PV-Daten und optional ERA5."};
+  uiMessage(recommendStatus,()=>{
+    const main=uiText(reasons[chosen.reason]);
+    const name=chosen.name ? " "+chosen.name+"." : "";
+    const overlap=chosen.days ? " "+chosen.days.toLocaleString(setupLanguage)+" / "+report.pv_days.toLocaleString(setupLanguage)
+      +" "+uiText("passende PV-Tage")+"." : "";
+    const short=report.pv_days>0 && report.pv_days<30 ? " "+uiText("Vorläufige Empfehlung bei weniger als 30 PV-Tagen.") : "";
+    const outage=report.warnings?.length ? " "+uiText("Einige Archive konnten nicht vollständig geprüft werden.") : "";
+    const station=report.stations?.find(row=>row.days>=report.pv_days*report.rules.coverage_pct/100);
+    const farStation=chosen.source?.provider==="satellite" && station
+      ? " "+uiText("Nächste Station mit ausreichender Abdeckung")+" · "+station.name+" · "
+        +station.distance_km.toLocaleString(setupLanguage)+" km · "+Math.abs(station.delta_m).toLocaleString(setupLanguage)
+        +" m "+uiText("Höhenunterschied")+"."
+      : "";
+    return main+name+overlap+farStation+short+outage;
+  });
+  applyRecommendation.hidden=!chosen.source;
+  recommendList.replaceChildren();
+  recommendDetails.hidden=!report.pv_days;
+  if (!report.pv_days) return;
+  const number=value=>value.toLocaleString(setupLanguage);
+  const span=row=>row.from ? " · "+stationDate(row.from)+" – "+stationDate(row.to) : "";
+  const days=row=>row.days==null ? uiText("Archiv nicht vollständig geprüft")
+    : number(row.days)+" / "+number(report.pv_days)+" "+uiText("passende PV-Tage");
+  recommendationLine(()=>uiText("Geprüfter PV-Zeitraum")+" · "+stationDate(report.from)+" – "+stationDate(report.to));
+  recommendationLine(()=>uiText("Station bevorzugt bis")+" "+number(report.rules.distance_km)+" km · "
+    +number(report.rules.height_delta_m)+" m "+uiText("Höhenunterschied")
+    +" · "+uiText("mindestens")+" "+number(report.rules.coverage_pct)+" % "+uiText("passende PV-Tage"));
+  recommendationLine(()=>uiText("Automatische Satellitenkette")+" · "+days(report.chain)+span(report.chain)
+    +(report.chain.minutes ? " · "+number(Math.round(100*report.chain.fine_minutes/report.chain.minutes))
+      +" % "+uiText("im 10- oder 15-Minuten-Raster") : ""));
+  for(const row of report.satellites) recommendationLine(()=>satelliteLabel(row)+" · "+days(row)+span(row));
+  for(const row of report.stations) recommendationLine(()=>row.name+" · "+row.source+" · "+number(row.distance_km)
+    +" km · "+number(row.elevation_m)+" m ("+(row.delta_m>0?"+":"")+number(row.delta_m)+" m) · "+days(row)+span(row));
+}
+
+recommendButton.addEventListener("click",async()=>{
+  recommendButton.disabled=true;
+  applyRecommendation.hidden=true;
+  recommendDetails.hidden=true;
+  const request=recommendationInput();
+  const key=JSON.stringify(request);
+  uiMessage(recommendStatus,()=>uiText("Vergleicht PV-Historie, Stationen und Satellitenarchive …"));
+  try {
+    const report=await api("training-recommendation",request);
+    if(key!==JSON.stringify(recommendationInput())) {
+      uiMessage(recommendStatus,()=>uiText("Die Datenbasis wurde geändert. Starte die Prüfung erneut."));
+      return;
+    }
+    recommendationKey=key;
+    showTrainingRecommendation(report);
+  } catch(error) {
+    uiMessage(recommendStatus,()=>uiText(error.message));
+  } finally {recommendButton.disabled=false;}
+});
+
+applyRecommendation.addEventListener("click",()=>{
+  if (recommendationKey!==JSON.stringify(recommendationInput())) {
+    uiMessage(recommendStatus,()=>uiText("Die Datenbasis wurde geändert. Starte die Prüfung erneut."));
+    applyRecommendation.hidden=true;
+    return;
+  }
+  chooseObservation(recommendation.recommendation.source);
+  showStationReport(null);
+  uiMessage(stationReport,()=>uiText("Empfehlung ausgewählt. Übernimm sie mit „Speichern und starten“."));
+});
 form.addEventListener("change",event=>{
   stationMode();
-  if (["use_training_weather","station_provider","station_id","station_file","train_from"].includes(event.target.name)) {
+  if (recommendation && recommendationKey!==JSON.stringify(recommendationInput())) {
+    recommendation=undefined;
+    applyRecommendation.hidden=true;
+    recommendDetails.hidden=true;
+    uiMessage(recommendStatus,()=>uiText("Die Datenbasis wurde geändert. Starte die Prüfung erneut."));
+  }
+  if (["use_training_weather","station_provider","station_id","station_file","train_from","satellite_mode",...satelliteFields].includes(event.target.name)) {
     showStationReport(null);
     uiMessage(stationReport,()=>"");
   }
@@ -910,7 +1069,8 @@ document.querySelector("#check-station").addEventListener("click",async event=>{
   const button=event.currentTarget;
   if (!form.reportValidity()) return;
   button.disabled=true;
-  uiMessage(stationReport,()=>uiText("Stationshistorie wird geprüft …"));
+  uiMessage(stationReport,()=>uiText(input("station_provider")==="satellite"
+    ? "Satellitenarchiv wird geprüft …" : "Stationshistorie wird geprüft …"));
   try { showStationReport((await api("station-check",payload())).station); }
   catch(error) { showStationReport({error:error.message}); }
   finally {button.disabled=false;}
@@ -1496,10 +1656,16 @@ async function initialize() {
   (data.strings?.length ? data.strings : [{}]).forEach(addRow);
   if (input("url")) await refresh(data.strings);
   form.elements.use_training_weather.checked=data.use_training_weather!==false;
-  form.elements.station_provider.value=data.training_station?.provider||"";
-  form.elements.station_id.value=data.training_station?.id||"";
-  form.elements.station_file.value=data.training_station?.file||"";
-  stationMode();
+  satelliteCatalog=data.satellite_catalog||[];
+  satelliteFields.forEach((name,index)=>{
+    const options=satelliteCatalog.map(source=>{
+      const option=new Option("",source.id);
+      uiMessage(option,()=>satelliteLabel(source));
+      return option;
+    });
+    form.elements[name].replaceChildren(sourceOption(index===0?"Auswählen":"Keine Ersatzquelle",""),...options);
+  });
+  chooseObservation(data.training_station);
   if (mainOutput()) await refreshPrimaryOutput();
   await status();
 }

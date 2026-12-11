@@ -188,6 +188,8 @@ def training_windows(rows, weather_hourly, observations=None):
         (diffuse_fraction >= .45) | (weather["ghi"] < ideal_ghi * .70))
     confirmed_station = weather.get("station_radiation", pd.Series(False, index=rows.index))
     station_ghi = weather.get("station_ghi", pd.Series(np.nan, index=rows.index))
+    satellite = confirmed_station & (observations is not None and "duration" in observations)
+    opaque_sky = opaque_sky.where(~satellite, (station_ghi < ideal_ghi*.60) | diffuse_fraction.ge(.78))
     station_clear = (station_ghi.div(ideal_ghi.where(ideal_ghi >= 110)).between(.76, 1.22)
                      & ((confirmed_station & diffuse_fraction.le(.42)) | (~confirmed_station & strong.ge(2))))
     # Regional models can miss local clear windows. Check nearby measurements as additional evidence.
@@ -196,7 +198,7 @@ def training_windows(rows, weather_hourly, observations=None):
     good = sustained(supported)
     # For filling gaps, also consider shorter sunny periods for which the
     # five-quarter support test did not pass. Actual minutes are checked below.
-    candidate_weather = weather_clear | station_clear | ((strong >= 2) & (weather["cloud_cover"] < 65))
+    candidate_weather = weather_clear | station_clear | ((strong >= 2) & (satellite | (weather["cloud_cover"] < 65)))
     candidates = snow_free & daylight & (~opaque_sky | station_clear) & candidate_weather
     return valid.mul(supported & good, axis=0), valid.mul(candidates, axis=0)
 
@@ -557,9 +559,9 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         if weather_hourly is not None:
             beam_intervals["archive"] = stable_intervals(weather_hourly, POSITION, archive=True)
         if observations is not None and not observations.empty:
-            station_intervals = stable_intervals(observations, POSITION)
-            beam_intervals["station"] = (station_intervals.dropna(subset=["temp", "wind"])
-                                         if weather_hourly is None else station_intervals)
+            observed = stable_intervals(observations, POSITION)
+            basis = "satellite" if "duration" in observations else "station"
+            beam_intervals[basis] = observed.dropna(subset=["temp", "wind"]) if weather_hourly is None else observed
     beam_samples = {name: {scope: [] for scope in roofs} for name in beam_intervals}
 
     def normalize_at(values, sample_sun):
@@ -637,7 +639,7 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         by_basis = {name: dict(confirmed_transmission(pd.concat(parts[scope], ignore_index=True),
                       minimum_days=5 if name == "archive" else 3))
                     for name, parts in beam_samples.items() if parts[scope]}
-        factors = by_basis.get("archive", {}) | by_basis.get("station", {})
+        factors = by_basis.get("archive", {}) | by_basis.get("station", {}) | by_basis.get("satellite", {})
         beam_model = {"beam_transmission": sorted(factors.items()),
                       "beam_cells_by_basis": {name: len(cells) for name, cells in by_basis.items()}} if factors else {}
         if len(valid) < 500 or eligible[scope].sum() < 20:
@@ -700,20 +702,29 @@ def train(force=False):
         progress(30, "Sonnige Messfenster erkennen")
         observations = None
         station = CFG.get("training_station")
+        satellite = (station or {}).get("provider") == "satellite"
         if station:
+            if satellite:
+                progress(30, "Satellitenstrahlung am Anlagenstandort laden")
             try:
                 observations = station_weather.observations(station, rows.index[0]-HALF_QUARTER,
-                                                             rows.index[-1]+HALF_QUARTER)
+                                                             rows.index[-1]+HALF_QUARTER, config=CFG)
             except (OSError, ValueError, KeyError) as error:
+                if satellite:
+                    raise ValueError(f"Satellitenstrahlung fürs Training fehlt. {error}") from error
                 if met is None:
                     raise RuntimeError("Stationsdaten fürs Training konnten nicht geladen werden.") from error
                 logging.warning("Trainingswetterstation konnte nicht geladen werden: %s", error)
-        sources = ({} if met is None and not station else {key: int(count) for key, count in
-                   (station_weather.empty() if observations is None else observations).count().items()})
+        progress(31, "Sonnige Messfenster erkennen")
+        observed_counts = ({} if met is None and not station else {key: int(count) for key, count in
+                           (station_weather.empty() if observations is None else observations)[
+                               list(station_weather.RANGES)].count().items()})
+        satellite_counts = observations.groupby("source").size().to_dict() if satellite else {}
         selected, candidates = training_windows(rows, met, observations)
         if (not force and not first_run and existing.get("profile_version") == PROFILE_VERSION
                 and existing.get("training_signature") == signature
-                and existing.get("station_samples") == sources
+                and existing.get("station_samples") == observed_counts
+                and existing.get("satellite_samples", {}) == satellite_counts
                 and existing.get("eligible_end") == eligible_end(selected)
                 and existing.get("candidate_end") == eligible_end(candidates)):
             progress(100, "Schattenprofil aktuell. Keine neuen geeigneten Messfenster.", "done")
@@ -731,7 +742,9 @@ def train(force=False):
             progress(100, "Startprofil aktiv. Warte auf geeignete sonnige Messdaten.", "waiting")
             return existing or empty_profile()
         progress(99, "Fertiges Schattenprofil speichern")
-        profile.update(training_signature=signature, station_samples=sources)
+        profile.update(training_signature=signature, station_samples=observed_counts)
+        if satellite:
+            profile["satellite_samples"] = satellite_counts
         if met is not None:
             profile["temperature_reference_c"] = 25
         atomic_json(PROFILE,profile)

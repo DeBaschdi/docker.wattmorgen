@@ -34,6 +34,8 @@ import pandas as pd
 
 import alpine_stations
 from settings import ROOT, influx_query, quoted, tag_filter, training_station
+from beam_shade import matched_minutes
+import satellite_weather
 
 BASE = "https://opendata.dwd.de/climate_environment/CDC/observations_germany/climate/10_minutes/"
 PRODUCTS = {"solar": ("SOLAR", {"GS_10": "ghi", "DS_10": "dhi"}),
@@ -113,7 +115,7 @@ def remote_load(provider, *, as_json=False):
     return load
 
 
-def nearby(latitude, longitude, elevation, start=None, timezone="UTC"):
+def station_candidates(latitude, longitude, elevation, start=None, timezone="UTC"):
     try:
         timezone = ZoneInfo(timezone)
     except (TypeError, ValueError, ZoneInfoNotFoundError):
@@ -152,6 +154,14 @@ def nearby(latitude, longitude, elevation, start=None, timezone="UTC"):
                        "distance_km": round(distance, 1),
                        "elevation_m": int(altitude), "delta_m": int(height),
                        "from": first.isoformat(), "to": last.isoformat()})
+    return sorted(result, key=lambda x: (x["distance_km"], abs(x["delta_m"])))
+
+
+def nearby(latitude, longitude, elevation, start=None, timezone="UTC"):
+    result = station_candidates(latitude, longitude, elevation, start, timezone)
+    timezone = ZoneInfo(timezone)
+    end = pd.Timestamp.now(tz=timezone).date()
+    since = pd.Timestamp(start).date() if start else end - pd.Timedelta(days=365)
     result.sort(key=lambda x: x["distance_km"] + abs(x["delta_m"])/10)
     first = pd.Timestamp(since, tz=timezone).tz_convert("UTC")
     stop = pd.Timestamp(end+pd.Timedelta(days=1), tz=timezone).tz_convert("UTC")
@@ -172,6 +182,15 @@ def nearby(latitude, longitude, elevation, start=None, timezone="UTC"):
     with ThreadPoolExecutor(max_workers=4) as executor:
         checked = list(executor.map(check, result[:10]))
     return sorted(checked, key=lambda row: not row["recommended"])
+
+
+def radiation_observations(station, first, stop):
+    if station["provider"] == "dwd":
+        entry = station["id"]
+        rows = dwd_product("solar", entry, first, stop, ROOT / "training-weather" / "dwd")
+        return valid_observations(rows.loc[(rows.index >= first) & (rows.index < stop)])
+    spec = {"provider": station["provider"], "id": station["id"], "file": station["id"]}
+    return observations(spec, first, stop)
 
 
 def read_csv(filename, first, stop):
@@ -233,10 +252,12 @@ def dwd_product(kind, station, first, stop, cache):
     return data.loc[~data.index.duplicated(keep="first")].sort_index()
 
 
-def observations(spec, first, stop):
+def observations(spec, first, stop, *, config=None):
     if not spec:
         return empty()
     provider = spec["provider"]
+    if provider == "satellite":
+        return satellite_weather.observations(config, first, stop, ROOT / "training-weather" / "satellite")
     if provider == "csv":
         data = read_csv(spec["file"], first, stop)
     elif provider == "geosphere":
@@ -301,6 +322,9 @@ def dwd_radiation_counts(station, first, stop, timezone):
 
 def aligned(station, times):
     """Match nearby observations per field, without filling long gaps."""
+    if "duration" in station:
+        centers = matched_minutes(times, station)
+        return station.reindex(centers)[list(RANGES)].set_axis(times)
     return pd.DataFrame({key: station[key].dropna().reindex(
         times, method="nearest", tolerance=pd.Timedelta(minutes=5)) for key in station}, index=times)
 
@@ -311,7 +335,7 @@ def pv_days(config, first, stop):
     for source in config["strings"]:
         if "db" not in source:
             continue
-        where = f"time >= {int(first.timestamp())}s AND time <= {int(stop.timestamp())}s"
+        where = f"time >= {int(first.timestamp())}s AND time < {int(stop.timestamp())}s"
         if tags := tag_filter(source):
             where += " AND " + tags
         query = (f'SELECT count({quoted(source["field"])}) FROM {quoted(source["measurement"])} '
@@ -332,7 +356,7 @@ def coverage(config, sources):
         return {"available": False, "fields": {}, "days": 0}
     first = min(left for left, _ in periods)
     stop = max(right for _, right in periods)
-    rows = observations(spec, first, stop+pd.Timedelta(seconds=1))
+    rows = observations(spec, first, stop+pd.Timedelta(seconds=1), config=config)
     fields = {}
     timezone = config.get("timezone", "UTC")
     in_pv_range = np.zeros(len(rows), dtype=bool)
@@ -340,7 +364,7 @@ def coverage(config, sources):
         in_pv_range |= (rows.index >= left) & (rows.index <= right)
     days_with_pv = pv_days(config, first, stop)
     rows = rows.loc[in_pv_range & rows.index.normalize().isin(days_with_pv)]
-    for key in rows:
+    for key in RANGES:
         valid = rows[key].dropna()
         if len(valid):
             intervals = valid.index.to_series().diff().dt.total_seconds().div(60)

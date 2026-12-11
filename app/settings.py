@@ -121,8 +121,18 @@ def training_station(value, has_history):
     if not value:
         return None
     if not has_history or not isinstance(value, dict):
-        raise ValueError("Die Trainingswetterstation braucht mindestens eine PV-Messreihe.")
+        raise ValueError("Die Wetterquelle fürs Training braucht mindestens eine PV-Messreihe.")
     provider = value.get("provider")
+    if provider == "satellite":
+        from satellite_weather import SOURCE_IDS
+        order = value.get("sources")
+        if order is None:
+            return {"provider": provider}
+        if (not isinstance(order, list) or not order or
+                any(not isinstance(model, str) or model not in SOURCE_IDS for model in order)
+                or len(set(order)) != len(order)):
+            raise ValueError("Wähle mindestens eine Satellitenquelle und verwende jede Quelle nur einmal.")
+        return {"provider": provider, "sources": order}
     if provider == "dwd":
         identifier = text(value.get("id"), "DWD-Stationsnummer", limit=5)
         if not re.fullmatch(r"[0-9]{1,5}", identifier):

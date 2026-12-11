@@ -39,6 +39,13 @@ def site_directory(config, *, include_geometry=False):
     return ROOT / "sites" / digest
 
 def shade_profile_path(directory, config):
+    station = config.get("training_station") or {}
+    if station.get("provider") == "satellite":
+        suffix = "satellit-era5" if config.get("use_training_weather", True) else "satellit"
+        if station.get("sources"):
+            source_id = hashlib.sha256(json.dumps(station["sources"]).encode()).hexdigest()[:10]
+            suffix += f"-{source_id}"
+        return directory / f"schattenprofil-{suffix}.json"
     if config.get("use_training_weather", True):
         return directory / "schattenprofil.json"
     if config.get("training_station"):
