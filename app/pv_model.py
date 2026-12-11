@@ -17,7 +17,6 @@
 
 
 """Learn per-string clear-sky power from archived SMA measurements."""
-import json
 import logging
 import os
 from pathlib import Path
@@ -35,12 +34,11 @@ from scipy.signal import find_peaks
 from beam_shade import confirmed_transmission, matched_minutes, stable_intervals, transmission_samples
 from data_sources import CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json, training_inputs
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
-from shade_settings import shade_profile_path
+from shade_settings import PROFILE_VERSION, profile_needs_training, read_profile, shade_profile_path, training_signature
 from start_profile import support_grid, thermal_factor
 import station_weather
 
 PROFILE = Path(os.environ.get("PV_PROFILE", shade_profile_path(STATE, CFG)))
-PROFILE_VERSION = 10
 STRING_IDS = [string["id"] for string in STRINGS]
 POSITION = pvlib.location.Location(CFG["latitude"], CFG["longitude"], tz="UTC",
                                   altitude=CFG["elevation_m"])
@@ -110,14 +108,6 @@ def local_reference(rows, sun, valid):
         reference[date] = (trusted.loc[near].groupby(slot[near]).quantile(.88)
                            .reindex(range(MINUTES // 15)).to_numpy())
     return pd.DataFrame(reference[day, slot], index=rows.index, columns=STRING_IDS)
-
-
-def training_signature():
-    signature = {"station": CFG.get("training_station"),
-                 "geometry": {spec["id"]: spec["geometry"] for spec in MEASURED}}
-    if not CFG.get("use_training_weather", True):
-        signature["use_training_weather"] = False
-    return signature
 
 
 def apply_observations(weather, observations, sun):
@@ -667,7 +657,7 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
 
 
 def stored_profile():
-    return json.loads(PROFILE.read_text()) if PROFILE.exists() else {}
+    return read_profile(PROFILE)
 
 
 def empty_profile():
@@ -680,7 +670,7 @@ def train(force=False):
     existing = stored_profile()
     previous = existing.get("strings", {}) if existing.get("profile_version") in (9, PROFILE_VERSION) else {}
     first_run = not existing.get("strings")
-    signature = training_signature()
+    signature = training_signature(CFG)
     percent = 0
 
     def progress(step, message, status="running"):
@@ -721,8 +711,7 @@ def train(force=False):
                                list(station_weather.RANGES)].count().items()})
         satellite_counts = observations.groupby("source").size().to_dict() if satellite else {}
         selected, candidates = training_windows(rows, met, observations)
-        if (not force and not first_run and existing.get("profile_version") == PROFILE_VERSION
-                and existing.get("training_signature") == signature
+        if (not force and not profile_needs_training(existing, CFG)
                 and existing.get("station_samples") == observed_counts
                 and existing.get("satellite_samples", {}) == satellite_counts
                 and existing.get("eligible_end") == eligible_end(selected)

@@ -15,7 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
-"""Ensemble-derived bounds for the combined and weather-only PV forecasts."""
+"""Ensemble PV means and bounds for the configured weather models."""
 from dataclasses import dataclass
 import logging
 
@@ -24,6 +24,7 @@ import pandas as pd
 
 from data_sources import FORECAST, FORECAST_GRID, TZ, WEATHER_COLUMNS, get_json, line, weather_params
 import forecast_audit as audit
+from output_config import ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, WEATHER, WEATHER_LIVE
 from pv_model import on_weather_grid, predict
 from weather_models import ENSEMBLE_API, MODELS, VARS, weather_choices
 
@@ -39,11 +40,10 @@ class EnsembleBand:
     step: int
     received: pd.Timestamp
     members: int
-    below: pd.DataFrame
-    above: pd.DataFrame
+    lower: pd.DataFrame
+    upper: pd.DataFrame
     run: pd.Timestamp | None = None
-    lower: pd.DataFrame | None = None
-    upper: pd.DataFrame | None = None
+    mean: pd.DataFrame | None = None
 
 
 def member_weather(block, step):
@@ -78,14 +78,13 @@ def ensemble_range(members, model, step, received, profile, percentile, *, run=N
         power.append(on_weather_grid(estimated.assign(gesamt=estimate_total), targets))
     estimated = np.stack([result.to_numpy() for result in power])
     if published_members is None:
-        low, middle, high = np.percentile(estimated, [percentile, 50, 100 - percentile], axis=0)
+        low, high = np.percentile(estimated, [percentile, 100 - percentile], axis=0)
     else:
-        low, middle, high = estimated
+        low, _, high = estimated
     schema = {"index": targets, "columns": power[0].columns}
     return EnsembleBand(model, step, received, published_members or len(members),
-                        pd.DataFrame(np.maximum(middle - low, 0), **schema),
-                        pd.DataFrame(np.maximum(high - middle, 0), **schema), run,
-                        pd.DataFrame(low, **schema), pd.DataFrame(high, **schema))
+                        pd.DataFrame(low, **schema), pd.DataFrame(high, **schema), run,
+                        pd.DataFrame(estimated.mean(axis=0), **schema) if published_members is None else None)
 
 
 def refresh(now, profile, weather=None):
@@ -125,7 +124,7 @@ def refresh(now, profile, weather=None):
                           {"input": call, "response": raw, "members": band.members,
                            "source_step_min": band.step, "percentile": percentile,
                            "published_quantiles": source.fixed_percentile is not None},
-                          band.below.index.min(), band.below.index.max())
+                          band.lower.index.min(), band.lower.index.max())
             bands[selected] = band
         except (OSError, KeyError, ValueError) as error:
             audit.problem(f"weather_ensemble_{source.name}", error, now)
@@ -134,8 +133,50 @@ def refresh(now, profile, weather=None):
     return bands
 
 
-def points(predicted, now, bands, weather_models, model):
-    """Match each band's ensemble to the model that supplied the power forecast."""
+def current_band(band, source, now):
+    if band is None or now - band.received > MAX_AGE:
+        return None
+    if band.run is not None and now - band.run > pd.Timedelta(hours=source.max_run_age_hours):
+        return None
+    return band
+
+
+def mean_points(targets, now, bands, *, deterministic=None, weather_models=None, live_delta=None):
+    """Choose the ensemble mean or the main run within each model in the chain."""
+    remaining = targets[targets > now]
+    measurement, model = ("ensemble_mean", "ens_mean") if live_delta is None else (ENSEMBLE_MEAN_LIVE, "ens_mean_live")
+    points = []
+    for key in weather_choices(FORECAST["weather_model"]):
+        provider = MODELS[key]
+        band = current_band(bands.get(key), provider.ensemble, now)
+        available = []
+        if band is not None and band.mean is not None:
+            mean = band.mean.reindex(remaining).dropna()
+            available.append((mean, {"weather_model": band.model, "weather_interval_min": band.step,
+                                     "ensemble_members": band.members,
+                                     "ensemble_issued_s": int((band.run or band.received).timestamp()),
+                                     "ensemble_run_s": int(band.run.timestamp()) if band.run is not None else 0}))
+            remaining = remaining.difference(mean.index)
+        if deterministic is not None:
+            selected = weather_models.reindex(remaining).eq(provider.api_model).to_numpy()
+            main = deterministic.reindex(remaining[selected]).dropna(how="all")
+            available.append((main, {"weather_model": provider.api_model, "weather_interval_min": provider.step,
+                                     "ensemble_members": 0, "ensemble_issued_s": 0, "ensemble_run_s": 0}))
+            remaining = remaining.difference(main.index)
+        for power, fields in available:
+            if live_delta is not None:
+                power = (power + live_delta.reindex_like(power).fillna(0)).clip(lower=0)
+            fields["issued_s"] = int(now.timestamp())
+            points.extend(line(measurement, {"scope": scope, "model": model}, {**fields, "w": float(value)}, stamp)
+                          for stamp, row in power.iterrows() for scope, value in row.dropna().items())
+        if remaining.empty:
+            break
+    return points
+
+
+def points(predicted, now, bands, weather_models, *, live_delta=None):
+    """Write the ensemble quantiles with the optional inverter adjustment."""
+    model = WEATHER if live_delta is None else WEATHER_LIVE
     predicted = predicted.loc[predicted.index > now]
     weather_models = weather_models.reindex(predicted.index)
     available_bands = {MODELS[key].api_model: (MODELS[key].ensemble, bands[key])
@@ -145,16 +186,14 @@ def points(predicted, now, bands, weather_models, model):
         index = stamps.index
         power = predicted.loc[index]
         source, band = available_bands.get(weather_model, (None, None))
-        if (band is not None and (now - band.received > MAX_AGE or
-                (band.run is not None and now - band.run > pd.Timedelta(hours=source.max_run_age_hours)))):
-            band = None
+        band = current_band(band, source, now)
         if band is not None:
-            if model == "prognose":
-                lower = (power - band.below.reindex(index)).clip(lower=0)
-                upper = power + band.above.reindex(index)
-            else:
-                lower = band.lower.reindex(index)
-                upper = band.upper.reindex(index)
+            lower = band.lower.reindex(index)
+            upper = band.upper.reindex(index)
+            if live_delta is not None:
+                delta = live_delta.reindex_like(power)
+                lower = (lower + delta).clip(lower=0)
+                upper = (upper + delta).clip(lower=0)
             valid = lower.notna() & upper.notna()
         for stamp, row in power.iterrows():
             for scope in row.dropna().index:
@@ -166,5 +205,5 @@ def points(predicted, now, bands, weather_models, model):
                                   percentile=FORECAST["band_percentile"], weather_model=band.model,
                                   weather_interval_min=band.step, ensemble_members=band.members,
                                   ensemble_issued_s=int((band.run or band.received).timestamp()))
-                result.append(line("forecast_band", {"scope": scope, "model": model}, fields, stamp))
+                result.append(line(FORECAST_BOUNDS, {"scope": scope, "model": model}, fields, stamp))
     return result

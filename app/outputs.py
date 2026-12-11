@@ -22,7 +22,9 @@ import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from output_config import INTEGER_FIELDS, SERIES, STRING_FIELDS
+from output_config import (DAILY_CURVES, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
+                           FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_POWER, INTEGER_FIELDS,
+                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_LABEL, WEATHER_LIVE)
 from settings import available, influx_headers, influx_query, quoted
 
 
@@ -177,22 +179,26 @@ def grafana_dashboard(cfg):
     if mode!="total":
         scopes.extend((spec["id"],spec["name"]) for spec in cfg["strings"])
     active = scopes[0]
+    daily_curves = [(FORECAST_DAILY_CURVES, "kwh", label, model) for model, (_, _, _, label) in DAILY_CURVES.items()]
+    if custom and FORECAST_DAILY_CURVES not in output["series"]:
+        daily_curves = [(FORECAST_DAILY, "kwh", WEATHER_LABEL, WEATHER)]
     groups = [
-        ("PV-Leistung", [("forecast","w","Kombinierte Prognose","prognose"),
+        ("PV-Leistung", [(FORECAST_LIVE,"w",LIVE_LABEL,WEATHER_LIVE),
             ("clear_power","w","Schönwetterprofil","klar"),
-            ("weather_power","w","Wetterprognose ohne Livekorrektur","d2"),
-            ("forecast_band","lower_w","Kombiniert · Untere Prognosegrenze","prognose"),
-            ("forecast_band","upper_w","Kombiniert · Obere Prognosegrenze","prognose"),
-            ("forecast_band","lower_w","Wetter · Untere Prognosegrenze","d2"),
-            ("forecast_band","upper_w","Wetter · Obere Prognosegrenze","d2"),
+            (FORECAST_POWER,"w",WEATHER_LABEL,WEATHER),
+            ("ensemble_mean","w","Ensemble-Mittel ohne Livekorrektur","ens_mean"),
+            (ENSEMBLE_MEAN_LIVE,"w","Ensemble-Mittel mit Livekorrektur","ens_mean_live"),
+            (FORECAST_BOUNDS,"lower_w",LIVE_LABEL + " · Untere Prognosegrenze",WEATHER_LIVE),
+            (FORECAST_BOUNDS,"upper_w",LIVE_LABEL + " · Obere Prognosegrenze",WEATHER_LIVE),
+            (FORECAST_BOUNDS,"lower_w",WEATHER_LABEL + " · Untere Prognosegrenze",WEATHER),
+            (FORECAST_BOUNDS,"upper_w",WEATHER_LABEL + " · Obere Prognosegrenze",WEATHER),
             ("actual","w","Gemessen","ist")]),
         ("Grundlage des Schönwetterprofils", [
             ("clear_power","calculated_pct","Berechnet (%)","klar"),
             ("clear_power","learned_pct","Gelernt (%)","klar"),
             ("clear_power","manual_pct","Manuell korrigiert (%)","klar")]),
-        ("Tagesertrag", [("daily_forecast","kwh","Aktuelle Prognose","prognose"),
-            ("clear_daily","kwh","Schönwetterpotenzial","klar"),("daily","kwh","Gemessen","ist"),
-            ("day_ahead","kwh","Prognose vom Vortag","prognose")]),
+        ("Tagesertrag", [("daily","kwh","Gemessen","ist"), *daily_curves,
+            ("clear_daily","kwh","Schönwetterpotenzial","klar"),(FORECAST_DAY_AHEAD,"kwh","Prognose vom Vortag",WEATHER)]),
         ("Fehler der Kurzfristprognose", [("scores","predicted_w","15 Minuten Vorlauf","prognose")]),
     ]
     panels=[]
@@ -209,13 +215,16 @@ def grafana_dashboard(cfg):
             model_tag = quoted(names.get("model","model"))
             selected = qualified(output["retention"] if custom else SERIES[key][1],mapping["measurement"])
             predicate = f'$timeFilter AND {scope_tag}=\'$scope\' AND {model_tag}={quoted(model, chr(39))}'
-            if key in ("day_ahead","scores"):
+            if key in (FORECAST_DAY_AHEAD,"scores"):
                 lead_tag = quoted(names.get("lead","lead"))
-                predicate += f" AND {lead_tag}=" + ("'1d'" if key=="day_ahead" else "'15m'")
+                predicate += f" AND {lead_tag}=" + ("'1d'" if key==FORECAST_DAY_AHEAD else "'15m'")
             field_name = quoted(mapping["fields"][field])
-            if key == "forecast_band":
+            if key == FORECAST_BOUNDS:
                 member_field = quoted(mapping["fields"].get("ensemble_members", "ensemble_members"))
                 predicate += f" AND {member_field} > 0"
+            if key == FORECAST_DAILY_CURVES:
+                complete = quoted(mapping["fields"].get("complete", "complete"))
+                predicate += f" AND {complete} > 0"
             if key == "scores":
                 measured = quoted(mapping["fields"].get("actual_w", "actual_w"))
                 percentage = f'100.0 * (mean({field_name}) - mean({measured})) / mean({measured})'
@@ -223,7 +232,7 @@ def grafana_dashboard(cfg):
                     f'SELECT {percentage} AS "error_pct" FROM {selected} WHERE {predicate} AND {measured} > 0 '
                     'GROUP BY time($__interval) fill(null)'
                 )
-            elif key in ("forecast", "weather_power", "forecast_band"):
+            elif key in (FORECAST_LIVE, FORECAST_POWER, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE):
                 step = cfg["forecast"]["weather_step"]
                 query = f'SELECT first({field_name}) FROM {selected} WHERE {predicate} GROUP BY time({step}m) fill(null)'
             elif daily:
@@ -244,14 +253,27 @@ def grafana_dashboard(cfg):
                        "gridPos":{"x":0,"y":len(panels)*9,"w":24,"h":9},"targets":targets,
                        "fieldConfig":{"defaults":{"unit":units,"custom":{"spanNulls":False}}},
                        "options":{"tooltip":{"mode":"multi"},"legend":{"showLegend":True,"placement":"bottom","displayMode":"list"}}}
-        if title == "PV-Leistung" and (not custom or "forecast_band" in output["series"]):
-            panel["description"] = (
-                "Die kombinierten Grenzen folgen der Leistungsprognose mit Livekorrektur. "
-                "Die Wettergrenzen stammen aus dem Ensemble des Wettermodells, das den jeweiligen Prognosepunkt liefert."
-            )
+        if title == "PV-Leistung":
+            description = []
+            if not custom or FORECAST_BOUNDS in output["series"]:
+                description.append("Die Grenzen ohne Livekorrektur sind die direkten Leistungsperzentile des "
+                                   "Wettermodells am jeweiligen Prognosepunkt. Die Grenzen mit Livekorrektur "
+                                   "verschieben sich in der ersten Stunde um dieselbe Wechselrichterkorrektur "
+                                   "wie die Leistungskurve. Ab Minute 60 sind beide Grenzpaare gleich.")
+            if not custom or "ensemble_mean" in output["series"]:
+                description.append("Das Ensemble-Mittel mittelt die PV-Leistung aller verfügbaren Mitglieder "
+                                   "aus dem ersten geeigneten Ensemble der eingestellten Modellkette.")
+            if not custom or ENSEMBLE_MEAN_LIVE in output["series"]:
+                description.append("Das Ensemble-Mittel mit Livekorrektur verwendet dieselbe Wechselrichterkorrektur "
+                                   "wie die Wetterprognose. Ab Minute 60 sind beide Ensemble-Mittel gleich.")
+            if description:
+                panel["description"] = " ".join(description)
         if daily:
             panel.update(
                 type="table",
+                description=("Die Tageserträge summieren die jeweilige Leistungskurve. Wattmorgen verwendet bereits "
+                             "gespeicherte Zeitpunkte und die jeweils aktuelle Prognose für den restlichen Tag. "
+                             "Die Grenzen summieren die Leistungsperzentile des Tages."),
                 transformations=[
                     {"id":"joinByField","options":{"byField":"Time","mode":"outer"}},
                     {"id":"organize","options":{

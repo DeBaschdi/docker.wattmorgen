@@ -22,17 +22,39 @@ import re
 from settings import connection, numeric, same_influx, text
 from weather_models import WEATHER_MODES
 
+WEATHER = "weather"
+WEATHER_LIVE = "weather_live"
+FORECAST_POWER = "weather_forecast"
+FORECAST_LIVE = "weather_forecast_live"
+FORECAST_BOUNDS = "weather_forecast_bounds"
+FORECAST_DAILY = "weather_forecast_daily"
+FORECAST_DAILY_CURVES = "forecast_daily_by_curve"
+FORECAST_LIVE_RUNS = "weather_forecast_live_runs"
+FORECAST_DAY_AHEAD = "weather_forecast_day_ahead"
+ENSEMBLE_MEAN_LIVE = "ensemble_mean_live"
+WEATHER_LABEL = "Wetterprognose ohne Livekorrektur"
+LIVE_LABEL = "Wetterprognose mit Livekorrektur"
+
+LEGACY_FORECAST_SERIES = {
+    "forecast": FORECAST_LIVE, "weather_power": FORECAST_POWER, "forecast_band": FORECAST_BOUNDS,
+    "daily_forecast": FORECAST_DAILY, "daily_curve": FORECAST_DAILY_CURVES,
+    "forecast_runs": FORECAST_LIVE_RUNS, "day_ahead": FORECAST_DAY_AHEAD,
+}
+
 # Names under which the service stores data for its own evaluation.
 SERIES = {
-    "forecast": ("PV-Prognose", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
-    "weather_power": ("Wetterprognose ohne Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
-    "forecast_band": ("Prognoseintervalle · mit und ohne Livekorrektur", "laufzeit", "lower_w", "upper_w", "percentile", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s"),
+    FORECAST_LIVE: (LIVE_LABEL, "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
+    FORECAST_POWER: (WEATHER_LABEL, "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
+    "ensemble_mean": ("Ensemble-Mittel ohne Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s", "ensemble_run_s"),
+    ENSEMBLE_MEAN_LIVE: ("Ensemble-Mittel mit Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s", "ensemble_run_s"),
+    FORECAST_BOUNDS: ("Prognoseintervalle · mit und ohne Livekorrektur", "laufzeit", "lower_w", "upper_w", "percentile", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s"),
     "actual": ("Gemessene PV-Leistung", "laufzeit", "w"),
     "clear_power": ("Schönwetterpotenzial · Leistung", "laufzeit", "w", "issued_s", "calculated_pct", "learned_pct", "manual_pct"),
-    "daily_forecast": ("PV-Prognose · Tagesertrag", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
+    FORECAST_DAILY: (WEATHER_LABEL + " · Tagesertrag aus dem Wetterlauf", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
+    FORECAST_DAILY_CURVES: ("Tagesertrag je Prognosekurve", "laufzeit", "kwh", "issued_s", "complete"),
     "clear_daily": ("Schönwetterpotenzial · Tagesertrag", "laufzeit", "kwh", "issued_s"),
-    "forecast_runs": ("Frühere Kurzfristprognosen", "laufzeit", "w", "issued_s", "source_issued_s", "weather_model", "weather_interval_min"),
-    "day_ahead": ("Frühere Tagesprognosen", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
+    FORECAST_LIVE_RUNS: (LIVE_LABEL + " · Frühere Läufe", "laufzeit", "w", "issued_s", "source_issued_s", "weather_model", "weather_interval_min"),
+    FORECAST_DAY_AHEAD: (WEATHER_LABEL + " · Frühere Tagesprognosen", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
     "daily": ("Gemessener Tagesertrag und Referenzprognose", None, "kwh", "issued_s"),
     "scores": ("Abweichung der Kurzfristprognose", "laufzeit", "abs_error_w", "sq_error_w", "predicted_w", "actual_w"),
     "daily_scores": ("Abweichung beim Tagesertrag", None, "error_kwh", "abs_error_kwh"),
@@ -40,8 +62,18 @@ SERIES = {
                  "measured_calendar_days", "first_training_day", "last_training_day"),
 }
 TAGS = ("scope", "model", "lead")
+DAILY_CURVES = {
+    WEATHER_LIVE: (FORECAST_LIVE, WEATHER_LIVE, "w", LIVE_LABEL),
+    WEATHER: (FORECAST_POWER, WEATHER, "w", WEATHER_LABEL),
+    "ens_mean": ("ensemble_mean", "ens_mean", "w", "Ensemble-Mittel ohne Livekorrektur"),
+    "ens_mean_live": (ENSEMBLE_MEAN_LIVE, "ens_mean_live", "w", "Ensemble-Mittel mit Livekorrektur"),
+    "weather_live_lower": (FORECAST_BOUNDS, WEATHER_LIVE, "lower_w", LIVE_LABEL + " · Untere Grenze"),
+    "weather_live_upper": (FORECAST_BOUNDS, WEATHER_LIVE, "upper_w", LIVE_LABEL + " · Obere Grenze"),
+    "weather_lower": (FORECAST_BOUNDS, WEATHER, "lower_w", WEATHER_LABEL + " · Untere Grenze"),
+    "weather_upper": (FORECAST_BOUNDS, WEATHER, "upper_w", WEATHER_LABEL + " · Obere Grenze"),
+}
 STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day"}
-INTEGER_FIELDS = {"percentile", "ensemble_members", "ensemble_issued_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
+INTEGER_FIELDS = {"complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
                   "training_minutes", "training_days", "measured_calendar_days"}
 
 
@@ -103,8 +135,11 @@ def normalized_export(value, source, sources, canonical_db, *, target=None):
     if len(set(aliases.values())) != len(aliases):
         raise ValueError("Tag-Namen der Ausgabe müssen eindeutig sein")
     selected = value.get("series",{})
-    if not isinstance(selected,dict) or not set(selected).issubset(SERIES):
+    if not isinstance(selected,dict) or set(selected) - SERIES.keys() - LEGACY_FORECAST_SERIES.keys():
         raise ValueError("Unbekannte Messreihe in der Ausgabe")
+    selected = {LEGACY_FORECAST_SERIES[key]:{"measurement":key, **entry} if isinstance(entry,dict) else entry
+                for key, entry in selected.items() if key in LEGACY_FORECAST_SERIES} | {
+                    key:entry for key, entry in selected.items() if key in SERIES}
     plans={}
     used={}
     for key, entry in selected.items():

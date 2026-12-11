@@ -36,7 +36,8 @@ from setup_access import SetupAccess
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
-from shade_settings import correction_periods, correction_points, pending_training, shade_profile_path, site_directory
+from shade_settings import (correction_periods, correction_points, pending_training, profile_needs_training,
+                            read_profile, shade_profile_path, site_directory)
 from setup_weather import check_weather
 from version import VERSION
 from station_weather import coverage as station_coverage, nearby as nearby_stations
@@ -57,6 +58,7 @@ SAVE_LOCK = threading.Lock()
 STOP = threading.Event()
 state = {"message":"Einrichtung offen"}
 active_worker = None
+pending_save = None
 
 
 def destination(config, *, custom=True):
@@ -89,32 +91,56 @@ def stored():
     return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
 
 
-def reusable_profile(config):
+def reusable_profile(config, previous=None):
     """Reuse unchanged learned strings when adding a roof or attaching its source."""
     target = shade_profile_path(site_directory(config), config)
     if target.is_file():
-        return json.loads(target.read_text(encoding="utf-8")), False
-    if not CONFIG.is_file():
-        return {}, False
-    try:
-        old = load()
-    except (OSError, ValueError, TypeError):
+        return read_profile(target), False
+    if previous is None:
         return {}, False
     keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from", "use_training_weather",
             "training_station")
-    if any(old[key] != config[key] for key in keys) or not same_influx(old["influx"], config["influx"]):
+    if any(previous[key] != config[key] for key in keys) or not same_influx(previous["influx"], config["influx"]):
         return {}, False
-    previous = shade_profile_path(site_directory(old), old)
-    if not previous.is_file():
-        return {}, False
-    registry = json.loads(previous.read_text(encoding="utf-8"))
-    settings = {source["id"]: source for source in old["strings"]}
-    scopes = {source["id"] for source in config["strings"] if settings.get(source["id"]) == source}
-    models = {scope: model for scope, model in registry["strings"].items() if scope in scopes}
+    registry = read_profile(shade_profile_path(site_directory(previous), previous))
+    def measured(value):
+        return {source["id"]:{key:field for key,field in source.items() if key != "name"}
+                for source in value["strings"] if "db" in source}
+    old, new = measured(previous), measured(config)
+    if old == new and not profile_needs_training(registry, config):
+        return registry, bool(registry)
+    models = {scope:model for scope,model in registry.get("strings", {}).items()
+              if scope in new and new[scope] == old.get(scope)}
     if not models:
         return {}, False
     return {**registry, "strings": models, "retrain_after_change": True,
             "eligible_end": {}, "candidate_end": {}}, True
+
+
+def apply_configuration(config):
+    global pending_save
+    with SAVE_LOCK:
+        old = stored()
+        try:
+            previous = normalize(old) if CONFIG.is_file() else None
+        except (ValueError, TypeError, KeyError):
+            previous = None
+        for key in ("shade_overrides", "shade_periods"):
+            config[key] = old.get(key, {})
+        config = normalize(config)
+        if previous == config:
+            return {"changed": False}
+        prepare_destination(config)
+        if config["export"]["mode"]=="custom":
+            prepare_destination(config,custom=True)
+        retained, migrate = reusable_profile(config, previous)
+        if migrate:
+            save_config(retained, shade_profile_path(site_directory(config), config), indent=None)
+        needs_training = profile_needs_training(retained, config)
+        save_config(config, CONFIG)
+        pending_save = config if needs_training else None
+        return {"changed": True, "training": "queued" if needs_training else
+                "reused" if any("db" in row for row in config["strings"]) else "calculated"}
 
 
 def public_connection(link):
@@ -162,10 +188,12 @@ def connection_data(incoming, previous):
 
 
 def training_state():
+    if pending_save is not None:
+        return {"status":"queued","message":"Schattentraining eingeplant."}
     current = active_worker
     if current is None:
         return None
-    directory, pid, started, profile = current
+    directory, pid, started, profile, needs_training = current
     path = directory / "training-progress.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -173,6 +201,8 @@ def training_state():
             return data
     except (OSError, ValueError):
         pass
+    if needs_training:
+        return {"status":"queued","message":"Schattentraining eingeplant."}
     if profile.is_file():
         return {"status":"ready","message":"Schattenprofil geladen"}
     if state.get("calculated"):
@@ -181,7 +211,7 @@ def training_state():
 
 
 def worker():
-    global active_worker
+    global active_worker, pending_save
     previous=None
     process=None
     last_start=0
@@ -212,10 +242,15 @@ def worker():
                     legacy_directory.rename(data)
                 data.mkdir(parents=True, exist_ok=True)
                 prepare_destination(config)
+                profile = shade_profile_path(data, config)
+                needs_training = profile_needs_training(read_profile(profile), config)
                 started=time.time()
                 process=subprocess.Popen([sys.executable,"-u",str(APP/"service.py")],
                     env={**os.environ,"PV_CONFIG":str(CONFIG),"PV_STATE":str(data)})
-                active_worker = (data, process.pid, started, shade_profile_path(data, config))
+                active_worker = (data, process.pid, started, profile, needs_training)
+                with SAVE_LOCK:
+                    if pending_save == config:
+                        pending_save = None
                 state.update(message="Prognosedienst läuft",
                              can_train=any("db" in source for source in config["strings"]),
                              calculated=all("geometry" in source for source in config["strings"]))
@@ -397,7 +432,6 @@ class Setup(BaseHTTPRequestHandler):
                 report = check_weather(grid, model)
                 if not report["primary"] and not report["uncertain"]:
                     raise ValueError("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.")
-            retained, migrate = reusable_profile(config)
             checks = []
             for source in config["strings"]:
                 if "db" not in source:
@@ -417,21 +451,8 @@ class Setup(BaseHTTPRequestHandler):
                                   or check_on_save else None)
             except (OSError, ValueError) as error:
                 station_report = {"available": False, "error": str(error), "fields": {}, "days": 0}
-            if self.path=="/api/config":
-                with SAVE_LOCK:
-                    prepare_destination(config)
-                    if config["export"]["mode"]=="custom":
-                        prepare_destination(config,custom=True)
-                    old_config = stored()
-                    for key in ("shade_overrides", "shade_periods"):
-                        config[key] = old_config.get(key, {})
-                    if migrate:
-                        target = shade_profile_path(site_directory(config), config)
-                        if not target.is_file():
-                            save_config(retained, target, indent=None)
-                    save_config(normalize(config))
-                state["message"]="Einstellungen gespeichert. Prognosedienst übernimmt sie."
-            self.send(200,{"sources":checks, "station":station_report})
+            saved_action = apply_configuration(config) if self.path=="/api/config" else {}
+            self.send(200,{"sources":checks, "station":station_report, **saved_action})
         except (OSError,ValueError,TypeError) as error:
             self.send(400,{"error":str(error)})
 

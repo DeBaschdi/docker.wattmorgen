@@ -23,6 +23,32 @@ import re
 
 from settings import ROOT, numeric
 
+PROFILE_VERSION = 10
+
+
+def training_signature(config):
+    signature = {"station":config.get("training_station"),
+                 "geometry":{row["id"]:row["geometry"] for row in config["strings"] if "db" in row}}
+    if not config.get("use_training_weather", True):
+        signature["use_training_weather"] = False
+    return signature
+
+
+def read_profile(path):
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return profile if (isinstance(profile, dict) and isinstance(profile.get("strings"), dict)
+                       and isinstance(profile.get("published"), str)) else {}
+
+
+def profile_needs_training(profile, config):
+    return any("db" in row for row in config["strings"]) and (
+        not profile.get("strings") or profile.get("retrain_after_change")
+        or profile.get("profile_version") != PROFILE_VERSION
+        or profile.get("training_signature") != training_signature(config))
+
 
 def site_directory(config, *, include_geometry=False):
     fingerprint = {key: value for key, value in config.items()

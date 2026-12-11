@@ -25,14 +25,16 @@ from xml.etree import ElementTree
 import numpy as np
 import pandas as pd
 
-from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, write
-from pv_model import PROFILE_VERSION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train, training_signature
-from shade_settings import pending_training
+from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, time_filter, write
+from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
+                           FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
+                           WEATHER, WEATHER_LIVE)
+from pv_model import STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
+from shade_settings import pending_training, profile_needs_training
 import forecast_audit as audit
 import forecast_band
 POLICY = "laufzeit"
-MODEL = "prognose"
-WEATHER_MODEL_TAG = "d2"  # Stable InfluxDB tag for the forecast before live correction.
+REFERENCE_MODEL = "prognose"  # Existing tag for the long-term daily reference.
 LIVE_ONLY_MINUTES = 15
 WEATHER_ONLY_MINUTES = 60
 MEASURED_IDS = [spec["id"] for spec in MEASURED]
@@ -161,15 +163,15 @@ def refresh_dwd(profile, comparison=False):
         band = for_day(weather,day,end)
         meta = {day:{"weather_model":",".join(pd.unique(band.weather_model)),
                      "weather_interval_min":int(band.weather_interval_min.max())}}
-        write(plot_points("daily_forecast",total,MODEL,"kwh",now,metadata=meta),POLICY)
+        write(plot_points(FORECAST_DAILY,total,WEATHER,"kwh",now,metadata=meta),POLICY)
         if offset and now.tz_convert(TZ).hour >= 6:
             lead = f"{offset}d"
-            found = frame(DB,f"""SELECT "kwh" FROM "{POLICY}"."day_ahead" WHERE time={int(day.timestamp())}s
-                AND "scope"='gesamt' AND "model"='{MODEL}' AND "lead"='{lead}'""")
+            found = frame(DB,f"""SELECT "kwh" FROM "{POLICY}"."{FORECAST_DAY_AHEAD}" WHERE time={int(day.timestamp())}s
+                AND "scope"='gesamt' AND "model"='{WEATHER}' AND "lead"='{lead}'""")
             if found.empty:
-                write(plot_points("day_ahead",total,MODEL,"kwh",now,metadata=meta,lead=lead),POLICY)
+                write(plot_points(FORECAST_DAY_AHEAD,total,WEATHER,"kwh",now,metadata=meta,lead=lead),POLICY)
             if offset==1:
-                save_daily(MODEL,baseline,day,end,15,now)
+                save_daily(REFERENCE_MODEL,baseline,day,end,15,now)
     return weather, baseline, now, weather_id, profile_id
 
 
@@ -195,13 +197,13 @@ def recent_actual(now):
 
 
 def save_scores(observed, target):
-    rows = frame(DB, f"""SELECT * FROM "{POLICY}"."forecast_runs" WHERE time = {int(target.timestamp())}s AND "model"='{MODEL}'""")
+    rows = frame(DB, f"""SELECT * FROM "{POLICY}"."{FORECAST_LIVE_RUNS}" WHERE time = {int(target.timestamp())}s AND "model"='{WEATHER_LIVE}'""")
     points = []
     for row in rows.itertuples():
         measured = observed.get(row.scope, np.nan)
         if np.isfinite(measured):
             error = row.w - measured
-            tags = {"model": MODEL, "scope": row.scope, "lead": row.lead}
+            tags = {"model": REFERENCE_MODEL, "scope": row.scope, "lead": row.lead}
             points.append(line("scores", tags, {"abs_error_w": abs(error), "sq_error_w": error**2,
                                                 "predicted_w": row.w, "actual_w": measured}, target))
     write(points, POLICY)
@@ -243,6 +245,71 @@ def point_basis(targets, profile):
     return [group.assign(gesamt=group.mean(axis=1)) for group in (learned, manual)]
 
 
+def published_curve_rows(measurement, start, end):
+    fields = ('"lower_w","upper_w","ensemble_members"' if measurement == FORECAST_BOUNDS else '"w"')
+    return frame(DB, f'SELECT {fields},"scope","model" FROM "{POLICY}"."{measurement}" '
+                 f'WHERE {time_filter(start, end)}')
+
+
+def power_curve(data, measurement, model, field, slots, scopes):
+    if field not in data:
+        return pd.DataFrame(index=slots, columns=scopes, dtype=float)
+    data = data.loc[data["model"].eq(model)]
+    if measurement == FORECAST_BOUNDS:
+        data = data.loc[data["ensemble_members"].gt(0)]
+    return data.pivot(columns="scope", values=field).reindex(index=slots, columns=scopes)
+
+
+def daily_curve_points(now, first, new_rows):
+    """Integrate the published power curves by local calendar day."""
+    minutes = FORECAST["weather_step"]
+    start = day_boundaries(now, 0)[0]
+    stop = day_boundaries(now, FORECAST["weather_days"])[1]
+    step = f"{minutes}min"
+    slots = pd.date_range(start.ceil(step), stop, freq=step, inclusive="left")
+    dark = sun_data(slots + pd.Timedelta(minutes=minutes / 2))["elevation"].lt(-6).to_numpy()
+    scopes = [*STRING_IDS, "gesamt"]
+    by_measurement = {}
+    for row in new_rows:
+        by_measurement.setdefault(row.measurement, []).append(
+            {**row.fields, **row.tags, "time": row.timestamp})
+    for measurement, rows in by_measurement.items():
+        data = pd.DataFrame(rows)
+        by_measurement[measurement] = data.set_index(pd.to_datetime(data.pop("time"), unit="s", utc=True))
+    history = {}
+    for measurement, _, _, _ in DAILY_CURVES.values():
+        if measurement not in history:
+            history[measurement] = pd.concat([published_curve_rows(measurement, start, first),
+                                              by_measurement.get(measurement, pd.DataFrame())])
+    curves = {}
+    gaps = {}
+    for kind, (measurement, model, field, _) in DAILY_CURVES.items():
+        curve = power_curve(history[measurement], measurement, model, field, slots, scopes)
+        curves[kind] = curve
+        missing = slots[(slots >= first) & ~dark & curve.isna().any(axis=1).to_numpy()]
+        if not missing.empty:
+            previous = gaps.get(measurement, missing)
+            gaps[measurement] = previous.union(missing)
+    retained = {measurement: published_curve_rows(measurement, missing[0], missing[-1] + pd.Timedelta(step))
+                for measurement, missing in gaps.items()}
+    result = []
+    for kind, (measurement, model, field, _) in DAILY_CURVES.items():
+        curve = curves[kind]
+        if measurement in retained and not retained[measurement].empty:
+            saved = retained[measurement].loc[retained[measurement].index >= first]
+            curve = curve.combine_first(power_curve(saved, measurement, model, field, slots, scopes))
+        curve.loc[dark] = curve.loc[dark].fillna(0.0)
+        for offset in range(FORECAST["weather_days"] + 1):
+            day, end = day_boundaries(now, offset)
+            total = daily_energy(curve, day, end, minutes)
+            for scope, value in total.loc[day].items():
+                fields = {"issued_s": int(now.timestamp()), "complete": int(pd.notna(value))}
+                if pd.notna(value):
+                    fields["kwh"] = float(value)
+                result.append(line(FORECAST_DAILY_CURVES, {"scope": scope, "model": kind}, fields, day))
+    return result
+
+
 def publish_forecast(now, dwd, latest, profile, full, record_run, record_extended, bands, weather_written):
     weather, baseline, source_issue, weather_id, profile_id = dwd
     issue = now.floor("min")
@@ -267,25 +334,32 @@ def publish_forecast(now, dwd, latest, profile, full, record_run, record_extende
     published = predicted.reindex(plot_times)
     basis = point_basis(plot_times, profile)
     models = source["weather_model"]
-    write(plot_points("forecast", published, MODEL, "w", now, metadata=metadata, basis=basis), POLICY)
+    weather_power = with_total(on_weather_grid(baseline[STRING_IDS], plot_times, weather["weather_model"]))
+    live_rows = plot_points(FORECAST_LIVE, published, WEATHER_LIVE, "w", now, metadata=metadata, basis=basis)
+    live_delta = published - weather_power
     if bands is not None:
-        write(forecast_band.points(published, now, bands, models, MODEL), POLICY)
+        live_rows.extend(forecast_band.points(weather_power, now, bands, models, live_delta=live_delta))
+    live_rows.extend(forecast_band.mean_points(plot_times, now, bands or {}, deterministic=weather_power,
+                                              weather_models=models, live_delta=live_delta))
+    write(live_rows, POLICY)
     if full:
-        weather_power = with_total(on_weather_grid(baseline[STRING_IDS], plot_times, weather["weather_model"]))
-        rows = plot_points("weather_power", weather_power, WEATHER_MODEL_TAG, "w", now,
+        rows = plot_points(FORECAST_POWER, weather_power, WEATHER, "w", now,
                            metadata=metadata, basis=basis)
         if bands is not None:
-            rows.extend(forecast_band.points(weather_power, now, bands, models, WEATHER_MODEL_TAG))
+            rows.extend(forecast_band.points(weather_power, now, bands, models))
+        rows.extend(forecast_band.mean_points(plot_times, now, bands or {}, deterministic=weather_power,
+                                              weather_models=models))
         publish_weather_changes(rows, now, weather_written)
+        write(daily_curve_points(now, first, live_rows + rows), POLICY)
     if not leads:
         return
     points = []
     for lead, (target, row) in zip(leads, predicted.reindex(lead_times).iterrows()):
         for scope, value in row.dropna().items():
-            tags = {"scope": scope, "model": MODEL, "lead": f"{lead}m"}
+            tags = {"scope": scope, "model": WEATHER_LIVE, "lead": f"{lead}m"}
             fields = {"w": float(value), "issued_s": int(now.timestamp()),
                       "source_issued_s": int(source_issue.timestamp()), **metadata.get(target,{})}
-            points.append(line("forecast_runs", tags, fields, target))
+            points.append(line(FORECAST_LIVE_RUNS, tags, fields, target))
     write(points, POLICY)
 
 def publish_weather_changes(rows, now, written):
@@ -325,11 +399,11 @@ def daily_errors(day):
     measured = by_model.get("ist")
     if measured is None or pd.isna(measured):
         return
-    estimated = by_model.get(MODEL)
+    estimated = by_model.get(REFERENCE_MODEL)
     if estimated is None or pd.isna(estimated):
         return
     error = float(estimated - measured)
-    write([line("daily_scores", {"model": MODEL},
+    write([line("daily_scores", {"model": REFERENCE_MODEL},
                 {"error_kwh": error, "abs_error_kwh": abs(error)}, day)])
 
 
@@ -341,8 +415,7 @@ def supervise():
         local_audit = import_module(os.environ["PV_LOCAL_AUDIT"]).configure(audit)
     audit.initialize()
     profile = stored_profile()
-    needs_training = (not profile or profile.get("profile_version") != PROFILE_VERSION
-                      or profile.get("training_signature") != training_signature())
+    needs_training = profile_needs_training(profile, CFG)
     if not profile:
         profile = empty_profile()
     profile.update(shade_overrides=SETTINGS["shade_overrides"], shade_periods=SETTINGS["shade_periods"])
@@ -356,7 +429,7 @@ def supervise():
     last_had_live_sample = None
     last_clear = None
     scored_minutes = set()
-    last_training = None if needs_training or profile.get("retrain_after_change") else pd.Timestamp(profile["published"]).tz_convert(TZ).date()
+    last_training = None if needs_training else pd.Timestamp(profile["published"]).tz_convert(TZ).date()
     requested_training = None
     with ThreadPoolExecutor(max_workers=6) as executor:
         while True:

@@ -1088,6 +1088,12 @@ const weatherStates = {available:"Daten verfügbar", outside:"Kein Modellgitter 
   missing:"Unvollständige Wetterdaten", unknown:"Wetterdienst nicht erreichbar"};
 let weatherSuggestion;
 let weatherRevision = 0;
+let savedWeatherKey = null;
+
+function weatherKey(data) {
+  const {latitude,longitude,elevation_m}=data.forecast_weather_grid || data;
+  return JSON.stringify([Number(latitude),Number(longitude),Number(elevation_m),data.forecast.weather_model]);
+}
 
 function weatherName(key) {
   return weatherCatalog.models[key]?.name || key;
@@ -1238,12 +1244,14 @@ async function submit(path) {
   const buttons=[...form.querySelectorAll("button")];
   buttons.forEach(button=>button.disabled=true);
   checks.replaceChildren();
-  message("Prüft die Wetterdaten …");
   try {
-    const weatherResult = await checkWeather(data);
-    if (!weatherResult) return;
-    if (path === "config" && !weatherResult.primary && !weatherResult.uncertain)
-      throw new Error("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
+    if (path !== "config" || weatherKey(data) !== savedWeatherKey) {
+      message("Prüft die Wetterdaten …");
+      const weatherResult = await checkWeather(data);
+      if (!weatherResult) return;
+      if (path === "config" && !weatherResult.primary && !weatherResult.uncertain)
+        throw new Error("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
+    }
     message("Prüft Moduldaten und ausgewählte Messreihen …");
     const answer=await api(path,data);
     if (answer.station) showStationReport(answer.station);
@@ -1258,10 +1266,18 @@ async function submit(path) {
       });
       return item;
     }));
-    message(path==="config" ? "Gespeichert. Der Prognosedienst übernimmt die Einrichtung." : "Einrichtung geprüft.");
+    const savedMessages={
+      queued:"Änderungen gespeichert. Schattentraining startet.",
+      reused:"Änderungen gespeichert. Das vorhandene Schattenprofil wird verwendet.",
+      calculated:"Änderungen gespeichert. Wattmorgen verwendet das berechnete Startprofil."
+    };
+    message(path==="config" ? answer.changed ? savedMessages[answer.training]
+      : "Einstellungen unverändert." : "Einrichtung geprüft.");
     if (path==="config") {
+      await status();
       automaticWeatherChoice = false;
       const saved=await api("config");
+      savedWeatherKey=weatherKey(saved);
       loadConnection("",saved.influx);
       loadConnection("output_",saved.output_influx||{});
       loadConnection("export_",saved.export.separate?saved.export.influx||{}:{});
@@ -1601,8 +1617,8 @@ async function status() {
     uiMessage(document.querySelector("#status"), () => uiText(update.message));
     const training=update.training, box=document.querySelector("#training-box");
     const running=training?.status==="running";
-    const queued=update.retraining && !running;
-    shadeRetrain.disabled=retrainSubmitting || !update.can_train || running || update.retraining;
+    const queued=training?.status==="queued" || (update.retraining && !running);
+    shadeRetrain.disabled=retrainSubmitting || !update.can_train || running || queued || update.retraining;
     box.hidden=!training && !queued;
     if (training || queued) {
       box.dataset.state=queued?"queued":training.status;
@@ -1633,6 +1649,7 @@ async function status() {
 }
 async function initialize() {
   const [data,configSchema,catalog]=await Promise.all([api("config"),api("schema"),api("weather-models")]);
+  savedWeatherKey=catalog.configured?weatherKey(data):null;
   schema=configSchema;
   weatherCatalog=catalog;
   automaticWeatherChoice=!catalog.configured;
