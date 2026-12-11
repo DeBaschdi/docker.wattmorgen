@@ -542,4 +542,16 @@ def supervise():
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    supervise()
+    import data_sources
+    mqtt_settings = SETTINGS["mqtt"]
+    publisher = None
+    if mqtt_settings["enabled"]:
+        from mqtt_output import MqttOutput
+        publisher = MqttOutput(mqtt_settings, STRINGS, TZ)
+        publisher.start()
+        data_sources.MQTT_OUTPUT = publisher
+    try:
+        supervise()
+    finally:
+        if publisher is not None:
+            publisher.close()

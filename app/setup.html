@@ -115,6 +115,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <div class="setup-tabs" role="tablist" aria-label="Wattmorgen-Einstellungen">
 <button type="button" role="tab" id="tab-site" aria-selected="true" aria-controls="panel-site">Standort</button>
 <button type="button" role="tab" id="tab-influx" aria-selected="false" aria-controls="panel-influx" tabindex="-1">InfluxDB</button>
+<button type="button" role="tab" id="tab-mqtt" aria-selected="false" aria-controls="panel-mqtt" tabindex="-1">MQTT</button>
 <button type="button" role="tab" id="tab-strings" aria-selected="false" aria-controls="panel-strings" tabindex="-1">PV-Strings</button>
 <button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Training</button>
 <button type="button" role="tab" id="tab-forecast" aria-selected="false" aria-controls="panel-forecast" tabindex="-1">Prognose</button>
@@ -307,6 +308,25 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
 </div>
 <p id="weather-chain" class="muted note"></p>
+</section>
+<section class="card" role="tabpanel" id="panel-mqtt" aria-labelledby="tab-mqtt" hidden>
+<h2>MQTT-Ausgabe</h2>
+<p class="muted note">Wattmorgen veröffentlicht aktuelle Werte und Prognosereihen je PV-String und für die Gesamtanlage als JSON.</p>
+<div class="fields">
+<label class="field toggle"><input name="mqtt_enabled" type="checkbox">MQTT-Ausgabe aktivieren</label>
+</div>
+<fieldset id="mqtt-settings">
+<div class="fields">
+<label class="field">MQTT-Broker<input name="mqtt_url" placeholder="mqtt://broker:1883" autocomplete="off"></label>
+<label class="field">MQTT-Benutzer<input name="mqtt_user" autocomplete="off"></label>
+<label class="field">MQTT-Kennwort<input name="mqtt_password" type="password" autocomplete="new-password"></label>
+<label class="field">MQTT-Topic-Präfix<input name="mqtt_prefix" value="wattmorgen"></label>
+<label class="field toggle"><input name="mqtt_home_assistant" type="checkbox">Home Assistant Discovery</label>
+<label class="field">Home Assistant Discovery-Präfix<input name="mqtt_discovery_prefix" value="homeassistant"></label>
+</div>
+<div class="actions"><button type="button" id="mqtt-check">MQTT-Verbindung testen</button></div>
+<p id="mqtt-feedback" role="status" aria-live="polite"></p>
+</fieldset>
 </section>
 <div class="setup-submit" id="setup-submit">
 <p role="status" aria-live="polite" id="feedback"></p>
@@ -806,6 +826,44 @@ function locationInputs() {
   return values;
 }
 
+function mqttPayload() {
+  return {enabled:form.elements.mqtt_enabled.checked, url:input("mqtt_url"), user:input("mqtt_user"),
+          password:input("mqtt_password"), prefix:input("mqtt_prefix") || "wattmorgen",
+          home_assistant:form.elements.mqtt_home_assistant.checked,
+          discovery_prefix:input("mqtt_discovery_prefix") || "homeassistant"};
+}
+
+function mqttMode() {
+  const enabled = form.elements.mqtt_enabled.checked;
+  document.querySelector("#mqtt-settings").disabled = !enabled;
+  form.elements.mqtt_url.required = enabled;
+  form.elements.mqtt_discovery_prefix.disabled = !form.elements.mqtt_home_assistant.checked;
+}
+
+function loadMqtt(config={}) {
+  for (const [field, value] of Object.entries({url:"",user:"",prefix:"wattmorgen",discovery_prefix:"homeassistant"})) {
+    form.elements["mqtt_"+field].value=config[field] || value;
+  }
+  form.elements.mqtt_enabled.checked=Boolean(config.enabled);
+  form.elements.mqtt_home_assistant.checked=Boolean(config.home_assistant);
+  form.elements.mqtt_password.value="";
+  uiAttribute(form.elements.mqtt_password,"placeholder",config.password_set?"Bereits gespeichert":"Optional");
+  mqttMode();
+}
+
+for (const name of ["mqtt_enabled","mqtt_home_assistant"]) form.elements[name].addEventListener("change",mqttMode);
+document.querySelector("#mqtt-check").addEventListener("click", async event => {
+  const button=event.currentTarget, feedback=document.querySelector("#mqtt-feedback");
+  if (!form.elements.mqtt_url.reportValidity()) return;
+  button.disabled=true;
+  uiMessage(feedback, () => uiText("Prüft die MQTT-Verbindung …"));
+  try {
+    await api("mqtt-test",mqttPayload());
+    uiMessage(feedback, () => uiText("MQTT-Broker erreichbar. Anmeldung erfolgreich."));
+  } catch (error) { uiMessage(feedback, () => uiText(error.message)); }
+  finally { button.disabled=false; }
+});
+
 const satelliteFields=["satellite_first","satellite_second","satellite_third"];
 let satelliteCatalog=[];
 
@@ -835,7 +893,7 @@ function payload() {
     if (input("satellite_mode")==="manual") station.sources=satelliteFields.map(input).filter(Boolean);
   }
   return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings,forecast,
-          training_station:station,use_training_weather:useWeather,export:exportPayload()};
+          training_station:station,use_training_weather:useWeather,export:exportPayload(),mqtt:mqttPayload()};
 }
 
 const stationCard=document.querySelector("#training-station");
@@ -1281,6 +1339,7 @@ async function submit(path) {
       loadConnection("",saved.influx);
       loadConnection("output_",saved.output_influx||{});
       loadConnection("export_",saved.export.separate?saved.export.influx||{}:{});
+      loadMqtt(saved.mqtt);
       if (!shadeDirty) initializeShade(saved);
     }
   } catch(error) { message(error.message,true); }
@@ -1660,6 +1719,7 @@ async function initialize() {
   loadConnection("",data.influx);
   renderWeatherModels();
   loadOutput(data);
+  loadMqtt(data.mqtt);
   if (automaticWeatherChoice) renderWeatherModels();
   else updateWeatherChain();
   const grid=data.forecast_weather_grid;

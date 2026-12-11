@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
+paho-mqtt==2.1.0
 pvlib==0.16.1
 tzdata==2026.6
 scipy @ https://www.piwheels.org/simple/scipy/scipy-1.15.3-cp311-cp311-linux_armv7l.whl#sha256=44e2d116a807953ca16566f7f020655b136792da52d49a363b140b7ebe535abe

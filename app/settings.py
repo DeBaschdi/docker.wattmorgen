@@ -229,8 +229,10 @@ def normalize(data):
           "longitude":numeric(grid.get("longitude"),"Wetterpunkt Längengrad",-180,180),
           "elevation_m":numeric(grid.get("elevation_m"),"Wetterpunkt Höhe",-430,9000)}
     from output_config import forecast_options, normalized_export
+    from mqtt_output import normalize_mqtt
     forecast = forecast_options(data.get("forecast",{}))
     export = normalized_export(data.get("export",{}),link,strings,output,target=target)
+    mqtt = normalize_mqtt(data.get("mqtt",{}))
     from shade_settings import normalize_overrides, normalize_periods
     ids = {s["id"] for s in strings}
     shade_overrides = normalize_overrides(data.get("shade_overrides", {}), ids)
@@ -243,7 +245,7 @@ def normalize(data):
             "training_station":station,"use_training_weather":use_training_weather,
             "train_from":train_from.isoformat() if train_from else None,"strings":strings,"output_db":output,
             "forecast_weather_grid":grid,"influx":link,"forecast":forecast,"export":export,
-            "shade_overrides":shade_overrides,"shade_periods":shade_periods,"output_influx":target}
+            "shade_overrides":shade_overrides,"shade_periods":shade_periods,"output_influx":target,"mqtt":mqtt}
 
 
 def load():

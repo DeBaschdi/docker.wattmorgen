@@ -45,6 +45,7 @@ FORECAST_GRID = CFG["forecast_weather_grid"]
 ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 WEATHER_COLUMNS = dict(zip(VARS.split(","), ["ghi", "dni", "dhi", "temp", "wind"]))
 TZ = CFG["timezone"]
+MQTT_OUTPUT = None
 
 
 def get_json(url, params, timeout=30):
@@ -307,6 +308,11 @@ def write(points, policy=None):
     if not points:
         return
     write_points(DESTINATION,DB,policy,points)
+    if MQTT_OUTPUT is not None:
+        try:
+            MQTT_OUTPUT.record(points)
+        except (ValueError, OverflowError) as error:
+            logging.warning("MQTT-Ausgabe konnte Werte nicht übernehmen: %s", error)
     if EXPORT["mode"] == "custom":
         mapped = map_output(points,EXPORT)
         if not mapped:

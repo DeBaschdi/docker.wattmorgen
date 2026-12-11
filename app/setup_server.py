@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from setup_access import SetupAccess
+from mqtt_output import check_connection as check_mqtt_connection, normalize_mqtt
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
@@ -164,6 +165,8 @@ def public_config():
     data["influx"]=public_connection(link) if link else None
     if data.get("output_influx"):
         data["output_influx"]=public_connection(data["output_influx"])
+    mqtt = data.setdefault("mqtt", {"enabled":False})
+    mqtt["password_set"] = bool(mqtt.pop("password", ""))
     data["forecast"]=forecast_options(data.get("forecast",{}))
     data["satellite_catalog"] = satellite_catalog()
     export=data.setdefault("export",{"mode":"standard"})
@@ -184,6 +187,16 @@ def connection_data(incoming, previous):
         credential="token" if version=="2" else "password"
         if values.get(association,"")==previous.get(association,"") and not values.get(credential):
             values[credential]=previous.get(credential,"")
+    return values
+
+
+def mqtt_data(incoming, previous):
+    if not isinstance(incoming,dict):
+        raise ValueError("Ungültige MQTT-Einstellungen")
+    values = dict(incoming)
+    if (str(values.get("url","")).rstrip("/") == previous.get("url")
+            and values.get("user","") == previous.get("user","") and not values.get("password")):
+        values["password"] = previous.get("password","")
     return values
 
 
@@ -387,6 +400,13 @@ class Setup(BaseHTTPRequestHandler):
                 self.shade(body, save=self.path=="/api/shade")
                 return
             saved=stored()
+            if self.path == "/api/mqtt-test":
+                configured_mqtt = normalize_mqtt(mqtt_data({**body,"enabled":True}, saved.get("mqtt",{})))
+                check_mqtt_connection(configured_mqtt)
+                self.send(200, {"connected":True})
+                return
+            if "mqtt" in body:
+                body["mqtt"] = mqtt_data(body["mqtt"], saved.get("mqtt",{}))
             incoming = body.get("influx", {})
             body["influx"] = connection_data(incoming, saved.get("influx")) if incoming is not None else None
             if body.get("output_influx"):
