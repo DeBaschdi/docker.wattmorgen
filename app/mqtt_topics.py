@@ -95,7 +95,9 @@ METRIC_HELP = {
 }
 
 MEASUREMENTS = {
-    FORECAST_POWER: ("Wetterkurve", "Weather power curve", *CURVES[WEATHER][2:]),
+    FORECAST_POWER: ("Wetterkurve", "Weather power curve",
+                     "Zeigt die erwartete PV-Leistung im Tagesverlauf. Sie beruht auf der Wettervorhersage und dem Schattenprofil.",
+                     "Shows expected PV power throughout the day, using the weather forecast and the shade profile."),
     FORECAST_LIVE: ("Wetterkurve mit WR-Livekorrektur", "Weather power with inverter correction", *CURVES[WEATHER_LIVE][2:]),
     "ensemble_mean": ("Ensemble-Leistungskurve", "Ensemble power curve", *CURVES["ens_mean"][2:]),
     ENSEMBLE_MEAN_LIVE: ("Ensemble-Leistungskurve mit WR-Livekorrektur", "Ensemble power with inverter correction",
@@ -152,17 +154,34 @@ FIELDS = {
 
 def measurement_help(measurement, channel):
     fields = FIELDS.get(measurement, "w" if measurement in NEXT_VALUE | {"actual", FORECAST_LIVE_RUNS} else "kwh")
+    if channel == "series" and measurement == FORECAST_POWER:
+        return (
+            "Aktiviere die Tagesreihe, wenn du in Home Assistant oder openHAB die vorhergesagte Leistung als Kurve sehen willst. "
+            "Wattmorgen sendet für heute und jeden verfügbaren Folgetag die Leistungspunkte in Watt, zum Beispiel 2.300 W um 13:15 Uhr. "
+            "Die Werte beschreiben die Wetterprognose ohne Anpassung an aktuelle Wechselrichtermesswerte. "
+            "\n\nFür eigene Diagramme enthält points je Punkt die Uhrzeit (time) und die Leistung (w).",
+            "Enable the daily series to chart forecast PV power in Home Assistant or openHAB. Wattmorgen sends the points in watts "
+            "for today and each available forecast day, for example 2,300 W at 13:15. The series uses the weather forecast without "
+            "live inverter adjustment.\n\nFor custom charts, each item in points has a time and a power value w.",
+        )
     if channel == "series":
-        return (f"Für die Zeitachse gilt points[].time in UTC. Werte je Punkt stehen in {fields}.",
-                f"Use points[].time in UTC for the time axis. Each point carries {fields}.")
+        return (f"Für ein Diagramm mit mehreren Zeitpunkten. Je verfügbarem Kalendertag sendet Wattmorgen eine Liste "
+                f"mit Werten und ihren Uhrzeiten. Im JSON stehen Uhrzeit und Werte unter points (time und {fields}).",
+                f"Use this for a chart with multiple points. Wattmorgen sends one list of timestamped values per available day. "
+                f"Each item in points includes time and {fields}.")
     if measurement in NEXT_VALUE:
-        return (f"time zeigt den Beginn des nächsten Prognoseintervalls. Für das bereits laufende Intervall nutze die Kennzahl Leistung jetzt. Felder hier sind {fields}.",
-                f"time is the start of the next forecast interval. Use the Power now metric for the current interval. Read {fields} here.")
+        return (f"Für eine Kachel mit dem nächsten Prognosewert. Bei 15 Minuten Abstand ist das um 14:07 Uhr der Punkt "
+                f"um 14:15 Uhr. Für 14:07 Uhr selbst nutze die Kennzahl Leistung jetzt. Das JSON enthält time und {fields}.",
+                f"Use this for a tile with the next forecast value. On a 15-minute grid, at 14:07 it gives the 14:15 point. "
+                f"For 14:07 itself use the Power now metric. The message includes time and {fields}.")
     if measurement in TODAY_VALUE:
-        return (f"time bezeichnet den Beginn des heutigen Kalendertags der Anlage. Werte stehen in {fields}.",
-                f"time is the start of today's calendar day at the site. Read {fields} for the values.")
-    return (f"Der zuletzt gespeicherte Punkt mit UTC-Zeitstempel time. Felder für die Auswertung sind {fields}.",
-            f"The latest saved point with its UTC timestamp in time. Read {fields} for the values.")
+        return (f"Für eine Kachel mit dem Ertrag des gesamten heutigen Kalendertags. Die Nachricht enthält den Tagesbeginn "
+                f"in time und die Werte in {fields}.",
+                f"Use this for a tile showing the yield for all of today in the site time zone. The message contains the day start "
+                f"in time and the values in {fields}.")
+    return (f"Für eine Kachel mit dem zuletzt gespeicherten Wert. Die Nachricht enthält seine Uhrzeit in time "
+            f"und die Werte in {fields}.", f"Use this for a tile showing the last saved value. The message contains its timestamp "
+            f"in time and the values in {fields}.")
 
 
 DEFAULT_TOPIC_KEYS = frozenset({

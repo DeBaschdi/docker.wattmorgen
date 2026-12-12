@@ -51,6 +51,9 @@ def save_predictions(conn, model, series, issued):
           for stamp, value in series.dropna().items() if stamp > issued])
 
 
+PROCESSED_RUNS = {}
+
+
 def forecast_model(profile, key, first, stop):
     params = {**weather_params(), **{name: FORECAST_GRID[name] for name in ("latitude", "longitude")},
               "elevation": FORECAST_GRID["elevation_m"], "cell_selection": "nearest"}
@@ -61,10 +64,13 @@ def forecast_model(profile, key, first, stop):
     weather, snapshot = result
     if weather.empty:
         return None
+    version = (snapshot["received_at"], profile.get("published"))
+    if PROCESSED_RUNS.get(key) == version:
+        return None
     _, baseline = predict(weather, profile)
     total = baseline[STRING_IDS].sum(axis=1, min_count=len(STRING_IDS))
     total.index = total.index - STEP / 2
-    return total, pd.Timestamp(snapshot["received_at"])
+    return total, pd.Timestamp(snapshot["received_at"]), version
 
 
 def refresh(profile):
@@ -83,14 +89,15 @@ def refresh(profile):
                 try:
                     result = job.result()
                 except (OSError, ValueError, KeyError) as error:
-                    logging.debug("Wettervergleich %s: %s", key, error)
+                    logging.warning("Wettervergleich %s: %s", key, error)
                     continue
                 if result is not None:
-                    total, received = result
+                    total, received, version = result
                     # Receipt and calculation may straddle a time slot boundary.
                     issued = max(received, pd.Timestamp.now(tz="UTC"))
                     with conn:
                         save_predictions(conn, key, total, issued)
+                    PROCESSED_RUNS[key] = version
         finish = pd.Timestamp.now(tz="UTC").floor("15min") - STEP
         try:
             with conn:

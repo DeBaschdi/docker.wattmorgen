@@ -17,6 +17,8 @@
 
 """Ensemble PV means and bounds for the configured weather models."""
 from dataclasses import dataclass
+import hashlib
+import json
 import logging
 
 import numpy as np
@@ -27,8 +29,10 @@ import forecast_audit as audit
 from output_config import ENSEMBLE_MEAN_LIVE, EXTENDED_LEADS, FORECAST_BOUNDS, SHORT_LEADS, WEATHER, WEATHER_LIVE
 from pv_model import on_weather_grid, predict
 from weather_models import ENSEMBLE_API, MODELS, VARS, weather_choices
+from weather_schedule import RUNS, plan_for
 
 MAX_AGE = pd.Timedelta(hours=3)
+BAND_CACHE = {}
 QUARTER = pd.Timedelta(minutes=15)
 
 
@@ -102,20 +106,35 @@ def refresh(now, profile, weather=None):
         resolution = "minutely_15" if source.step == 15 else "hourly"
         days = min(model.max_days, FORECAST["weather_days"] + 2)
         call = {**params, "models": source.name, "forecast_days": days, resolution: VARS + ",cloud_cover"}
-        run = None
-        try:
+        if source.read is not None:
+            if weather is None or not weather["weather_model"].eq(model.api_model).any():
+                continue
+            call = {key: params[key] for key in ("latitude", "longitude", "elevation")}
+
+        def download():
+            run = None
             if source.read is not None:
-                if weather is None or not weather["weather_model"].eq(model.api_model).any():
-                    continue
                 members, raw, run = source.read(FORECAST_GRID, weather, now, stop, percentile)
-                call = {key: params[key] for key in ("latitude", "longitude", "elevation")}
             else:
                 raw = get_json(ENSEMBLE_API, call, timeout=20)
                 members = member_weather(raw[resolution], source.step)
-            received = pd.Timestamp.now(tz="UTC")
+            if not members or not any(stamp >= now.floor("h") for stamp in members[0].index):
+                raise ValueError("Lauf deckt den aktuellen Prognosezeitraum nicht ab")
+            signature = hashlib.sha256(json.dumps(raw.get(resolution, raw), sort_keys=True).encode()).hexdigest()
+            return (members, raw, run, pd.Timestamp.now(tz="UTC")), signature, 0 if raw.get("incomplete") else None
+
+        key = ("ensemble", selected, tuple(sorted(call.items())))
+        try:
+            result = RUNS.latest(key, f"ensemble/{selected}", plan_for(model, source), download)
+            if result is None:
+                continue
+            members, raw, run, received = result
+            version = (received, profile.get("published"), percentile)
+            if BAND_CACHE.get(key) == version:
+                continue
             members = [member.loc[(member.index >= now.floor("h")) & (member.index < stop)] for member in members]
             if members[0].empty:
-                raise ValueError("Lauf deckt den aktuellen Prognosezeitraum nicht ab")
+                continue
             band = ensemble_range(members, source.name, source.step, received, profile, percentile, run=run,
                                   published_members=source.members if source.fixed_percentile else None)
             audit.archive("weather_ensemble", f"{source.name}:{received.isoformat()}", received,
@@ -123,6 +142,7 @@ def refresh(now, profile, weather=None):
                            "source_step_min": band.step, "percentile": percentile,
                            "published_quantiles": source.fixed_percentile is not None},
                           band.lower.index.min(), band.lower.index.max())
+            BAND_CACHE[key] = version
             bands[selected] = band
         except (OSError, KeyError, ValueError) as error:
             audit.problem(f"weather_ensemble_{source.name}", error, now)
@@ -132,7 +152,7 @@ def refresh(now, profile, weather=None):
 
 
 def current_band(band, source, now):
-    if band is None or now - band.received > MAX_AGE:
+    if band is None or source is None or now - band.received > max(MAX_AGE, pd.Timedelta(hours=2*(source.update_hours or 0))):
         return None
     if band.run is not None and now - band.run > pd.Timedelta(hours=source.max_run_age_hours):
         return None

@@ -146,6 +146,8 @@ const english = {
   "Historische Wetterdaten helfen, sonnige Messabschnitte zu erkennen. Über die Empfehlung kannst du prüfen, welche Stationen und Satellitendaten zu deinem Standort und Messzeitraum passen.": "Historical weather helps identify sunny periods in your PV readings. Check which stations and satellite sources cover your site and measurement dates.",
   "Passende Wetterdaten finden": "Find suitable weather data",
   "Wetterquellen fürs Training einstellen": "Configure training weather sources",
+  "Zusätzliche Wetterdaten": "Additional weather data",
+  "Keine zusätzlichen Wetterdaten": "No additional weather data",
   "Zum Schattentraining": "Go to shade training",
   "Bereit zum Trainieren.": "Ready to train.",
   "Zum Trainieren brauchst du eine gespeicherte PV-Messreihe.": "Training requires a saved PV measurement series.",
@@ -153,6 +155,26 @@ const english = {
   "Erweiterte Prognoseoptionen": "Advanced forecast settings",
   "Das Schönwetterprofil zeigt das Leistungspotenzial bei klarem Himmel. Hier stellst du den Zeitraum dafür, die Abstände der Ausgabepunkte und die Prognosespanne ein.": "The clear-sky profile shows potential power under clear skies. Set its horizon, the output intervals and the forecast band here.",
   "Sende PV-Prognosen an deine Hausautomation, etwa Home Assistant oder openHAB. Dafür brauchst du einen erreichbaren MQTT-Broker.": "Send PV forecasts to home automation systems such as Home Assistant or openHAB. Wattmorgen needs a connection to an MQTT broker.",
+  "Debug-Protokoll": "Debug log",
+  "Aufbewahrung (Tage)": "Retention (days)",
+  "Zeigt die Vorgänge rund um Datenabruf, Training, Prognose und Ausgabe. Die Aufbewahrungsdauer gilt für alle gespeicherten Einträge.": "Review data retrieval, training, forecasting and publishing. The retention period applies to all saved entries.",
+  "Protokollierung aktivieren": "Enable logging",
+  "Protokolleinstellungen speichern": "Save log settings",
+  "Protokoll aktualisieren": "Refresh log",
+  "Original herunterladen": "Download original",
+  "Anonymisiert herunterladen": "Download anonymized log",
+  "Protokolleinträge": "Log entries",
+  "Protokoll filtern": "Filter log",
+  "Alles": "All",
+  "Warnung": "Warning",
+  "Fehler": "Error",
+  "Keine Einträge für diese Protokollstufe.": "No entries at this level.",
+  "Ungültige Protokollstufe.": "Invalid log level.",
+  "Ältere Einträge laden": "Load older entries",
+  "Noch keine Protokolleinträge.": "No log entries yet.",
+  "Protokolleinstellungen gespeichert.": "Log settings saved.",
+  "Debug-Protokoll nicht verfügbar.": "Debug log is unavailable.",
+  "Debug-Protokoll: Aufbewahrung zwischen 1 und 365 Tagen einstellen.": "Set debug log retention to between 1 and 365 days.",
   "Standort": "Location",
   "Schattenkorrektur": "Shade corrections",
   "Historie": "History",
@@ -179,7 +201,8 @@ const english = {
   "Ungültiger Kachelmannwetter API-Schlüssel": "Invalid Kachelmannwetter API key",
   "Ungültige Wettermodellkette": "Invalid weather model chain",
   "Unbekanntes Modell in der Wettermodellkette": "Unknown model in the weather model chain",
-  "Wattmorgen prüft alle 5 Minuten auf neue Hauptläufe und alle 10 Minuten auf neue Ensembledaten.": "Wattmorgen checks for new main runs every 5 minutes and new ensemble data every 10 minutes.",
+  "Wattmorgen ruft Wetterdaten zum erwarteten Veröffentlichungszeitpunkt ab. Bei Verzögerungen oder Fehlern versucht es den Abruf erneut.": "Wattmorgen requests weather data near the expected publication time. It retries when a run is delayed or a request fails.",
+  "Laufintervall": "Run interval",
   "Historische Wetterquelle": "Historical weather source",
   "Wetterarchiv": "Weather archive",
   "DWD-Station": "DWD station",
@@ -546,6 +569,9 @@ const fieldHelp = {
   password: ["Kennwort des InfluxDB-1.x-Benutzers. Ein leeres Feld behält das gespeicherte Kennwort bei unveränderter Verbindung.", "Password for this InfluxDB 1.x user. Leaving it blank keeps the saved password if the connection is unchanged."],
   org: ["Name oder ID der InfluxDB-2.x-Organisation, der die verwendeten Buckets gehören.", "Name or ID of the InfluxDB 2.x organisation that owns the buckets."],
   token: ["API-Token mit den benötigten Lese- oder Schreibrechten für diese InfluxDB-2.x-Verbindung.", "API token with the required read or write permissions for this InfluxDB 2.x connection."],
+  debug_enabled: ["Wenn aktiv, speichert Wattmorgen neue Einträge. Beim Ausschalten bleiben bisherige Einträge bis zum Ende ihrer Aufbewahrung erhalten.", "When enabled, Wattmorgen stores new entries. Disabling logging keeps existing entries until their retention period ends."],
+  debug_level: ["Filtert die Liste nach Schweregrad. Beide Downloads enthalten alle gespeicherten Einträge.", "Filters the list by severity. Both downloads include all retained entries."],
+  debug_days: ["Einträge, die älter als diese Anzahl Tage sind, werden gelöscht. Voreinstellung sind sieben Tage.", "Entries older than this number of days are deleted. The default is seven days."],
   train_from: ["Wähle das erste Datum, ab dem die Messwerte zu deiner aktuellen Modulbelegung passen. Ältere Werte, etwa vor einem Umbau, fließen dann nicht ins Schattentraining ein.", "Choose the first date when your readings match the current module layout. Older readings, for example from before an extension, are excluded from shade training."],
   clear_days: ["Anzahl zusätzlicher Kalendertage für das Schönwetterprofil. Heute ist immer enthalten. Bis zu 365 Tage sind möglich.", "Additional calendar days for the clear-sky forecast. Today is included. Up to 365 days are supported."],
   clear_step: ["Abstand der gespeicherten Leistungspunkte für das Schönwetterprofil. Ein kleineres Raster schreibt mehr Punkte.", "Time between stored clear-sky power points. A shorter interval writes more data points."],
@@ -679,8 +705,10 @@ function positionHelp() {
   if (!activeHelp) return;
   const rect = activeHelp.button.getBoundingClientRect();
   const gap = 8;
-  const left = Math.min(Math.max(rect.left, gap), innerWidth - tooltip.offsetWidth - gap);
-  const top = rect.bottom + gap + tooltip.offsetHeight <= innerHeight
+  const {clientWidth, clientHeight} = document.documentElement;
+  tooltip.style.maxWidth = Math.min(410, clientWidth - 2 * gap) + "px";
+  const left = Math.min(Math.max(rect.left, gap), clientWidth - tooltip.offsetWidth - gap);
+  const top = rect.bottom + gap + tooltip.offsetHeight <= clientHeight
     ? rect.bottom + gap : Math.max(gap, rect.top - tooltip.offsetHeight - gap);
   tooltip.style.left = left + "px";
   tooltip.style.top = top + "px";

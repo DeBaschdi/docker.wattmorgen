@@ -37,11 +37,11 @@ MODELS = (
     WeatherModel("d2", "ICON-D2", DWD_MODEL, 15, 3, 2.1, 48, 3,
                  EnsembleSource("icon_d2", 15, 20), LIVE_WEATHER),
     WeatherModel("eu", "ICON-EU", "dwd_icon_eu_native", 60, 6, 6.5, 120, 3,
-                 EnsembleSource("icon_eu", 60, 40), LIVE_WEATHER,
+                 EnsembleSource("icon_eu", 60, 40, update_hours=6), LIVE_WEATHER,
                  ("Bis 120 Stunden in den Hauptläufen. Ab Stunde 78 dreistündliche Ausgabe.",
                   "Up to 120 hours in the main runs. Three-hourly output beyond hour 78.")),
     WeatherModel("global", "ICON Global", "dwd_icon_global_native", 60, 8, 13, 180, 6,
-                 EnsembleSource("icon_global", 60, 40), LIVE_WEATHER,
+                 EnsembleSource("icon_global", 60, 40, update_hours=12), LIVE_WEATHER,
                  ("00/12 UTC bis 180 Stunden, 06/18 UTC bis 120 Stunden. Ab Stunde 78 dreistündliche Ausgabe.",
                   "00/12 UTC runs reach 180 hours, 06/18 UTC reach 120 hours. Three-hourly output beyond hour 78.")),
 )

@@ -18,6 +18,7 @@
 """Data access for the local PV forecast. All internal times are UTC."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -33,6 +34,7 @@ APP = Path(__file__).parent
 from settings import canonical_influx, load, quoted, tag_filter, influx_query
 from outputs import Point, map_output, write_points
 from weather_models import MODELS, VARS, weather_choices
+from weather_schedule import RUNS, plan_for
 
 SETTINGS = load()
 CONNECTION = SETTINGS["influx"]
@@ -190,9 +192,29 @@ def forecast_run(params, model, requested_days, first, stop):
     return weather_from_snapshot(raw, first, stop),raw
 
 
+def scheduled_forecast(params, model, first, stop):
+    key = ("forecast", model.key, tuple(sorted(params.items())))
+    days = max(FORECAST["weather_days"], 1)
+
+    def download():
+        values, raw = forecast_run(params, model, days, first.floor("D")-pd.Timedelta(days=1),
+                                   stop.ceil("D")+pd.Timedelta(days=1))
+        if values.empty or values.index.max() + pd.Timedelta(minutes=7.5) <= pd.Timestamp.now(tz="UTC"):
+            raise ValueError("Keine vollständigen künftigen PV-Wetterintervalle")
+        response = raw.get("response", {})
+        data = {field:response.get(field) for field in ("hourly", "minutely_15", "runs")}
+        signature = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest() if response else None
+        return (values, raw), signature, response.get("retry_at")
+
+    answer = RUNS.latest(key, f"weather/{model.key}", plan_for(model), download)
+    if answer is not None:
+        values, snapshot = answer
+        return values.loc[(values.index >= first) & (values.index < stop)], snapshot
+
+
 def model_run(params, model, days, first, stop):
     if not model.background:
-        return forecast_run(params, model, days, first, stop)
+        return scheduled_forecast(params, model, first, stop)
     # Slow GRIB downloads progress separately from the runtime refresh and the benchmark.
     key = (model.key, tuple(sorted(params.items())), first)
     with BACKGROUND_LOCK:
@@ -202,17 +224,21 @@ def model_run(params, model, days, first, stop):
         now = time.monotonic()
         if task is not None and task.done():
             try:
-                previous = task.result()
+                previous = task.result() or previous
             except (OSError, ValueError, KeyError) as error:
                 logging.warning("%s: Wetterabruf fehlgeschlagen: %s", model.label, error)
             task = None
         if task is None and now - clock >= 300:
-            task = WEATHER_POOL.submit(forecast_run, params, model, max(2, days), first, stop)
+            task = WEATHER_POOL.submit(scheduled_forecast, params, model, first, stop)
             clock = now
         BACKGROUND_RUNS[key] = (task, clock, previous)
         if previous is not None and pd.Timestamp.now(tz="UTC") - pd.Timestamp(previous[1]["received_at"]) < pd.Timedelta(hours=12):
             values, snapshot = previous
             return values.loc[values.index < stop], snapshot
+
+
+class WeatherUnavailable(ValueError):
+    """No still-usable forecast covers the selected weather point."""
 
 
 def live_weather(include_snapshot=False, *, comparison=False, model=None):
@@ -251,13 +277,9 @@ def live_weather(include_snapshot=False, *, comparison=False, model=None):
         if required.isin(weather.index).all():
             break
     if weather is None:
-        raise ValueError("Keine Wetterdaten für den gewählten Zeitraum")
+        raise WeatherUnavailable("Keine Wetterdaten für den gewählten Zeitraum")
     if include_snapshot:
-        if any(MODELS[key].background for key in choices):
-            raw = {**raw, "received_at": pd.Timestamp.now(tz="UTC").isoformat()}
-        if extras:
-            raw["fallback_runs"]=extras
-        return weather,raw
+        return weather, {**raw, "fallback_runs": extras}
     return weather
 
 
@@ -349,6 +371,8 @@ def write(points, policy=None):
     if not points:
         return
     write_points(DESTINATION,DB,policy,points)
+    logging.getLogger("wattmorgen.influx").info("%s Punkte gespeichert · %s", len(points),
+                                              ", ".join(sorted({point.measurement for point in points})))
     if MQTT_OUTPUT is not None:
         try:
             MQTT_OUTPUT.record(points)
@@ -360,5 +384,6 @@ def write(points, policy=None):
             return
         try:
             write_points(EXPORT["influx"],EXPORT["database"],EXPORT["retention"],mapped,timeout=8)
+            logging.getLogger("wattmorgen.influx").info("Zusatzexport abgeschlossen · %s Punkte", len(mapped))
         except (OSError,ValueError,RuntimeError) as error:
             logging.warning("Konfigurierter InfluxDB-Export fehlgeschlagen: %s",error)

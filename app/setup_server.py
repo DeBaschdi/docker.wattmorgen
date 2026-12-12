@@ -25,15 +25,17 @@ import logging
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from setup_access import SetupAccess
+from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, private_identifiers, remember_credentials
+from setup_access import SetupAccess, secret
 from mqtt_output import check_connection as check_mqtt_connection, normalize_mqtt
 from mqtt_templates import mqtt_template
 from mqtt_topics import mqtt_topics
@@ -64,6 +66,7 @@ STOP = threading.Event()
 state = {"message":"Einrichtung offen"}
 active_worker = None
 pending_save = None
+DEBUG = None
 
 
 def destination(config, *, custom=True):
@@ -241,13 +244,25 @@ def worker():
     previous=None
     process=None
     last_start=0
+    last_prune=0
     try:
         while not STOP.wait(1):
+            if DEBUG is not None and time.monotonic() - last_prune >= 3600:
+                try:
+                    DEBUG.prune()
+                except (OSError, sqlite3.Error):
+                    logging.exception("Debug-Protokoll konnte nicht aufgeräumt werden")
+                last_prune = time.monotonic()
             try:
                 config=load()
             except (OSError,ValueError,TypeError):
                 state["message"]="Einrichtung offen"
                 continue
+            if process is not None and process.poll() is not None:
+                EVENTS.warning("Prognosedienst beendet · Exitcode %s · Neustart folgt", process.returncode,
+                               extra={"operation":"service"})
+                process = None
+                active_worker = None
             if config==previous and process is not None and process.poll() is None:
                 continue
             if config==previous and time.monotonic()-last_start<30:
@@ -274,6 +289,7 @@ def worker():
                 process=subprocess.Popen([sys.executable,"-u",str(APP/"service.py")],
                     env={**os.environ,"PV_CONFIG":str(CONFIG),"PV_STATE":str(data)})
                 active_worker = (data, process.pid, started, profile, needs_training)
+                EVENTS.info("Prognosedienst gestartet (PID %s)", process.pid, extra={"operation":"service"})
                 with SAVE_LOCK:
                     if pending_save == config:
                         pending_save = None
@@ -284,6 +300,7 @@ def worker():
                 process=None
                 active_worker=None
                 state["message"]="Prognosedienst wartet auf InfluxDB: "+str(error)
+                EVENTS.warning("%s · erneuter Versuch nach 30 s", state["message"], extra={"operation":"service"})
     finally:
         if process is not None and process.poll() is None:
             process.terminate()
@@ -296,6 +313,22 @@ def worker():
 
 class Setup(BaseHTTPRequestHandler):
     def send(self, code, payload, kind="application/json; charset=utf-8", *, challenge=False, attachment=None):
+        route = urlsplit(self.path).path
+        if self.command == "POST" or code >= 400:
+            detail = payload.get("error", "") if isinstance(payload, dict) else ""
+            operation = route if code != 404 and route.startswith("/api/") else "web"
+            severity = logging.ERROR if code >= 500 else logging.WARNING if code >= 400 else logging.INFO
+            EVENTS.log(severity, "HTTP %s%s", code, f" · {detail}" if detail else "", extra={"operation":operation})
+            if code < 400 and isinstance(payload, dict):
+                warnings = list(payload.get("warnings", []))
+                warnings.extend(f"{row.get('model')}: {row['status']}" for row in payload.get("models", ())
+                                if row.get("status") not in (None, "available"))
+                warnings.extend(f"{row.get('name')}: {row['error']}" for row in payload.get("sources", ())
+                                if isinstance(row, dict) and row.get("error"))
+                if isinstance(payload.get("station"), dict) and payload["station"].get("error"):
+                    warnings.append(payload["station"]["error"])
+                for warning in warnings:
+                    EVENTS.warning("%s", warning, extra={"operation":operation})
         if not isinstance(payload,bytes):
             payload=json.dumps(payload,ensure_ascii=False).encode()
         self.send_response(code)
@@ -337,12 +370,54 @@ class Setup(BaseHTTPRequestHandler):
             self.send(200,metadata())
         elif self.path=="/api/weather-models":
             self.send(200,{**catalog(), "configured": CONFIG.is_file()})
+        elif urlsplit(self.path).path in ("/api/debug-log", "/api/debug-log/download"):
+            try:
+                self.debug_get()
+            except (OSError, sqlite3.Error):
+                self.send(503, {"error":"Debug-Protokoll nicht verfügbar."})
         elif self.path=="/api/status":
             current = active_worker
             queued = bool(current and pending_training(current[0]))
             self.send(200,{**state,"version":VERSION,"training":training_state(),"retraining":queued})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
+
+    def debug_get(self):
+        if DEBUG is None:
+            self.send(503, {"error":"Debug-Protokoll nicht verfügbar."})
+            return
+        target = urlsplit(self.path)
+        parameters = parse_qs(target.query)
+        if target.path == "/api/debug-log":
+            before = parameters.get("before", [None])[0]
+            if before is not None and (not before.isascii() or not before.isdecimal() or len(before) > 18):
+                self.send(400, {"error":"Ungültige Protokollposition."})
+                return
+            level = parameters.get("level", [None])[0]
+            try:
+                result = DEBUG.read(int(before) if before else None, level)
+            except ValueError as error:
+                self.send(400, {"error":str(error)})
+            else:
+                self.send(200, result)
+            return
+        anonymous = parameters.get("anonymous") == ["1"]
+        identifiers = private_identifiers(stored()) if anonymous else ()
+        filename = "wattmorgen-debug-anonymous.jsonl" if anonymous else "wattmorgen-debug.jsonl"
+        self.send_response(200)
+        self.send_header("Content-Type","application/x-ndjson; charset=utf-8")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.end_headers()
+        try:
+            for chunk in DEBUG.export(anonymous, identifiers):
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            EVENTS.warning("Download unterbrochen", extra={"operation":"debug"})
+        else:
+            EVENTS.info("Debug-Protokoll exportiert (%s)", "anonymisiert" if anonymous else "original",
+                        extra={"operation":"debug"})
 
     def shade(self, body, save):
         from shade_profile import preview
@@ -393,6 +468,13 @@ class Setup(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(length))
             if not isinstance(body,dict):
                 raise ValueError("JSON-Objekt erwartet")
+            remember_credentials(body)
+            if self.path == "/api/debug-log":
+                if DEBUG is None:
+                    self.send(503, {"error":"Debug-Protokoll nicht verfügbar."})
+                else:
+                    self.send(200, DEBUG.update(body.get("enabled"),body.get("retention_days")))
+                return
             if self.path == "/api/grafana-package":
                 language = body.get("language", "en")
                 if language not in ("de", "en"):
@@ -530,6 +612,9 @@ class Setup(BaseHTTPRequestHandler):
                 station_report = {"available": False, "error": str(error), "fields": {}, "days": 0}
             saved_action = apply_configuration(config) if self.path=="/api/config" else {}
             self.send(200,{"sources":checks, "station":station_report, **saved_action})
+        except sqlite3.Error:
+            logging.exception("Datenbankoperation der WebUI fehlgeschlagen")
+            self.send(503, {"error":"Die Einstellungen konnten nicht verarbeitet werden."})
         except (OSError,ValueError,TypeError) as error:
             self.send(400,{"error":str(error)})
 
@@ -539,6 +624,12 @@ if __name__=="__main__":
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from None
     ROOT.mkdir(parents=True,exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        DEBUG = configure_debug(ROOT / "debug-log.sqlite3", [*credentials(stored()), secret("PV_SETUP_PASSWORD")])
+    except (OSError, sqlite3.Error):
+        logging.exception("Debug-Protokoll konnte nicht geöffnet werden")
+    EVENTS.info("Wattmorgen %s gestartet", VERSION, extra={"operation":"setup"})
     print(
         f"\n{'=' * 68}\n"
         f"Wattmorgen {VERSION}\n"

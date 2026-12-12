@@ -39,6 +39,8 @@ class EnsembleSource:
     read: Callable | None = None
     fixed_percentile: int | None = None
     max_run_age_hours: int = 3
+    update_hours: int | None = None
+    run_hours: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)

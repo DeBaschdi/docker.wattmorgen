@@ -16,12 +16,14 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """Additional global main runs and the automatic Open-Meteo forecast."""
-from .model import WeatherModel
+from .model import EnsembleSource, WeatherModel
 
 MODELS = (
     WeatherModel("open_meteo", "Open-Meteo Best Match", "best_match", 60, 16, None, 384, None,
                  availability=("Automatische Modellwahl am Wetterpunkt", "Automatic model selection at the weather point")),
-    WeatherModel("gfs", "NOAA GFS Global", "gfs_global", 60, 16, 13, 384, 6),
-    WeatherModel("gem", "Canada GEM Global", "gem_global", 60, 10, 25, 240, 6),
+    WeatherModel("gfs", "NOAA GFS Global", "gfs_global", 60, 16, 13, 384, 6,
+                 EnsembleSource("gfs025", 60, 31, update_hours=6)),
+    WeatherModel("gem", "Canada GEM Global", "gem_global", 60, 10, 25, 240, 6,
+                 EnsembleSource("gem_global_ensemble", 60, 21, update_hours=12)),
     WeatherModel("grapes", "CMA GFS GRAPES", "cma_grapes_global", 60, 10, 15, 240, 6),
 )

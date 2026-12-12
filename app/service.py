@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
+import sqlite3
 import time
 from urllib.request import urlopen
 from xml.etree import ElementTree
@@ -27,7 +28,9 @@ from xml.etree import ElementTree
 import numpy as np
 import pandas as pd
 
-from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, time_filter, write
+from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation
+from settings import ROOT
+from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, frame, line, live_weather, time_filter, write
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
                            FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
                            OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
@@ -42,6 +45,7 @@ LIVE_ONLY_MINUTES = 15
 WEATHER_ONLY_MINUTES = 60
 MEASURED_IDS = [spec["id"] for spec in MEASURED]
 SATELLITE = "https://view.eumetsat.int/geoserver/msg_rss/wms?service=WMS&version=1.3.0&request=GetCapabilities"
+APPLIED_WEATHER = {}
 
 
 def with_total(data):
@@ -142,8 +146,18 @@ def check_satellite():
 
 def refresh_dwd(profile, comparison=False):
     source = "dwd_comparison" if comparison else "dwd"
-    weather, raw = live_weather(include_snapshot=True, comparison=comparison)
-    now = pd.Timestamp(raw["received_at"])
+    try:
+        weather, raw = live_weather(include_snapshot=True, comparison=comparison)
+    except WeatherUnavailable:
+        if comparison:
+            return None
+        raise
+    now = pd.Timestamp.now(tz="UTC")
+    local = now.tz_convert(TZ)
+    runs = [raw, *raw.get("fallback_runs", ())]
+    version = (tuple(item["received_at"] for item in runs), profile["published"], local.date(), local.hour >= 6)
+    if APPLIED_WEATHER.get(source) == version:
+        return None
     profile_id = audit.model_checkpoint(profile, now)
     first = day_boundaries(now, 0)[0]
     _, stop = day_boundaries(now, 1 if comparison else FORECAST["weather_days"])
@@ -157,7 +171,8 @@ def refresh_dwd(profile, comparison=False):
         raise
     weather_id = audit.archive_weather(raw, baseline, profile_id, now, kind=source)
     if comparison:
-        return
+        APPLIED_WEATHER[source] = version
+        return None
     for offset in range(FORECAST["weather_days"]+1):
         day,end = day_boundaries(now,offset)
         total = daily_energy(baseline,day,end,15)
@@ -175,6 +190,7 @@ def refresh_dwd(profile, comparison=False):
                 write(plot_points(FORECAST_DAY_AHEAD,total,WEATHER,"kwh",now,metadata=meta,lead=lead),POLICY)
             if offset==1:
                 save_daily(REFERENCE_MODEL,baseline,day,end,15,now)
+    APPLIED_WEATHER[source] = version
     return weather, baseline, now, weather_id, profile_id
 
 
@@ -533,15 +549,15 @@ def supervise(publisher=None):
         while True:
             now, clock = pd.Timestamp.now(tz="UTC"), time.monotonic()
             local_now = now.tz_convert(TZ)
-            methods = {"dwd": (5 * 60, refresh_dwd, (profile,)),
+            methods = {"dwd": (60, refresh_dwd, (profile,)),
                        "satellite": (5 * 60, check_satellite, ()),
                        "satellite_radiation": (10 * 60, audit.audit_satellite_radiation, (now,)),
                        "station_weather": (15 * 60, audit.audit_station, (now,)),
                        "archive_maintenance": (24 * 60 * 60, audit.prune, (now,))}
             if FORECAST.get("weather_benchmark"):
-                methods["weather_benchmark"] = (5 * 60, weather_benchmark.refresh, (profile,))
+                methods["weather_benchmark"] = (60, weather_benchmark.refresh, (profile,))
             if weather is not None:
-                methods["weather_ensemble"] = (10 * 60, forecast_band.refresh, (now, profile, weather[0]))
+                methods["weather_ensemble"] = (60, forecast_band.refresh, (now, profile, weather[0]))
             if MEASURED:
                 methods.update(sma=(5 * 60, audit.audit_sma, (now,)),
                                sma_complete_day=(60 * 60, audit.reconcile_sma, (now,)),
@@ -549,7 +565,7 @@ def supervise(publisher=None):
             if last_clear != (local_now.date(),profile["published"]):
                 methods["clear"] = (20 * 60, publish_clear, (now,profile))
             if CFG["forecast_weather_grid"] != {key:CFG[key] for key in ("latitude","longitude","elevation_m")}:
-                methods["dwd_comparison"] = (10 * 60, refresh_dwd, (profile, True))
+                methods["dwd_comparison"] = (60, refresh_dwd, (profile, True))
             if local_audit:
                 methods.update(local_audit(now))
             if MEASURED and (last_training is None or (local_now.hour >= 2 and local_now.date() > last_training)):
@@ -563,10 +579,10 @@ def supervise(publisher=None):
                     continue
                 try:
                     result = tasks[name].result()
-                    if name == "dwd":
+                    if name == "dwd" and result is not None:
                         weather = result
                         needs_full_publish = True
-                    elif name == "weather_ensemble":
+                    elif name == "weather_ensemble" and result:
                         bands = (bands or {}) | result
                         needs_full_publish = True
                     elif name == "clear":
@@ -581,6 +597,9 @@ def supervise(publisher=None):
                             next_check["dwd"] = clock
                             next_check["weather_ensemble"] = clock
                 except Exception as error:
+                    if name == "dwd" and isinstance(error, WeatherUnavailable):
+                        weather = None
+                        APPLIED_WEATHER.pop("dwd", None)
                     logging.exception("Aktualisierung %s fehlgeschlagen", name)
                     try:
                         audit.problem(name, error, now)
@@ -595,7 +614,7 @@ def supervise(publisher=None):
                     del tasks[name]
             for name, (interval, job, args) in methods.items():
                 if name not in tasks and clock >= next_check.get(name, 0):
-                    tasks[name] = executor.submit(job, *args)
+                    tasks[name] = executor.submit(log_operation, name, job, *args)
                     if name == "training":
                         requested_training = training_id
                     next_check[name] = clock + interval
@@ -604,6 +623,7 @@ def supervise(publisher=None):
                     observed = recent_actual(now)
                 except (OSError, ValueError) as error:
                     audit.problem("sma", error, now)
+                    EVENTS.warning("PV-Messwerte nicht verfügbar · %s", error, extra={"operation":"read_pv"})
                     observed = pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC"))
                 fresh = observed.loc[observed.index > now - pd.Timedelta(minutes=4)]
                 scored_minutes.intersection_update(observed.index)
@@ -624,9 +644,10 @@ def supervise(publisher=None):
                 record_run = has_live_sample and last_issue != minute and fresh.index[-1] == minute - pd.Timedelta(minutes=1)
                 weather_slot = now.floor(f'{FORECAST["weather_step"]}min')
                 record_extended = last_extended_issue != weather_slot
-                if (weather is not None and now - weather[2] <= pd.Timedelta(hours=3)
+                if (weather is not None and now < weather[0].index.max() + pd.Timedelta(minutes=7.5)
                         and (needs_full_publish or record_run or record_extended or has_live_sample != last_had_live_sample)):
-                    publish_forecast(now, weather, fresh, profile, needs_full_publish, record_run, record_extended, bands, weather_written)
+                    log_operation("publish_forecast", publish_forecast, now, weather, fresh, profile,
+                                  needs_full_publish, record_run, record_extended, bands, weather_written)
                     last_published = now
                     if record_extended:
                         last_extended_issue = weather_slot
@@ -635,7 +656,7 @@ def supervise(publisher=None):
                     if record_run:
                         last_issue = minute
                 if last_overview != minute and (weather is not None or last_clear is not None):
-                    publish_overview(now)
+                    log_operation("forecast_overview", publish_overview, now)
                     last_overview = minute
             except Exception as error:
                 failed = True
@@ -653,6 +674,11 @@ def supervise(publisher=None):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     import data_sources
+    try:
+        configure_debug(ROOT / "debug-log.sqlite3", credentials(SETTINGS))
+    except (OSError, sqlite3.Error):
+        logging.exception("Debug-Protokoll konnte nicht geöffnet werden")
+    EVENTS.info("Prognosedienst bereit", extra={"operation":"service"})
     mqtt_settings = SETTINGS["mqtt"]
     publisher = None
     if mqtt_settings["enabled"]:
@@ -663,6 +689,10 @@ if __name__ == "__main__":
         data_sources.MQTT_OUTPUT = publisher
     try:
         supervise(publisher)
+    except Exception:
+        EVENTS.exception("Prognosedienst unerwartet beendet", extra={"operation":"service"})
+        raise
     finally:
         if publisher is not None:
             publisher.close()
+        EVENTS.info("Prognosedienst beendet", extra={"operation":"service"})

@@ -160,6 +160,6 @@ def radiation_members(now, stop, weather, *, grid=None):
         dni = np.divide(beam, cosine, out=np.zeros_like(beam), where=cosine > 0.02).clip(0, 1400)
         members.append(base.loc[keep].assign(ghi=beam + diffuse[positions], dni=dni, dhi=diffuse[positions]))
     raw = {"source": BASE, "grid": grid_id, "cell": cell, "run": run.isoformat(),
-           "hour_start": [stamp.isoformat() for stamp in good_hours],
+           "hour_start": [stamp.isoformat() for stamp in good_hours], "incomplete": not bool(complete.all()),
            "fields": list(FIELDS), "irradiance_w_m2": radiation[:, :, complete].tolist()}
     return members, raw, run

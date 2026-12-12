@@ -16,8 +16,9 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """Met Office forecasts published by Open-Meteo."""
-from .model import WeatherModel
+from .model import EnsembleSource, WeatherModel
 
 MODELS = (
-    WeatherModel("ukmo", "Met Office Global", "ukmo_global_deterministic_10km", 60, 7, 10, 168, 6),
+    WeatherModel("ukmo", "Met Office Global", "ukmo_global_deterministic_10km", 60, 7, 10, 168, 6,
+                 EnsembleSource("ukmo_global_ensemble_20km", 60, 18, update_hours=6)),
 )

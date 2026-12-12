@@ -66,7 +66,8 @@ def catalog():
                   "update_hours": model.update_hours, "horizon_hours": model.horizon_hours,
                   "availability": model.availability, "paid": model.paid,
                   "ensemble": model.ensemble.members if model.ensemble else None,
-                  "ensemble_step": model.ensemble.step if model.ensemble else None}
+                  "ensemble_step": model.ensemble.step if model.ensemble else None,
+                  "ensemble_update_hours": (model.ensemble.update_hours or model.update_hours) if model.ensemble else None}
             for key, model in MODELS.items()
         },
     }

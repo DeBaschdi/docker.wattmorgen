@@ -16,8 +16,13 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """The paid Kachelmannwetter/Meteologix Advanced Forecast API."""
+from collections import OrderedDict
 from functools import lru_cache
+import logging
 import math
+import os
+from pathlib import Path
+from threading import Lock
 import time
 
 import numpy as np
@@ -26,23 +31,32 @@ import requests
 from pvlib import solarposition
 
 from .model import WeatherModel
+from .paid_quota import PaidQuota, QuotaLimit
 from .radiation import hourly_response
 
 API = "https://api.kachelmannwetter.com/v02"
 LABEL = "Kachelmannwetter Premium"
-RETRY_AFTER = {}
+QUOTA = PaidQuota(Path(os.getenv("PV_HOME", "/state")) / "paid-weather-quota.sqlite3")
+LOG = logging.getLogger("wattmorgen.weather.kachelmann")
+LAST_GOOD = OrderedDict()
+CACHE_LOCK = Lock()
 
 
 class KachelmannAccess(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, retry_at=0):
         super().__init__(message)
         self.status = status
+        self.retry_at = retry_at
 
 
 @lru_cache(maxsize=32)
 def advanced(latitude, longitude, key, hours, period, timeout):
-    if time.time() < RETRY_AFTER.get(key, 0):
-        raise KachelmannAccess("limited", "Kachelmannwetter: API-Abruflimit erreicht.")
+    now = time.time()
+    try:
+        QUOTA.reserve(key, now)
+    except QuotaLimit as error:
+        raise KachelmannAccess("limited", str(error), error.retry_at) from None
+    LOG.info("Premium-Abruf gestartet (%s-Stunden-Raster)", hours)
     response = requests.get(
         f"{API}/forecast/{latitude}/{longitude}/advanced/{hours}h",
         params={"units": "metric"}, headers={"X-API-Key": key}, timeout=timeout,
@@ -53,13 +67,19 @@ def advanced(latitude, longitude, key, hours, period, timeout):
     if response.status_code in (401, 403):
         raise KachelmannAccess("credentials", "Kachelmannwetter: API-Schlüssel, Standort oder Abonnement prüfen.")
     if response.status_code == 429:
+        header = response.headers.get("x-ratelimit-retry-after") or response.headers.get("Retry-After")
         try:
-            RETRY_AFTER[key] = pd.Timestamp(response.headers["x-ratelimit-retry-after"]).timestamp()
-        except (KeyError, ValueError):
-            RETRY_AFTER[key] = time.time() + 300
-        raise KachelmannAccess("limited", "Kachelmannwetter: API-Abruflimit erreicht.")
+            retry = now + int(header) if header and header.isdecimal() and len(header) < 9 else (
+                int(header) if header and header.isdecimal() else pd.Timestamp(header).timestamp())
+            if not math.isfinite(retry) or retry <= now:
+                retry = now + 1800
+        except (ValueError, TypeError):
+            retry = now + 1800
+        QUOTA.block(key, retry)
+        raise KachelmannAccess("limited", "Kachelmannwetter: API-Abruflimit erreicht.", retry)
     if response.status_code != 200:
         raise ValueError(f"Kachelmannwetter: HTTP {response.status_code}")
+    LOG.info("Premium-Abruf abgeschlossen (%s-Stunden-Raster)", hours)
     return response.json()
 
 
@@ -104,13 +124,27 @@ def fetch(params, timeout, key):
     hourly = {}
     native_step = {}
     runs = {}
+    retry_at = None
     for hours in horizons:
+        cache_key = (QUOTA.fingerprint(key), lat, lon, hours)
         try:
-            payload = advanced(lat, lon, key, hours, int(time.time()) // (300 if hours == 1 else 900), timeout)
-        except (OSError, ValueError):
-            if not hourly:
+            payload = advanced(lat, lon, key, hours, int(time.time()) // 900, timeout)
+        except (OSError, ValueError) as error:
+            with CACHE_LOCK:
+                previous = LAST_GOOD.get(cache_key)
+            if not hourly and previous is None:
                 raise
-            break
+            LOG.warning("Premium-Abruf für das %s-Stunden-Raster fehlgeschlagen: %s", hours, error)
+            retry_at = max(retry_at or 0, getattr(error, "retry_at", 0))
+            if previous is None or isinstance(error, KachelmannAccess) and error.status in ("credentials", "location"):
+                continue
+            payload = previous
+        else:
+            with CACHE_LOCK:
+                LAST_GOOD[cache_key] = payload
+                LAST_GOOD.move_to_end(cache_key)
+                if len(LAST_GOOD) > 32:
+                    LAST_GOOD.popitem(last=False)
         best = best or payload
         runs[str(hours)] = {"run": payload["run"], "resolution": payload.get("resolution")}
         for row in expand(payload, hours):
@@ -118,6 +152,8 @@ def fetch(params, timeout, key):
             native_step.setdefault(row[0], hours * 60)
     result = hourly_response(list(hourly.values()), best["lat"], best["lon"], elevation=best.get("alt"), runs=runs)
     result["hourly"]["source_interval_min"] = [native_step[stamp] for stamp in sorted(hourly)]
+    if retry_at is not None:
+        result["retry_at"] = retry_at
     return result
 
 

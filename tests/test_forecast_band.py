@@ -78,16 +78,40 @@ class ForecastBandTest(unittest.TestCase):
         }
         stamps = pd.date_range(now, periods=max(map(len, chains.values())), freq="15min") + pd.Timedelta(minutes=7.5)
         for mode, keys in chains.items():
-            def reply(params, model, days, first, stop):
+            def reply(params, model, first, stop):
                 step = keys.index(model.key)
                 overlap = stamps[max(0, step - 1):step + 1]
                 return pd.DataFrame({"weather_model": model.api_model}, index=overlap), {}
 
             with self.subTest(mode=mode), patch.dict(data_sources.FORECAST, weather_model=mode):
-                with patch.object(data_sources, "forecast_run", side_effect=reply) as fetch:
+                with patch.object(data_sources, "scheduled_forecast", side_effect=reply) as fetch:
                     samples = data_sources.live_weather()
                 self.assertEqual([call.args[1].key for call in fetch.call_args_list], list(keys))
                 self.assertEqual(samples.weather_model.tolist(), [MODELS[key].api_model for key in keys])
+
+    def test_new_provider_ensemble_is_fetched_once_per_publication(self):
+        import forecast_band
+        from weather_schedule import RunCache
+
+        now = pd.Timestamp("2026-06-15T10:00:00Z")
+        fields = data_sources.VARS.split(",")
+        block = {"time": [int((now + pd.Timedelta(hours=hour)).timestamp()) for hour in (1, 2)]}
+        for field in fields:
+            for index in ("", "_member01"):
+                block[field + index] = [100., 110.]
+        scopes = [*service.STRING_IDS, "gesamt"]
+        points = pd.DataFrame(250., index=pd.DatetimeIndex([now]), columns=scopes)
+        band = EnsembleBand("ecmwf_ifs025_ensemble", 60, now, 2, lower=points, upper=points, mean=points)
+        with (patch.dict(forecast_band.FORECAST, weather_model="ifs025"),
+              patch.object(forecast_band, "RUNS", RunCache()), patch.object(forecast_band, "BAND_CACHE", {}),
+              patch("weather_schedule.metadata", side_effect=ValueError),
+              patch.object(forecast_band, "get_json", return_value={"hourly":block}) as fetch,
+              patch.object(forecast_band, "ensemble_range", return_value=band),
+              patch.object(forecast_band.audit, "archive")):
+            self.assertEqual(forecast_band.refresh(now, {"published":"test"}), {"ifs025":band})
+            self.assertEqual(forecast_band.refresh(now, {"published":"test"}), {})
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(fetch.call_args.args[1]["models"], "ecmwf_ifs025_ensemble")
 
     def test_grafana_weather_power_and_bounds_follow_the_same_chain(self):
         now = pd.Timestamp("2026-06-15T10:00:00Z")

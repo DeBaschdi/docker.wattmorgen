@@ -126,7 +126,12 @@ class MqttTemplateTest(unittest.TestCase):
                 self.assertTrue(help_text)
                 self.assertNotIn(group, help_text)
         self.assertIn("15:00 bis 16:00", topics["forecast/weather/next_hour_kwh"][1][0])
-        self.assertIn("points[].time", topics["series/weather_forecast/weather/default"][1][1])
+        weather_series = topics["series/weather_forecast/weather/default"][1]
+        self.assertIn("Home Assistant oder openHAB", weather_series[0])
+        self.assertIn("jeden verfügbaren Folgetag", weather_series[0])
+        self.assertIn("Watt", weather_series[0])
+        self.assertIn("without live inverter adjustment", weather_series[1])
+        self.assertIn("power value w", weather_series[1])
 
 
 class MqttOutputTest(unittest.TestCase):
@@ -277,7 +282,7 @@ class MqttOutputTest(unittest.TestCase):
         reason = SimpleNamespace(is_failure=False)
         with patch.object(publisher.client, "subscribe") as subscribe:
             publisher.connected(publisher.client, None, None, reason, None)
-        subscriptions = {topic for topic, qos in subscribe.call_args.args[0]}
+        subscriptions = {topic for call in subscribe.call_args_list for topic, _ in call.args[0]}
         topics = set()
         for measurement in (WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW):
             prefix = f"pv/home/gesamt/state/{measurement}"
@@ -287,7 +292,7 @@ class MqttOutputTest(unittest.TestCase):
         for topic in (*topics, "pv/home/gesamt/state/other/default/default",
                       "pv/home/gesamt/state/actual/ist/default"):
             publisher.clear_retained(publisher.client, None, SimpleNamespace(topic=topic, retain=True, payload=b"{}"))
-        self.assertEqual(publisher.dirty, dict.fromkeys(topics))
+        self.assertEqual(publisher.dirty, dict.fromkeys(topics, ""))
 
     def test_service_status_is_independent_of_availability_and_forecast_topics(self):
         config = normalize_mqtt({**self.broker, "disabled_topics":["availability"]})
@@ -303,6 +308,25 @@ class MqttOutputTest(unittest.TestCase):
         without_status.snapshot(self.at)
         self.assertNotIn("pv/home/status", without_status.dirty)
         self.assertIn("pv/home/availability", without_status.dirty)
+
+    def test_discovery_retires_off_selection_configs_without_a_retained_state(self):
+        config = normalize_mqtt({**self.broker, "disabled_scopes":["east"]})
+        publisher = MqttOutput(config, [{"id":"east","name":"East"}], "Europe/Berlin")
+        examples = [
+            ("pv/home/gesamt/forecast/weather/today_kwh", "value", False),
+            ("pv/home/east/forecast/weather/today_kwh", "value", True),
+            ("pv/home/removed/forecast/weather/today_kwh", "value", True),
+            ("pv/home/gesamt/state/clear_power/klar/default", "w", True),
+            ("pv/home/gesamt/forecast/weather_live/today_kwh", "value", True),
+            ("other/gesamt/forecast/weather/today_kwh", "value", False),
+        ]
+        for state, field, remove in examples:
+            with self.subTest(state=state):
+                topic = publisher.discovery_topic(state, field)
+                message = SimpleNamespace(topic=topic, retain=True, payload=json.dumps({"state_topic":state}).encode())
+                publisher.clear_retained(publisher.client, None, message)
+                self.assertEqual(topic in publisher.dirty, remove)
+        self.assertTrue(all(payload == "" for payload in publisher.dirty.values()))
 
     def test_discovery_uses_the_same_state_topic_and_keeps_bounds_separate(self):
         topic = "pv/home/east/state/weather_forecast_bounds/weather/default"

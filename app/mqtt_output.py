@@ -160,6 +160,7 @@ class MqttOutput:
         if self.selected("availability"):
             self.client.will_set(f"{self.prefix}/availability", "offline", qos=1, retain=True)
         self.client.on_connect = self.connected
+        self.client.on_disconnect = self.disconnected
         self.client.on_message = self.clear_retained
         self.ready = Event()
         self.closed = Event()
@@ -174,7 +175,8 @@ class MqttOutput:
         self.thread = Thread(target=self.worker, daemon=True)
 
     def selected(self, key, scope=None):
-        return key in TOPIC_KEYS and key not in self.disabled and scope not in self.disabled_scopes
+        return (key in TOPIC_KEYS and key not in self.disabled
+                and (scope is None or scope in self.scopes and scope not in self.disabled_scopes))
 
     def update_status(self, **fields):
         if self.selected("status"):
@@ -198,6 +200,10 @@ class MqttOutput:
             logging.warning("MQTT-Broker hat die Anmeldung abgelehnt (%s)", reason)
             return
         self.discovered.clear()
+        # Clear retired benchmark states even before a large forecast is restored.
+        discovery_prefix = self.config["discovery_prefix"]
+        client.subscribe([(f"{self.prefix}/gesamt/state/{measurement}/#",1) for measurement in BENCHMARK_MEASUREMENTS]
+                         + [(f"{discovery_prefix}/sensor/+/config",1)])
         follow = []
         for key in sorted(self.disabled):
             if "/" not in key:
@@ -206,14 +212,22 @@ class MqttOutput:
                 suffix = "/+" if key.startswith("series/") else ""
                 follow.append(f"{self.prefix}/+/{key}{suffix}")
         follow.extend(f"{self.prefix}/{scope}/#" for scope in sorted(self.disabled_scopes))
-        # Older versions left the benchmark's per-model states retained on the broker.
-        follow.extend(f"{self.prefix}/gesamt/state/{measurement}/#" for measurement in BENCHMARK_MEASUREMENTS)
-        client.subscribe([(topic,1) for topic in follow])
+        if follow:
+            client.subscribe([(topic,1) for topic in follow])
+        logging.getLogger("wattmorgen.mqtt").info("Mit Broker verbunden")
         self.reconnected.set()
         self.ready.set()
 
+    def disconnected(self, client, userdata, flags, reason, properties):
+        if not self.closed.is_set():
+            logging.getLogger("wattmorgen.mqtt").warning("MQTT-Verbindung unterbrochen (%s) · Wiederverbindung folgt", reason)
+
     def clear_retained(self, client, userdata, message):
         if not message.retain or not message.payload:
+            return
+        discovery_root = self.config["discovery_prefix"] + "/sensor/wattmorgen_"
+        if message.topic.startswith(discovery_root):
+            self.clear_discovery(message)
             return
         scope, _, suffix = message.topic[len(self.prefix)+1:].partition("/")
         key = suffix.rsplit("/", 1)[0] if suffix.startswith("series/") else suffix
@@ -223,11 +237,29 @@ class MqttOutput:
         if not retired_benchmark and (key not in TOPIC_KEYS or self.selected(key, scope)):
             return
         with self.lock:
-            self.dirty[message.topic] = None
+            self.dirty[message.topic] = ""
+            if retired_benchmark:
+                logging.getLogger("wattmorgen.mqtt").info("Veralteten Benchmark-Eintrag beim Broker gefunden")
             if not retired_benchmark and channel in ("state", "forecast"):
                 fields = {"value"} if suffix.startswith("forecast/") else POWER_SENSORS | ENERGY_SENSORS
                 for field in fields:
                     self.dirty[self.discovery_topic(message.topic, field)] = None
+        self.ready.set()
+
+    def clear_discovery(self, message):
+        try:
+            state = json.loads(message.payload)["state_topic"]
+        except (ValueError, KeyError, TypeError):
+            return
+        if not isinstance(state, str) or not state.startswith(self.prefix + "/"):
+            return
+        if not any(message.topic == self.discovery_topic(state, field) for field in {*UNITS, "value"}):
+            return
+        scope, _, key = state[len(self.prefix)+1:].partition("/")
+        if self.config["home_assistant"] and self.selected(key, scope):
+            return
+        with self.lock:
+            self.dirty[message.topic] = ""
         self.ready.set()
 
     def discovery_topic(self, topic, field):
@@ -329,6 +361,7 @@ class MqttOutput:
             except (OSError,ValueError,RuntimeError,KeyError) as error:
                 logging.warning("Gespeicherte MQTT-Reihe %s konnte nicht geladen werden: %s", measurement, error)
         self.seeded.set()
+        logging.getLogger("wattmorgen.mqtt").info("Gespeicherte Prognosereihen geladen")
         self.ready.set()
 
     def discover(self, topic, row):
@@ -409,14 +442,20 @@ class MqttOutput:
 
     def worker(self):
         next_publish = 0.0
+        last_warning = float("-inf")
+        snapshot_pending = False
+        logger = logging.getLogger("wattmorgen.mqtt")
         while not self.closed.is_set():
             self.ready.wait(0.2 if self.dirty else 1)
             self.ready.clear()
-            if not self.client.is_connected() or not self.seeded.is_set():
+            if not self.client.is_connected():
                 continue
+            seeded = self.seeded.is_set()
             with self.lock:
-                if self.reconnected.is_set() or time.monotonic() >= next_publish:
+                if seeded and (self.reconnected.is_set() or time.monotonic() >= next_publish):
                     self.snapshot(int(time.time()))
+                    snapshot_pending = True
+                    logger.info("MQTT-Ausgabe vorbereitet · %s Topics", len(self.dirty))
                     self.reconnected.clear()
                     next_publish = time.monotonic() + self.interval
                 topics = list(self.dirty)[:60]
@@ -424,9 +463,9 @@ class MqttOutput:
                 with self.lock:
                     explicit = self.dirty.pop(topic, None)
                     parts = topic[len(self.prefix)+1:].split("/")
-                    series = (self.series.get(topic) if len(parts) == 6 and
+                    series = (self.series.get(topic) if explicit != "" and len(parts) == 6 and
                               self.selected("/".join(parts[1:-1]), parts[0]) else None)
-                    state = self.states.get(topic)
+                    state = self.states.get(topic) if explicit != "" else None
                     values = list(series.values()) if series is not None else None
                 if values is not None:
                     values.sort(key=lambda row:row["time"])
@@ -437,9 +476,15 @@ class MqttOutput:
                 if result.rc != mqtt.MQTT_ERR_SUCCESS:
                     with self.lock:
                         self.dirty[topic] = explicit
+                    if time.monotonic() - last_warning >= 30:
+                        logger.warning("MQTT meldet %s · erneuter Versand folgt", result.rc)
+                        last_warning = time.monotonic()
                     break
                 if state:
                     self.discover(topic, state)
+            if snapshot_pending and not self.dirty:
+                logger.info("MQTT-Ausgabe an Client übergeben")
+                snapshot_pending = False
 
     def close(self):
         self.closed.set()

@@ -18,7 +18,7 @@
 """ECMWF deterministic forecasts published by Open-Meteo."""
 import requests
 
-from .model import VARS, WeatherModel
+from .model import EnsembleSource, VARS, WeatherModel
 
 IFS_API = "https://api.open-meteo.com/v1/ecmwf"
 
@@ -38,8 +38,11 @@ def fetch_ifs025(params, timeout):
     return response.json()
 
 MODELS = (
-    WeatherModel("ifs", "ECMWF IFS HRES", "ecmwf_ifs", 60, 10, 9, 240, 6),
+    WeatherModel("ifs", "ECMWF IFS HRES", "ecmwf_ifs", 60, 10, 9, 240, 6,
+                 EnsembleSource("ecmwf_ifs_europe_ensemble", 60, 51, update_hours=12, run_hours=(0, 6))),
     WeatherModel("ifs025", "ECMWF IFS 0.25°", "ecmwf_ifs025", 60, 10, 25, 240, 6,
+                 EnsembleSource("ecmwf_ifs025_ensemble", 60, 51, update_hours=6),
                  endpoint=IFS_API, fetch=fetch_ifs025),
-    WeatherModel("aifs", "ECMWF AIFS Single", "ecmwf_aifs025_single", 60, 15, 25, 360, 6),
+    WeatherModel("aifs", "ECMWF AIFS Single", "ecmwf_aifs025_single", 60, 15, 25, 360, 6,
+                 EnsembleSource("ecmwf_aifs025_ensemble", 60, 51, update_hours=6)),
 )

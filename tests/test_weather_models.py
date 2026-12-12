@@ -70,7 +70,7 @@ class WeatherModelTest(unittest.TestCase):
         self.assertEqual(config["kachelmann_key"], "")
         self.assertEqual(weather_choices("custom", chain), ("ifs",))
         self.assertEqual(training_signature(saved), training_signature(config))
-        with patch.object(data_sources, "forecast_run", return_value=(pd.DataFrame({"ghi": [123]}), {})) as fetch:
+        with patch.object(data_sources, "scheduled_forecast", return_value=(pd.DataFrame({"ghi": [123]}), {})) as fetch:
             with patch.dict(data_sources.FORECAST, config["forecast"]):
                 data_sources.live_weather()
         self.assertEqual(fetch.call_count, 1)
@@ -83,7 +83,7 @@ class WeatherModelTest(unittest.TestCase):
         covers = {"ruc": stamps[:1], "eu": stamps[:3], "ifs": stamps}
         written = {}
 
-        def reply(params, model, days, first, stop):
+        def reply(params, model, first, stop):
             return pd.DataFrame({"weather_model": model.api_model}, index=covers[model.key]), {}
 
         def publish(issued):
@@ -94,7 +94,7 @@ class WeatherModelTest(unittest.TestCase):
             return list(weather.weather_model)
 
         with (patch.dict(data_sources.FORECAST, weather_model="custom", weather_chain=chain),
-              patch.object(data_sources, "forecast_run", side_effect=reply),
+              patch.object(data_sources, "scheduled_forecast", side_effect=reply),
               patch.object(service, "write") as writer):
             self.assertEqual(publish(start - pd.Timedelta(minutes=1)),
                              [MODELS[key].api_model for key in ("ruc", "eu", "eu", "ifs", "ifs")])
@@ -156,7 +156,7 @@ class WeatherModelTest(unittest.TestCase):
         response = Mock(status_code=200)
         response.json.return_value = data
         kachelmann.advanced.cache_clear()
-        with patch.object(kachelmann.requests, "get", return_value=response) as get:
+        with (patch.object(kachelmann, "QUOTA"), patch.object(kachelmann.requests, "get", return_value=response) as get):
             forecast = model.forecast({"latitude": 49, "longitude": 8, "forecast_hours": 6}, 5, api_key="test-key")
         self.assertIn("/advanced/1h", get.call_args.args[0])
         self.assertEqual(get.call_args.kwargs["headers"], {"X-API-Key": "test-key"})

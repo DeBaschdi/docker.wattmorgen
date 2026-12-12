@@ -676,6 +676,9 @@ def train(force=False):
     def progress(step, message, status="running"):
         nonlocal percent
         percent = step
+        logging.getLogger("wattmorgen.training").log(
+            logging.ERROR if status == "error" else logging.WARNING if status == "waiting" else logging.INFO,
+            "%s %% · %s", step, message)
         atomic_json(STATE / "training-progress.json", {
             "pid":os.getpid(), "status":status, "percent":percent, "message":message,
             "initial":first_run, "seconds":int(time.monotonic()-started),

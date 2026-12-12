@@ -81,7 +81,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 .shade-key span::before{content:"";display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:5px;background:#a6bbc9}
 .shade-key span+span::before{background:var(--accent)}
 .shade-row{display:grid;grid-template-columns:minmax(83px,1fr) minmax(75px,1fr) minmax(75px,1fr) auto;gap:8px;align-items:end;padding:8px 0;border-top:1px solid var(--line)}
-.shade-row output{min-height:40px;padding-top:7px}.shade-row button{min-width:40px;font-size:20px;padding:3px 6px}
+.shade-row output{min-height:40px;padding-top:7px}.shade-row>button{min-width:40px;font-size:20px;padding:3px 6px}
 .correction-section{margin:14px 0 0;padding:12px;border:1px solid var(--line);border-radius:8px}
 .correction-section h3{margin:0;font-size:15px}.period-section{background:#131a1f}
 .period-section summary{cursor:pointer;font-weight:650}.period-card{margin-top:12px;padding:12px;border:1px solid var(--line);border-radius:8px}
@@ -110,7 +110,15 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 #weather-coverage{margin:8px 0 0;padding-left:22px;font-size:14px}
 #weather-coverage [data-available=true]{color:var(--accent)}
 #weather-coverage [data-available=false]{color:var(--dim)}
-#weather-report[data-state=error]{color:var(--danger)}
+#weather-report[data-state=error],#debug-feedback[data-state=error]{color:var(--danger)}
+#debug-options .field,.debug-filter{max-width:210px}
+.debug-filter{margin-top:14px}
+#debug-entries{padding:0;list-style:none}
+#debug-entries li{border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
+#debug-entries time{color:var(--dim);margin-inline-end:8px}
+#debug-entries p{margin:2px 0 0}
+#debug-entries [data-level=ERROR] strong{color:var(--danger)}
+#debug-entries [data-level=WARNING] strong{color:#f3ce88}
 .setup-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0;padding:5px;border:1px solid var(--line);border-radius:8px;background:#141c21}
 .setup-tabs button{flex:1 1 auto;padding:7px 12px;border-color:transparent;background:transparent;color:var(--dim);white-space:nowrap}
 .setup-tabs button[aria-selected=true]{border-color:#426757;background:#263a33;color:var(--text);font-weight:650}
@@ -120,12 +128,16 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 .setup-submit button{flex-shrink:0;margin-left:auto}
 @media(max-width:900px){
   #setup-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
-  .setup-tabs button{white-space:normal;padding-inline:5px}
+  .setup-tabs button{white-space:normal;overflow-wrap:anywhere;hyphens:auto;padding-inline:5px}
 }
 @media(max-width:620px){
   #setup-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
   .setup-start .actions{display:none}
   .setup-submit{position:static;align-items:flex-start;flex-wrap:wrap}
+}
+@media(max-width:440px){
+  .shade-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .shade-row>button{justify-self:end}
 }
 @media(max-width:360px){#setup-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .forecast-fields{align-items:stretch}
@@ -164,6 +176,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Schattentraining</button>
 <button type="button" role="tab" id="tab-shade" aria-selected="false" aria-controls="shade-panel" tabindex="-1">Schattenkorrektur</button>
 <button type="button" role="tab" id="tab-mqtt" aria-selected="false" aria-controls="panel-mqtt" tabindex="-1">MQTT</button>
+<button type="button" role="tab" id="tab-debug" aria-selected="false" aria-controls="panel-debug" tabindex="-1">Debug</button>
 </div>
 <form id="settings">
 <section class="card" role="tabpanel" id="panel-site" aria-labelledby="tab-site">
@@ -493,6 +506,32 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <p id="shade-status" role="status"></p>
 <div class="actions"><button type="button" data-open-tab="tab-training">Zum Schattentraining</button></div>
 </section>
+<section class="card" role="tabpanel" id="panel-debug" aria-labelledby="tab-debug" hidden>
+<div class="settings-heading"><h2>Debug-Protokoll</h2><a class="doc-link" data-admin="debug-log debug-protokoll" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Zeigt die Vorgänge rund um Datenabruf, Training, Prognose und Ausgabe. Die Aufbewahrungsdauer gilt für alle gespeicherten Einträge.</p>
+<form id="debug-options">
+<label class="check"><input name="enabled" data-help="debug_enabled" type="checkbox" checked> Protokollierung aktivieren</label>
+<label class="field">Aufbewahrung (Tage)<input name="retention_days" data-help="debug_days" type="number" min="1" max="365" value="7" required></label>
+<div class="actions">
+<button type="submit" class="primary">Protokolleinstellungen speichern</button>
+<button id="debug-refresh" type="button">Protokoll aktualisieren</button>
+</div>
+</form>
+<div class="actions">
+<a class="doc-link" href="./api/debug-log/download">Original herunterladen</a>
+<a class="doc-link" href="./api/debug-log/download?anonymous=1">Anonymisiert herunterladen</a>
+</div>
+
+<label class="field debug-filter">Protokoll filtern<select id="debug-level" data-help="debug_level">
+<option value="">Alles</option>
+<option value="INFO">Info</option>
+<option value="WARNING">Warnung</option>
+<option value="ERROR">Fehler</option>
+</select></label>
+<p id="debug-feedback" class="muted note" role="status"></p>
+<ol id="debug-entries" aria-label="Protokolleinträge"></ol>
+<button id="debug-older" type="button" hidden>Ältere Einträge laden</button>
+</section>
 </main>
 <div id="setting-tooltip" role="tooltip" hidden></div>
 <template id="source">
@@ -553,7 +592,7 @@ function openTab(tab, tabs, changed) {
 }
 
 function setupTabChanged(tab) {
-  document.querySelector("#setup-submit").hidden=tab.id==="tab-shade";
+  document.querySelector("#setup-submit").hidden=["tab-shade","tab-debug"].includes(tab.id);
   document.dispatchEvent(new CustomEvent("wattmorgen-tab-change",{detail:tab.id}));
 }
 
@@ -1039,8 +1078,8 @@ for (const [index,tab] of mqttTabs.entries()) {
   tab.parentElement.append(settingHelpButton({text:mqttTabsHelp[index]}, () => tab.textContent.trim()));
 }
 document.querySelector("#mqtt-topics-heading").append(settingHelpButton({text:[
-  "Einzelwerte liefern ein JSON-Objekt. Tagesreihen enthalten ein Paket je Datum. Der Broker hält die zuletzt gesendete Nachricht für neue Abonnenten bereit.",
-  "Single values use one JSON object. Daily series publish one packet per date. The broker keeps each topic's latest message for new subscribers."
+  "Wähle Einzelwerte und Kennzahlen für Kacheln wie „Ertrag morgen“. Wähle eine Tagesreihe, wenn du mehrere Uhrzeiten als Kurve sehen willst. Die Vorlagen enthalten die Auswahl für deine Hausautomation.",
+  "Choose individual values and metrics for tiles such as Yield tomorrow. Choose a daily series to chart values over time. The templates include the options you select here."
 ]}, () => uiText("MQTT-Topics")));
 
 function mqttCheckbox(value, label, checked, help) {
@@ -1559,7 +1598,9 @@ function weatherModelDetails(key) {
   terms.push(uiText("Bis zu") + " " + model.horizon_hours + " h");
   if (!model.paid) terms.push(uiText("Zeitauflösung") + " " + model.step + " min");
   terms.push(model.ensemble ? uiText("Ensemble") + " · " + model.ensemble + " " + uiText("Mitglieder") +
-    " · " + model.ensemble_step + " min" : uiText("Ohne Ensemble in Wattmorgen"));
+    " · " + model.ensemble_step + " min" +
+    (model.ensemble_update_hours ? " · " + uiText("Laufintervall") + " " + model.ensemble_update_hours + " h" : "") :
+    uiText("Ohne Ensemble in Wattmorgen"));
   return [weatherName(key),terms.join(" · "),model.availability[language]].filter(Boolean).join("\n");
 }
 
@@ -1570,7 +1611,7 @@ function weatherModelHelp() {
   const keys = [...new Set([...selected,...Object.keys(weatherCatalog.models)])];
   return [
     intro,
-    uiText("Wattmorgen prüft alle 5 Minuten auf neue Hauptläufe und alle 10 Minuten auf neue Ensembledaten."),
+    uiText("Wattmorgen ruft Wetterdaten zum erwarteten Veröffentlichungszeitpunkt ab. Bei Verzögerungen oder Fehlern versucht es den Abruf erneut."),
     uiText("Aktuelle Auswahl") + " · " + selected.map(weatherName).join(" → "),
     ...keys.map(weatherModelDetails)
   ].join("\n\n");
@@ -2088,6 +2129,92 @@ async function status() {
     uiMessage(document.querySelector("#status"), () => uiText("Dienststatus vorübergehend nicht verfügbar."));
   }
 }
+const debugForm = document.querySelector("#debug-options");
+const debugList = document.querySelector("#debug-entries");
+const debugFeedback = document.querySelector("#debug-feedback");
+const debugOlder = document.querySelector("#debug-older");
+const debugLevel = document.querySelector("#debug-level");
+const debugLevelLabels = {INFO:"Info", WARNING:"Warnung", ERROR:"Fehler", CRITICAL:"Fehler"};
+let debugBefore, debugBusy = false, debugLoaded = false, debugFollow = true, debugReload = false;
+
+function debugMessage(message, error=false) {
+  uiMessage(debugFeedback, () => uiText(message));
+  debugFeedback.dataset.state = error ? "error" : "";
+}
+
+async function refreshDebug(older=false) {
+  if (debugBusy || (older && !debugBefore)) return;
+  debugBusy = true;
+  debugFollow = !older;
+  const level = debugLevel.value;
+  const filters = new URLSearchParams();
+  if (level) filters.set("level", level);
+  if (older) filters.set("before", debugBefore);
+  try {
+    const data = await api(filters.size ? "debug-log?"+filters : "debug-log");
+    if (level !== debugLevel.value) return;
+    if (!older && !debugLoaded) {
+      debugForm.elements.enabled.checked = data.enabled;
+      debugForm.elements.retention_days.value = data.retention_days;
+      debugLoaded = true;
+    }
+    const items = data.entries.map(row => {
+      const item = document.createElement("li"), time = document.createElement("time");
+      const heading = document.createElement("strong"), detail = document.createElement("p");
+      item.dataset.level = row.level;
+      time.dateTime = row.time;
+      uiMessage(time, () => new Date(row.time).toLocaleString(setupLanguage==="de" ? "de-DE" : "en-GB"));
+      uiMessage(heading, () => uiText(debugLevelLabels[row.level] || row.level) + " · " + row.operation);
+      detail.textContent = row.message;
+      item.append(time, heading, detail);
+      return item;
+    });
+    if (older) debugList.append(...items);
+    else debugList.replaceChildren(...items);
+    debugBefore = data.before;
+    debugOlder.hidden = !debugBefore;
+    if (!older) debugMessage(data.entries.length ? "" : level ?
+      "Keine Einträge für diese Protokollstufe." : "Noch keine Protokolleinträge.");
+  } catch (error) {
+    debugMessage(error.message, true);
+  } finally {
+    debugBusy = false;
+    if (debugReload) {
+      debugReload = false;
+      refreshDebug();
+    }
+  }
+}
+
+debugLevel.addEventListener("change", () => {
+  debugList.replaceChildren();
+  debugOlder.hidden = true;
+  debugBefore = null;
+  if (debugBusy) debugReload = true;
+  else refreshDebug();
+});
+
+document.addEventListener("wattmorgen-tab-change", event => {
+  if (event.detail === "tab-debug") refreshDebug();
+});
+document.querySelector("#debug-refresh").addEventListener("click", () => refreshDebug());
+debugOlder.addEventListener("click", () => refreshDebug(true));
+setInterval(() => {
+  if (debugFollow && !document.querySelector("#panel-debug").hidden) refreshDebug();
+}, 12000);
+debugForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    await api("debug-log",{enabled:debugForm.elements.enabled.checked,
+                           retention_days:Number(debugForm.elements.retention_days.value)});
+    await refreshDebug();
+    debugMessage("Protokolleinstellungen gespeichert.");
+  } catch (error) { debugMessage(error.message, true); }
+  finally { button.disabled = false; }
+});
+
 async function initialize() {
   const [data,configSchema,catalog,topicCatalog]=await Promise.all([
     api("config"),api("schema"),api("weather-models"),api("mqtt-topics")
