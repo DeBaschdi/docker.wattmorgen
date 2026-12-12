@@ -41,6 +41,22 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 #mqtt-settings{margin:0;padding:0;border:0;min-width:0}
 .mqtt-fields{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
 .mqtt-discovery{grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));align-items:center;margin-top:12px}
+.mqtt-templates.advanced{margin:12px 0;padding:10px 0;border-block:1px solid var(--line)}
+.mqtt-templates summary,.advanced summary{cursor:pointer;font-weight:650}
+.advanced{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.advanced>.fields{margin-top:10px}
+.setup-start p{margin:6px 0}
+#shade-training-status[data-state=error],#training-request-feedback[data-state=error]{color:var(--danger)}
+#setup-tabs{scroll-margin-top:12px}
+.settings-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 18px;flex-wrap:wrap}
+.settings-heading h2{margin-bottom:0}
+#influx-input[open]>.settings-heading{justify-content:flex-end}
+#sources{margin-top:14px}
+#shade-training-progress{width:100%;height:8px;display:block;margin:6px 0;accent-color:var(--accent)}
+main:has(#tab-training[aria-selected=true]) #training-box{display:none}
+.doc-link{color:var(--accent);font-size:.875rem;text-underline-offset:.18em}
+.doc-link:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#mqtt-template-feedback{margin-bottom:0;color:var(--danger)}
 .mqtt-topics{margin-top:16px}
 .mqtt-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:7px 12px;padding:8px 0}
 .mqtt-options label{overflow-wrap:anywhere}
@@ -99,15 +115,19 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 .setup-tabs button{flex:1 1 auto;padding:7px 12px;border-color:transparent;background:transparent;color:var(--dim);white-space:nowrap}
 .setup-tabs button[aria-selected=true]{border-color:#426757;background:#263a33;color:var(--text);font-weight:650}
 .setup-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.setup-submit{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;background:var(--bg)}
+.setup-submit{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;background:var(--background)}
 .setup-submit #feedback{margin:0;min-width:0}
 .setup-submit button{flex-shrink:0;margin-left:auto}
-@media(max-width:620px){
-  .setup-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:900px){
+  #setup-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
   .setup-tabs button{white-space:normal;padding-inline:5px}
+}
+@media(max-width:620px){
+  #setup-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .setup-start .actions{display:none}
   .setup-submit{position:static;align-items:flex-start;flex-wrap:wrap}
 }
-@media(max-width:360px){.setup-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:360px){#setup-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .forecast-fields{align-items:stretch}
 .forecast-fields .field{height:100%;grid-template-rows:1fr auto;align-content:stretch;align-items:end}
 @media(max-width:550px){.wide{grid-column:span 1}}
@@ -126,18 +146,28 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 <div id="training-box" hidden><div id="training-label" role="status"></div>
 <progress id="training-progress" aria-label="Fortschritt des Schattenprofiltrainings" max="100"></progress></div></header>
-<div class="setup-tabs" role="tablist" aria-label="Wattmorgen-Einstellungen">
+<div id="first-setup" class="card setup-start" hidden>
+<h2>Wattmorgen zum ersten Mal einrichten</h2>
+<p>Trage den Standort und die Moduldaten ein. Wähle dann unter InfluxDB, wo Wattmorgen die Prognose speichern soll.</p>
+<p class="muted note">Mit deinen bisherigen PV-Messungen kann Wattmorgen zusätzlich lernen, wann die Module im Schatten liegen.</p>
+<div class="actions">
+<button type="button" data-open-tab="tab-site">Standort eintragen</button>
+<button type="button" data-open-tab="tab-strings">PV-Strings erfassen</button>
+<button type="button" data-open-tab="tab-influx">InfluxDB verbinden</button>
+</div>
+</div>
+<div class="setup-tabs" id="setup-tabs" role="tablist" aria-label="Wattmorgen-Einstellungen">
 <button type="button" role="tab" id="tab-site" aria-selected="true" aria-controls="panel-site">Standort</button>
-<button type="button" role="tab" id="tab-influx" aria-selected="false" aria-controls="panel-influx" tabindex="-1">InfluxDB</button>
-<button type="button" role="tab" id="tab-mqtt" aria-selected="false" aria-controls="panel-mqtt" tabindex="-1">MQTT</button>
 <button type="button" role="tab" id="tab-strings" aria-selected="false" aria-controls="panel-strings" tabindex="-1">PV-Strings</button>
-<button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Training</button>
+<button type="button" role="tab" id="tab-influx" aria-selected="false" aria-controls="panel-influx" tabindex="-1">InfluxDB</button>
 <button type="button" role="tab" id="tab-forecast" aria-selected="false" aria-controls="panel-forecast" tabindex="-1">Prognose</button>
+<button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Schattentraining</button>
 <button type="button" role="tab" id="tab-shade" aria-selected="false" aria-controls="shade-panel" tabindex="-1">Schattenkorrektur</button>
+<button type="button" role="tab" id="tab-mqtt" aria-selected="false" aria-controls="panel-mqtt" tabindex="-1">MQTT</button>
 </div>
 <form id="settings">
 <section class="card" role="tabpanel" id="panel-site" aria-labelledby="tab-site">
-<h2>Anlagenstandort</h2>
+<div class="settings-heading"><h2>Anlagenstandort</h2><a class="doc-link" data-admin="setup einrichten" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Trage die Koordinaten und die Höhe deiner PV-Anlage ein. Daraus berechnet Wattmorgen den Sonnenstand für jede Dachfläche.</p>
 <div class="fields">
 <label class="field">Breitengrad<input name="latitude" type="number" step="any" min="-90" max="90" required></label>
@@ -152,29 +182,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <label class="field">Höhe (m)<input name="weather_elevation" type="number"></label>
 </div>
 </details>
-<div class="actions"><button type="button" id="weather-check">Wetterdaten prüfen</button>
-<button type="button" id="weather-use-point" hidden>Wetterpunkt übernehmen</button></div>
-<p id="weather-report" class="muted note" role="status"></p>
-<ul id="weather-coverage" hidden></ul>
 </section>
 <div role="tabpanel" id="panel-influx" aria-labelledby="tab-influx" hidden>
 <section class="card">
-<h2>InfluxDB-Messquelle</h2>
-<p class="muted note">Gib die Adresse der InfluxDB an, in der deine PV-Leistung bereits gespeichert wird. Klicke dann auf „InfluxDB-Auswahl aktualisieren“ und wähle unter „PV-Strings“ pro Dachfläche das Feld mit der Momentanleistung in W oder kW.</p>
-<p class="muted note">Aus älteren Messungen lernt Wattmorgen die Verschattung. Die jüngsten Messwerte ermöglichen die Livekorrektur. Hast du noch keine Messwerte, lass die Messquelle frei und richte nur die InfluxDB-Ausgabe ein.</p>
-<div class="fields">
-<label class="field">Version<select name="version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
-<label class="field wide">Server-URL<input name="url" type="url" placeholder="http://influxdb:8086"></label>
-<label class="field" data-auth-field="1">Benutzer<input name="user" autocomplete="off"></label>
-<label class="field" data-auth-field="1">Kennwort<input name="password" type="password" autocomplete="new-password"></label>
-<label class="field" data-auth-field="2" hidden>Organisation (Name oder ID)<input name="org" autocomplete="off"></label>
-<label class="field" data-auth-field="2" hidden>API-Token<input name="token" type="password" autocomplete="new-password"></label>
-</div>
-<div class="actions"><button type="button" id="refresh">InfluxDB-Auswahl aktualisieren</button></div>
-</section>
-<section class="card">
-<h2>InfluxDB-Ausgabe</h2>
-<p class="muted note">Wähle die Datenbank, in die Wattmorgen seine Prognosen für Grafana oder andere Anwendungen schreibt.</p>
+<div class="settings-heading"><h2>Prognosen speichern</h2><a class="doc-link" data-admin="influxdb-output influxdb-ausgabe" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Wattmorgen braucht eine InfluxDB zum Speichern der Prognosen. Trage die Verbindung und eine Zieldatenbank ein, zum Beispiel pv_prognose. Für PV-Messungen kannst du weiter unten eine Quelle verbinden.</p>
 <label class="check" id="output-choice"><input name="output_separate" type="checkbox"> Eigene Verbindung für die Prognosedaten</label>
 <div id="primary-output-connection" hidden>
 <div class="fields"><label class="field">Version<select name="output_version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
@@ -187,6 +199,11 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 <div class="fields">
 <label class="field">Zieldatenbank<input name="output_db" list="databases" value="pv_prognose" required><datalist id="databases"></datalist></label>
+</div>
+<details class="advanced" id="advanced-influx">
+<summary>Zusätzliche InfluxDB-Ausgabe</summary>
+<p class="muted note">Bei Bedarf kannst du weitere Messreihennamen, Einheiten oder ein separates Ziel einstellen.</p>
+<div class="fields">
 <label class="field">Ausgabeformat<select name="export_mode"><option value="standard">Standard</option><option value="custom">Benutzerdefiniert</option></select></label>
 </div>
 <div id="custom-output" hidden>
@@ -218,45 +235,75 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <datalist id="output-measurements"></datalist>
 <div class="actions"><button type="button" id="refresh-output">Auswahl aus InfluxDB aktualisieren</button></div>
 </div>
+</details>
 <div class="actions">
 <button type="button" id="check-output">Schreibtest</button>
 <button type="button" id="preview-output">Daten und Abfragen ansehen</button>
 <button type="button" id="dashboard-download">Grafana-Dashboard herunterladen</button>
+<button type="button" id="grafana-package">Grafana-Paket mit Datenquelle herunterladen</button>
 </div>
+<p class="muted note">Das Grafana-Paket verwendet das gespeicherte InfluxDB-Ausgabeziel samt Zugangsdaten.</p>
 <div id="output-preview" hidden></div>
 </section>
+<details class="card advanced" id="influx-input">
+<summary>PV-Messwerte lesen (optional)</summary>
+<div class="settings-heading"><a class="doc-link" data-admin="combining-influxdb-versions influxdb-versionen-kombinieren" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Optional. Verbinde die Datenbank mit deiner bisherigen PV-Leistung und ordne unter PV-Strings je Dachfläche ein Leistungsfeld in W oder kW zu. Wattmorgen nutzt die Messungen zum Schattentraining und für die Livekorrektur.</p>
+<div class="fields">
+<label class="field">Version<select name="version"><option value="1">InfluxDB 1.x</option><option value="2">InfluxDB 2.x</option></select></label>
+<label class="field wide">Server-URL<input name="url" type="url" placeholder="http://influxdb:8086"></label>
+<label class="field" data-auth-field="1">Benutzer<input name="user" autocomplete="off"></label>
+<label class="field" data-auth-field="1">Kennwort<input name="password" type="password" autocomplete="new-password"></label>
+<label class="field" data-auth-field="2" hidden>Organisation (Name oder ID)<input name="org" autocomplete="off"></label>
+<label class="field" data-auth-field="2" hidden>API-Token<input name="token" type="password" autocomplete="new-password"></label>
+</div>
+<div class="actions"><button type="button" id="refresh">Messquelle prüfen und Felder laden</button>
+<button type="button" data-open-tab="tab-strings">Zu den PV-Strings</button></div>
+</details>
 </div>
 <section class="card" role="tabpanel" id="panel-strings" aria-labelledby="tab-strings" hidden>
-<h2>PV-Strings</h2>
-<p class="muted note">Hinterlege für jeden String seine Modulleistung, Dachausrichtung und Neigung. Mit der passenden Leistungsreihe in W oder kW kann Wattmorgen zusätzlich aus Messdaten lernen.</p>
+<div class="settings-heading"><h2>PV-Strings</h2><a class="doc-link" data-admin="starting-without-measurements-and-adding-strings ohne-messhistorie-starten-und-die-anlage-erweitern" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Lege für jede Gruppe mit eigener Ausrichtung, Neigung oder Messreihe einen PV-String an. Name, Modulleistung, Ausrichtung und Neigung reichen für das berechnete Startprofil.</p>
+<div class="actions"><button type="button" data-open-tab="tab-influx" data-open-details="influx-input">PV-Messquelle verbinden</button></div>
 <div id="sources"></div>
 <div class="actions"><button type="button" id="add">String hinzufügen</button></div>
 </section>
 
 <div role="tabpanel" id="panel-training" aria-labelledby="tab-training" hidden>
 <section class="card">
-<h2>Aus PV-Messungen lernen</h2>
-<p id="training-source-note" class="muted note">Wattmorgen kann sofort mit den Moduldaten rechnen. Wenn du im Reiter PV-Strings eine Leistungsreihe zuordnest, lernt es zusätzlich, wann die Dachfläche bei Sonne im Schatten liegt.</p>
-<div id="training-history" hidden>
-<p class="muted note">Wattmorgen vergleicht die Leistung jedes Strings in sonnigen Abschnitten. Daraus lernt es, wann im Jahresverlauf etwa ein Gebäude die Sonne verdeckt und welche Leistung bei klarem Himmel zu erwarten ist. Wähle als Start das Datum, ab dem die Messungen zur heutigen Modulbelegung passen.</p>
+<div class="settings-heading"><h2>Schattentraining</h2><a class="doc-link" data-admin="measurement-requirements-for-training welche-daten-braucht-das-training" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Aus sonnigen Abschnitten deiner PV-Messungen lernt Wattmorgen, wann ein String im Schatten liegt.</p>
+<div class="actions"><button type="button" id="shade-retrain" disabled>Schattenprofil neu trainieren</button></div>
+<p class="muted note" id="shade-training-status" role="status">Lädt den Trainingsstatus …</p>
+<progress id="shade-training-progress" aria-label="Fortschritt des Schattenprofiltrainings" max="100" hidden></progress>
+<p id="training-request-feedback" class="muted note" role="status" hidden></p>
+<p class="muted note">Das Training verwendet die gespeicherten Einstellungen und übernimmt manuelle Schattenkorrekturen.</p>
+<div id="training-source-note">
+<p class="muted note">Ordne mindestens einem PV-String eine Messreihe zu und speichere die Einstellungen, um ein Training zu starten.</p>
+<div class="actions"><button type="button" data-open-tab="tab-strings">Zu den PV-Strings</button></div>
+</div>
+<div id="training-history" class="advanced" hidden>
+<p class="muted note">Wähle das erste Datum, ab dem die Messwerte zu deiner heutigen Modulbelegung passen.</p>
 <label class="field">PV-Messdaten verwenden ab<input name="train_from" type="date"></label>
 <div class="actions"><button type="button" id="check">Verfügbare PV-Messungen prüfen</button></div>
 <ul id="checks"></ul>
 </div>
 </section>
 <section class="card" id="training-station" hidden>
-<h2>Datengrundlage fürs Schattentraining</h2>
-<p class="muted note">Wattmorgen lernt die Verschattung aus deinen historischen PV-Messwerten. Wähle, welche Wetterdaten das Training zusätzlich verwenden soll.</p>
+<div class="settings-heading"><h2>Historisches Wetter fürs Training</h2><a class="doc-link" data-admin="weather-data-for-shade-training wetterdaten-fürs-schattentraining" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Historische Wetterdaten helfen, sonnige Messabschnitte zu erkennen. Über die Empfehlung kannst du prüfen, welche Stationen und Satellitendaten zu deinem Standort und Messzeitraum passen.</p>
 <div class="actions">
-<button type="button" id="recommend-training">Trainingsquelle empfehlen</button>
+<button type="button" id="recommend-training">Passende Wetterdaten finden</button>
 <button type="button" id="apply-training-source" hidden>Empfehlung übernehmen</button>
 </div>
 <p id="training-recommendation-status" class="muted note" role="status"></p>
 <details id="training-recommendation-details" hidden><summary>Geprüfte Stationen und Satellitenquellen</summary>
 <ul id="training-recommendation-results" class="muted"></ul></details>
-<label class="check"><input type="checkbox" name="use_training_weather" checked> ERA5-Wetterarchiv über Open-Meteo verwenden</label>
-<label class="field">Beobachtungsquelle<select name="station_provider">
-<option value="">Keine zusätzliche Beobachtungsquelle</option>
+<details class="advanced" id="training-weather-options">
+<summary>Wetterquellen fürs Training einstellen</summary>
+<label class="check"><input type="checkbox" name="use_training_weather" checked> Wetterarchiv verwenden (ERA5)</label>
+<label class="field">Zusätzliche Wetterdaten<select name="station_provider">
+<option value="">Keine zusätzlichen Wetterdaten</option>
 <option value="satellite">Satellitenstrahlung am Anlagenstandort</option>
 <option value="dwd">DWD (Deutschland)</option>
 <option value="geosphere">GeoSphere Austria (Österreich)</option>
@@ -308,25 +355,70 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <p id="station-report" class="muted note" role="status"></p>
 <ul id="station-fields" class="muted" hidden></ul>
 </div>
+</details>
 </section>
 </div>
 <section class="card" role="tabpanel" id="panel-forecast" aria-labelledby="tab-forecast" hidden>
-<h2>Prognose</h2>
-<p class="muted note">Die Wetterprognose zeigt den erwarteten Ertrag mit dem gewählten Wettermodell. Das Schönwetterprofil zeigt das Potenzial bei klarem Himmel.</p>
+<div class="settings-heading"><h2>Prognose</h2><a class="doc-link" data-admin="forecast-horizons zwei-horizonte" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Wähle, welche Wetterdaten Wattmorgen für deine PV-Prognose verwendet.</p>
+<div class="fields forecast-fields">
+<label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
+<label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
+</div>
+<div id="weather-chain-settings" hidden>
+<div class="fields">
+<label class="field">Kurzfristig<select name="weather_short"></select></label>
+<label class="field">Mittelfristig<select name="weather_medium"></select></label>
+<label class="field">Langfristig<select name="weather_long"></select></label>
+</div>
+<p class="muted note">Wattmorgen bevorzugt Kurzfrist vor Mittelfrist vor Langfrist. Jedes Modell übernimmt, sobald für einen künftigen Zeitpunkt Daten vorliegen. Du kannst dasselbe Modell mehrfach wählen.</p>
+</div>
+<p id="weather-chain" class="muted note"></p>
+<details id="kachelmann-settings" hidden>
+<summary>Kachelmannwetter Premium · Kostenpflichtig</summary>
+<div class="fields">
+<label class="field">Kachelmannwetter API-Schlüssel<input name="kachelmann_key" type="password" maxlength="512" autocomplete="new-password"></label>
+</div>
+<label class="check" id="kachelmann-key-clear" hidden><input name="kachelmann_clear" type="checkbox"> Gespeicherten Schlüssel entfernen</label>
+<p><a href="https://accounts.meteologix.com/subscriptions" rel="noopener" target="_blank">Kachelmannwetter API-Standorte und Schlüssel verwalten</a></p>
+</details>
+<div class="actions"><button type="button" id="weather-check">Wetterdaten prüfen</button>
+<button type="button" id="weather-use-point" hidden>Wetterpunkt übernehmen</button></div>
+<p id="weather-report" class="muted note" role="status"></p>
+<ul id="weather-coverage" hidden></ul>
+<details class="advanced">
+<summary>Erweiterte Prognoseoptionen</summary>
+<p class="muted note">Das Schönwetterprofil zeigt das Leistungspotenzial bei klarem Himmel. Hier stellst du den Zeitraum dafür, die Abstände der Ausgabepunkte und die Prognosespanne ein.</p>
 <div class="fields forecast-fields">
 <label class="field">Schönwetter · weitere Tage<input name="clear_days" type="number" min="0" max="365" required></label>
 <label class="field">Schönwetterauflösung<select name="clear_step"><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
-<label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
-<label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
-<label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
 <label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
+<label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
 </div>
-<p id="weather-chain" class="muted note"></p>
+</details>
+<div class="advanced">
+<label class="check"><input name="weather_benchmark" type="checkbox"> Wettermodellvergleich aktivieren</label>
+<p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage. Das Grafana-Dashboard zeigt Ranglisten für Tag, Woche, Monat und Jahr.</p>
+<p class="muted note" id="benchmark-key-note" hidden>Der Vergleich der frei verfügbaren Modelle startet ohne API-Schlüssel. Trage einen Schlüssel ein, wenn Kachelmannwetter teilnehmen soll.</p>
+</div>
 </section>
 <section class="card" role="tabpanel" id="panel-mqtt" aria-labelledby="tab-mqtt" hidden>
-<h2>MQTT-Ausgabe</h2>
-<p class="muted note">Wattmorgen veröffentlicht aktuelle Werte und Prognosereihen je PV-String und für die Gesamtanlage als JSON.</p>
+<div class="settings-heading"><h2>MQTT-Ausgabe</h2><a class="doc-link" data-admin="mqtt-output mqtt-ausgabe" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">Sende PV-Prognosen an deine Hausautomation, etwa Home Assistant oder openHAB. Dafür brauchst du einen erreichbaren MQTT-Broker.</p>
 <label class="check"><input name="mqtt_enabled" type="checkbox"> MQTT-Ausgabe aktivieren</label>
+<details class="mqtt-templates advanced">
+<summary>Vorlagen für die Hausautomation</summary>
+<p class="muted note">Die ZIP-Datei übernimmt die ausgewählten Topics, Dachflächen und die Zugangsdaten des MQTT-Brokers.</p>
+<div class="actions">
+<button type="button" data-mqtt-template="home-assistant">Home Assistant herunterladen</button>
+<button type="button" data-mqtt-template="openhab">openHAB herunterladen</button>
+</div>
+<div class="actions">
+<a class="doc-link" data-admin="home-assistant home-assistant" target="_blank" rel="noopener">Home Assistant einrichten</a>
+<a class="doc-link" data-admin="openhab openhab" target="_blank" rel="noopener">openHAB einrichten</a>
+</div>
+<p id="mqtt-template-feedback" role="status" aria-live="polite" hidden></p>
+</details>
 <fieldset id="mqtt-settings">
 <div class="fields mqtt-fields">
 <label class="field">MQTT-Broker<input name="mqtt_url" placeholder="mqtt://broker:1883" autocomplete="off"></label>
@@ -340,7 +432,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 <div class="fields mqtt-discovery">
 <label class="check"><input name="mqtt_home_assistant" type="checkbox"> Home Assistant Discovery</label>
-<label class="field">Home Assistant Discovery-Präfix<input name="mqtt_discovery_prefix" value="homeassistant"></label>
+<label class="field" id="mqtt-discovery-prefix">Home Assistant Discovery-Präfix<input name="mqtt_discovery_prefix" value="homeassistant"></label>
 </div>
 <div class="mqtt-topics">
 <div class="setting-with-help" id="mqtt-topics-heading"><h3>MQTT-Topics</h3></div>
@@ -353,6 +445,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <div class="actions">
 <button type="button" id="mqtt-topic-all">Alle im Reiter auswählen</button>
 <button type="button" id="mqtt-topic-none">Alle im Reiter abwählen</button>
+<button type="button" id="mqtt-topic-defaults">Standardwerte</button>
 </div>
 <div id="mqtt-topics">
 <div class="mqtt-topic-panel" id="mqtt-panel-normal" role="tabpanel" aria-labelledby="mqtt-tab-normal"></div>
@@ -362,6 +455,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <div class="actions"><button type="button" id="mqtt-check">MQTT-Verbindung testen</button></div>
 <p id="mqtt-feedback" role="status" aria-live="polite"></p>
 </fieldset>
+
 </section>
 <div class="setup-submit" id="setup-submit">
 <p role="status" aria-live="polite" id="feedback"></p>
@@ -369,7 +463,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 </form>
 <section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
-<h2>Schattenprofil korrigieren</h2>
+<div class="settings-heading"><h2>Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Wähle einen String und einen Tag. Gespeicherte Wattwerte an diesen Uhrzeiten haben Vorrang vor dem berechneten oder gelernten Profil und gelten jedes Jahr.</p>
 <div class="fields shade-fields">
 <label class="field">PV-String<select id="shade-scope"></select></label>
@@ -397,8 +491,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </div>
 </form>
 <p id="shade-status" role="status"></p>
-<div class="actions"><button type="button" id="shade-retrain" disabled>Schattenprofil neu trainieren</button></div>
-<p id="shade-training-status" class="muted note" role="status"></p>
+<div class="actions"><button type="button" data-open-tab="tab-training">Zum Schattentraining</button></div>
 </section>
 </main>
 <div id="setting-tooltip" role="tooltip" hidden></div>
@@ -406,21 +499,21 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <div class="source">
 <label class="field">Stringname<input data-field="name" required></label>
 <details class="geometry">
-<summary>Pflichtangaben zur Modulfläche</summary>
+<summary>Moduldaten</summary>
 <div class="fields">
 <label class="field">Modulleistung (kWp)<input data-field="kwp" type="number" step="any" min="0.01" max="1000" required></label>
 <label class="field">Ausrichtung (°)<input data-field="azimuth" type="number" step="any" min="0" max="360" placeholder="180 für Süd" required></label>
 <label class="field">Neigung (°)<input data-field="tilt" type="number" step="any" min="0" max="90" placeholder="0 für flach" required></label>
 <label class="field">Temperaturkoeffizient (%/°C)<input data-field="temperature_coefficient_pct" type="number" step="any" min="-1" max="0" placeholder="-0.4"></label>
 </div>
-<details class="filters"><summary>AC-Leistungsgrenze</summary>
+<details class="filters"><summary>Wechselrichtergrenze (optional)</summary>
 <div class="fields">
 <label class="field">Wechselrichtername<input data-field="inverter" placeholder="Gleicher Name für gemeinsame Grenze"></label>
 <label class="field">AC-Leistungsgrenze (W)<input data-field="ac_limit_w" type="number" step="any" min="50" max="1000000"></label>
 </div>
 </details>
 </details>
-<details class="measurement"><summary>Messreihe für Training und Livekorrektur</summary>
+<details class="measurement"><summary>PV-Messwerte zuordnen (optional)</summary>
 <div class="fields">
 <label class="field">Datenbank<select data-field="db"></select></label>
 <label class="field">Messreihe<select data-field="measurement"></select></label>
@@ -428,7 +521,7 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <label class="field">Einheit<select data-field="unit"><option>W</option><option>kW</option></select></label>
 </div>
 <details class="filters">
-<summary>Optionaler Tag-Filter</summary>
+<summary>Messwerte nach Tag filtern (optional)</summary>
 <div class="fields">
 <label class="field">Tag-Schlüssel<select data-field="tag"></select></label>
 <label class="field">Tag-Wert<select data-field="tag_value"></select></label>
@@ -480,6 +573,15 @@ function bindTabs(tabs, changed) {
 
 bindTabs(setupTabs,setupTabChanged);
 bindTabs(mqttTabs);
+for (const button of document.querySelectorAll("[data-open-tab]")) {
+  button.addEventListener("click", () => {
+    const tab = document.getElementById(button.dataset.openTab);
+    openTab(tab,setupTabs,setupTabChanged);
+    if (button.dataset.openDetails) document.getElementById(button.dataset.openDetails).open=true;
+    tab.focus({preventScroll:true});
+    document.querySelector("#setup-tabs").scrollIntoView({block:"start"});
+  });
+}
 
 let reportingInvalidField=false;
 form.addEventListener("invalid",event=>{
@@ -608,9 +710,9 @@ function addRow(initial={}) {
   translateUI(row);
   sources.append(row);
   row.querySelector(".measurement .filters").open = Boolean(initial.tag);
-  row.querySelector(".measurement").open = Boolean(initial.db);
+  row.querySelector(".measurement").open = Boolean(initial.db && sources.children.length === 1);
   const moduleFields=row.querySelector(".geometry");
-  moduleFields.open=true;
+  moduleFields.open = !initial.id || sources.children.length === 1;
   moduleFields.addEventListener("invalid",()=>{ moduleFields.open=true; },true);
   for (const key of geometryFields) select(row,key).value=initial.geometry?.[key]??"";
   displayChoices(select(row,"db"),databases,initial.db);
@@ -728,6 +830,7 @@ async function refreshPrimaryOutput() {
   try {
     const target=mainOutput();
     if (!target) {fillList("databases",databases);return;}
+    if (!target.url) return;
     const response=await api("options",{list:"db",influx:connection(),output_influx:target,destination:"canonical"});
     if (JSON.stringify(mainOutput())===JSON.stringify(target)) fillList("databases",response.choices);
   } catch(error) {message(error.message,true);}
@@ -809,11 +912,35 @@ for (const name of ["export_mode","export_separate"]) form.elements[name].addEve
 document.querySelector("#refresh-output").addEventListener("click",refreshExportLists);
 form.elements.export_database.addEventListener("change",refreshExportLists);
 
+function downloadFile(blob, filename) {
+  const link=document.createElement("a");
+  const url=URL.createObjectURL(blob);
+  link.href=url;
+  link.download=filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+
+async function downloadArchive(path, body, filename) {
+  const response=await fetch(new URL("api/"+path,location.href),{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  if (!response.ok) {
+    const data=await response.json();
+    throw new Error(data.error);
+  }
+  downloadFile(await response.blob(),filename);
+}
+
 async function exportAction(kind) {
-  if (!form.reportValidity()) return;
+  if (kind!=="grafana-package" && !form.reportValidity()) return;
   const button=document.querySelector("#"+kind);
   button.disabled=true;
   try {
+    if (kind==="grafana-package") {
+      await downloadArchive("grafana-package",{language:setupLanguage},"wattmorgen-grafana.zip");
+      return;
+    }
     if (kind==="check-output") {
       const result=await api("output-test",payload());
       message(() => {
@@ -824,12 +951,7 @@ async function exportAction(kind) {
     }
     const result=await api("preview",payload());
     if (kind==="dashboard-download") {
-      const link=document.createElement("a");
-      const url=URL.createObjectURL(new Blob([JSON.stringify(result.dashboard,null,2)],{type:"application/json"}));
-      link.href=url;
-      link.download="pv-prognose-grafana.json";
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(url),2000);
+      downloadFile(new Blob([JSON.stringify(result.dashboard,null,2)],{type:"application/json"}),"pv-prognose-grafana.json");
       return;
     }
     const rows=document.createElement("pre");
@@ -843,17 +965,23 @@ async function exportAction(kind) {
   } finally { button.disabled=false; }
 }
 
-for (const id of ["check-output","preview-output","dashboard-download"]) {
+for (const id of ["check-output","preview-output","dashboard-download","grafana-package"]) {
   document.getElementById(id).addEventListener("click",()=>exportAction(id));
 }
 
 function loadOutput(data) {
-  for (const [key,value] of Object.entries(data.forecast)) form.elements[key].value=value;
+  for (const key of ["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"]) {
+    form.elements[key].value=data.forecast[key];
+  }
+  for (const key of weatherSlots) form.elements["weather_"+key].value=data.forecast.weather_chain[key];
+  form.elements.weather_benchmark.checked=data.forecast.weather_benchmark;
+  loadKachelmann(data);
   const config=data.export;
   form.elements.output_separate.checked=Boolean(data.output_influx);
   loadConnection("output_",data.output_influx||{});
   togglePrimaryOutput();
   form.elements.export_mode.value=config.mode;
+  document.querySelector("#advanced-influx").open = config.mode === "custom";
   form.elements.export_separate.checked=Boolean(config.separate);
   const fields={export_database:config.database,export_retention:config.retention,export_days:config.retention_days,
     export_scope:config.scope,export_watt:config.power_unit,export_energy:config.energy_unit};
@@ -872,37 +1000,47 @@ function locationInputs() {
   return values;
 }
 
+function mqttSelection() {
+  return {
+    disabled_topics:[...document.querySelectorAll("#mqtt-panel-normal input:not(:checked)")].map(box=>box.value),
+    enabled_live_topics:[...document.querySelectorAll("#mqtt-panel-live input:checked")].map(box=>box.value),
+    disabled_scopes:[...document.querySelectorAll("#mqtt-scopes input:not(:checked)")].map(box=>box.value)
+  };
+}
+
 function mqttPayload() {
   return {enabled:form.elements.mqtt_enabled.checked, url:input("mqtt_url"), user:input("mqtt_user"),
           password:input("mqtt_password"), prefix:input("mqtt_prefix") || "wattmorgen",
           home_assistant:form.elements.mqtt_home_assistant.checked,
           discovery_prefix:input("mqtt_discovery_prefix") || "homeassistant",
           interval_minutes:Number(input("mqtt_interval_minutes")),
-          disabled_topics:[...document.querySelectorAll("#mqtt-panel-normal input:not(:checked)")].map(box=>box.value),
-          enabled_live_topics:[...document.querySelectorAll("#mqtt-panel-live input:checked")].map(box=>box.value),
-          disabled_scopes:[...document.querySelectorAll("#mqtt-scopes input:not(:checked)")].map(box=>box.value)};
+          ...mqttSelection()};
 }
 
 function mqttMode() {
   const enabled = form.elements.mqtt_enabled.checked;
-  document.querySelector("#mqtt-settings").disabled = !enabled;
+  const settings = document.querySelector("#mqtt-settings");
+  settings.hidden = !enabled;
+  settings.disabled = !enabled;
   form.elements.mqtt_url.required = enabled;
-  form.elements.mqtt_discovery_prefix.disabled = !form.elements.mqtt_home_assistant.checked;
+  const discovery = form.elements.mqtt_home_assistant.checked;
+  form.elements.mqtt_discovery_prefix.disabled = !discovery;
+  document.querySelector("#mqtt-discovery-prefix").hidden = !discovery;
 }
 
 const mqttLabel = label => () => label[setupLanguage==="de" ? 0 : 1];
 const mqttTabsHelp = [
-  ["Die Prognose beruht auf Wetterdaten und dem Anlagenmodell. Für die spätere Prüfung der Prognosegüte kannst du sie mit der gemessenen Leistung vergleichen.",
-   "This forecast uses weather data and the PV system model. Compare it with later measurements to evaluate forecast accuracy."],
-  ["Diese Topics verwenden aktuelle Wechselrichtermesswerte für die nächste Stunde. Nahe Werte enthalten damit bereits Ist-Daten. Für eine unabhängige Prüfung der Prognosegüte nutze die normale Prognose.",
-   "These topics use recent inverter readings to adjust the next hour. Near-term values already incorporate measurements. Use the standard forecast to evaluate the forecast independently."]
+  ["Diese Prognosen verwenden Wetterdaten und das Anlagenmodell. Du kannst sie zum Zielzeitpunkt mit der gemessenen Leistung vergleichen.",
+   "These forecasts use weather data and the PV system model. Compare them with measured power at the target time."],
+  ["Aktuelle Wechselrichtermesswerte ändern die ersten Prognosepunkte. Nach 15 Minuten nimmt der Einfluss ab und nach 60 Minuten endet er.",
+   "Recent inverter readings adjust the first forecast points. The adjustment fades after 15 minutes and ends after 60 minutes."]
 ];
 for (const [index,tab] of mqttTabs.entries()) {
   tab.parentElement.append(settingHelpButton({text:mqttTabsHelp[index]}, () => tab.textContent.trim()));
 }
 document.querySelector("#mqtt-topics-heading").append(settingHelpButton({text:[
-  "Wähle die MQTT-Nachrichten, die Wattmorgen für deine Anlage sendet. Beide Reiter werden gemeinsam gespeichert.",
-  "Choose the MQTT messages Wattmorgen sends for your system. Selections in both tabs are saved together."
+  "Einzelwerte liefern ein JSON-Objekt. Tagesreihen enthalten ein Paket je Datum. Der Broker hält die zuletzt gesendete Nachricht für neue Abonnenten bereit.",
+  "Single values use one JSON object. Daily series publish one packet per date. The broker keeps each topic's latest message for new subscribers."
 ]}, () => uiText("MQTT-Topics")));
 
 function mqttCheckbox(value, label, checked, help) {
@@ -932,6 +1070,10 @@ function mqttTopicGroup(group, selected) {
   return details;
 }
 
+function mqttDefaultTopics(topics) {
+  return new Set(topics.flatMap(group => group.topics.filter(topic => topic.default).map(topic => topic.id)));
+}
+
 function loadMqtt(config={}, topics=[], strings=[]) {
   for (const [field, value] of Object.entries({url:"",user:"",prefix:"wattmorgen",discovery_prefix:"homeassistant"})) {
     form.elements["mqtt_"+field].value=config[field] || value;
@@ -941,6 +1083,7 @@ function loadMqtt(config={}, topics=[], strings=[]) {
   form.elements.mqtt_interval_minutes.value=String(config.interval_minutes || 5);
   const disabledScopes=new Set(config.disabled_scopes);
   const disabledTopics=new Set(config.disabled_topics);
+  const defaults=mqttDefaultTopics(topics);
   const enabledLive=new Set(config.enabled_live_topics);
   const scopes=[["gesamt",["Gesamtanlage","Whole system"]], ...strings.map(row=>[row.id,[row.name,row.name]])];
   document.querySelector("#mqtt-scopes").replaceChildren(...scopes.map(([id,label])=>
@@ -952,7 +1095,7 @@ function loadMqtt(config={}, topics=[], strings=[]) {
       "Publishes selected topics for this array under its own ID."
     ])));
   document.querySelector("#mqtt-panel-normal").replaceChildren(...topics.filter(group=>!group.live)
-    .map(group=>mqttTopicGroup(group,id=>!disabledTopics.has(id))));
+    .map(group=>mqttTopicGroup(group,id=>config.disabled_topics == null ? defaults.has(id) : !disabledTopics.has(id))));
   document.querySelector("#mqtt-panel-live").replaceChildren(...topics.filter(group=>group.live)
     .map(group=>mqttTopicGroup(group,id=>enabledLive.has(id))));
   form.elements.mqtt_password.value="";
@@ -961,11 +1104,46 @@ function loadMqtt(config={}, topics=[], strings=[]) {
 }
 
 for (const name of ["mqtt_enabled","mqtt_home_assistant"]) form.elements[name].addEventListener("change",mqttMode);
+for (const button of document.querySelectorAll("[data-mqtt-template]")) {
+  button.addEventListener("click", async () => {
+    const platform=button.dataset.mqttTemplate;
+    const feedback=document.querySelector("#mqtt-template-feedback");
+    const prefix=input("mqtt_prefix").trim() || "wattmorgen";
+    const scopes=Object.fromEntries([["gesamt",uiText("Gesamtanlage")],
+      ...sourceRows().map(rowData).map(row=>[row.id,row.name || row.id])]);
+    feedback.hidden=true;
+    button.disabled=true;
+    try {
+      await downloadArchive("mqtt-template",{
+          platform,language:setupLanguage,prefix,scopes,...mqttSelection(),
+          broker:input("mqtt_url"),broker_user:input("mqtt_user"),broker_password:input("mqtt_password"),
+          timezone:input("timezone") || "Europe/Berlin",
+          weather_days:input("weather_days") || 6,
+          clear_days:input("clear_days") || 365,
+          discovery_prefix:form.elements.mqtt_home_assistant.checked ? input("mqtt_discovery_prefix") || "homeassistant" : ""
+      },"wattmorgen-"+platform+".zip");
+    } catch (error) {
+      uiMessage(feedback, () => {
+        const detail=uiText(error.message);
+        const generic=uiText("Vorlage konnte nicht heruntergeladen werden.");
+        return detail && (setupLanguage==="de" || detail!==error.message) ? detail : generic;
+      });
+      feedback.hidden=false;
+    } finally { button.disabled=false; }
+  });
+}
 for (const [id, checked] of [["mqtt-topic-all",true],["mqtt-topic-none",false]]) {
   document.querySelector("#"+id).addEventListener("click",()=>{
     document.querySelectorAll(".mqtt-topic-panel:not([hidden]) input").forEach(box=>box.checked=checked);
   });
 }
+document.querySelector("#mqtt-topic-defaults").addEventListener("click",()=> {
+  const defaults=mqttDefaultTopics(mqttCatalog);
+  document.querySelectorAll(".mqtt-topic-panel input").forEach(box=>box.checked=defaults.has(box.value));
+  const feedback=document.querySelector("#mqtt-feedback");
+  feedback.dataset.state="";
+  uiMessage(feedback, () => uiText("Standard-Topics ausgewählt. Speichere die Einstellungen, um die Auswahl zu übernehmen."));
+});
 document.querySelector("#mqtt-check").addEventListener("click", async event => {
   const button=event.currentTarget, feedback=document.querySelector("#mqtt-feedback");
   if (!form.elements.mqtt_url.reportValidity()) return;
@@ -1000,7 +1178,7 @@ function satelliteLabel(source) {
 
 function payload() {
   const values = {...locationInputs(), ...Object.fromEntries(["timezone","train_from","output_db"].map(name => [name,input(name)]))};
-  const forecast=Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"].map(key=>[key,input(key)]));
+  const forecast={...Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","band_percentile"].map(key=>[key,input(key)])), ...weatherOptions()};
   const strings=sourceRows().map(rowData);
   const provider=input("station_provider");
   const useWeather=form.elements.use_training_weather.checked;
@@ -1011,7 +1189,7 @@ function payload() {
     if (input("satellite_mode")==="manual") station.sources=satelliteFields.map(input).filter(Boolean);
   }
   return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings,forecast,
-          training_station:station,use_training_weather:useWeather,export:exportPayload(),mqtt:mqttPayload()};
+          training_station:station,use_training_weather:useWeather,export:exportPayload(),mqtt:mqttPayload(), ...kachelmannInput()};
 }
 
 const stationCard=document.querySelector("#training-station");
@@ -1224,6 +1402,7 @@ applyRecommendation.addEventListener("click",()=>{
     return;
   }
   chooseObservation(recommendation.recommendation.source);
+  document.querySelector("#training-weather-options").open=true;
   showStationReport(null);
   uiMessage(stationReport,()=>uiText("Empfehlung ausgewählt. Übernimm sie mit „Speichern und starten“."));
 });
@@ -1258,21 +1437,49 @@ const weatherCoverage = document.querySelector("#weather-coverage");
 const weatherUsePoint = document.querySelector("#weather-use-point");
 const weatherSelect = form.elements.weather_model;
 const weatherChain = document.querySelector("#weather-chain");
+const weatherSlots = ["short","medium","long"];
+const kachelmannSettings = document.querySelector("#kachelmann-settings");
+const benchmarkKeyNote = document.querySelector("#benchmark-key-note");
+let kachelmannInChain = false;
+let kachelmannSaved = false;
+
+function kachelmannInput() {
+  const key = input("kachelmann_key").trim();
+  if (key) return {kachelmann_key:key};
+  return form.elements.kachelmann_clear.checked ? {kachelmann_key:""} : {};
+}
+
+function loadKachelmann(data) {
+  kachelmannSaved = data.kachelmann_key_set === true;
+  form.elements.kachelmann_clear.checked = false;
+  form.elements.kachelmann_key.value = "";
+  uiAttribute(form.elements.kachelmann_key,"placeholder",kachelmannSaved ? "Gespeichert" : "",true);
+  updateWeatherChain();
+}
+
+function weatherOptions() {
+  return {weather_model:input("weather_model"),
+          weather_chain:Object.fromEntries(weatherSlots.map(key=>[key,input("weather_"+key)])),
+          weather_benchmark:form.elements.weather_benchmark.checked};
+}
 let weatherCatalog;
 let automaticWeatherChoice = false;
 const weatherStates = {available:"Daten verfügbar", outside:"Kein Modellgitter am Wetterpunkt",
-  missing:"Unvollständige Wetterdaten", unknown:"Wetterdienst nicht erreichbar"};
+  missing:"Unvollständige Wetterdaten", unknown:"Wetterdienst nicht erreichbar",
+  credentials:"API-Schlüssel, Standort oder Abonnement prüfen", location:"Wetterpunkt im API-Abo prüfen",
+  limited:"API-Abruflimit erreicht"};
 let weatherSuggestion;
 let weatherRevision = 0;
 let savedWeatherKey = null;
 
 function weatherKey(data) {
   const {latitude,longitude,elevation_m}=data.forecast_weather_grid || data;
-  return JSON.stringify([Number(latitude),Number(longitude),Number(elevation_m),data.forecast.weather_model]);
+  return JSON.stringify([Number(latitude),Number(longitude),Number(elevation_m),data.forecast.weather_model,data.forecast.weather_chain]);
 }
 
 function weatherName(key) {
-  return weatherCatalog.models[key]?.name || key;
+  const source = weatherCatalog.models[key];
+  return source?.paid ? source.name + " · " + uiText("Kostenpflichtig") : source?.name || key;
 }
 
 function ringContains(ring, longitude, latitude) {
@@ -1309,39 +1516,69 @@ function renderWeatherModels() {
     (preset === recommended ? " · ★ " + uiText("Empfohlen") : ""),preset.key));
   const individual = Object.keys(weatherCatalog.models).map(key=>sourceOption(weatherName(key),key));
   weatherSelect.replaceChildren(group("Ländervorauswahl",presets),
-    group("Weitere Auswahl", [sourceOption("ICON-D2 → ICON-EU","d2_eu"), ...individual]));
+    group("Weitere Auswahl", [sourceOption(uiText("Eigene Wetterkette"),"custom"),sourceOption("ICON-D2 → ICON-EU","d2_eu"), ...individual]));
   weatherSelect.value = selected;
+  for (const slot of weatherSlots) {
+    const field = form.elements["weather_"+slot];
+    const current = field.value || weatherCatalog.default_chain[slot];
+    field.replaceChildren(...Object.keys(weatherCatalog.models).map(key=>sourceOption(weatherName(key),key)));
+    field.value = current;
+  }
   updateWeatherChain();
 }
 
 function weatherModelKeys() {
   const selected = weatherSelect.value || "auto";
+  if (selected === "custom") return [...new Set(Object.values(weatherOptions().weather_chain))];
   return weatherCatalog?.chains[selected] || [selected];
 }
 
 function updateWeatherChain() {
   if (!weatherCatalog) return;
   const keys = weatherModelKeys();
+  document.querySelector("#weather-chain-settings").hidden = weatherSelect.value !== "custom";
+  const paidInChain = keys.includes("kachelmann");
+  const benchmark = form.elements.weather_benchmark.checked;
+  if (paidInChain !== kachelmannInChain) kachelmannSettings.open = paidInChain;
+  kachelmannInChain = paidInChain;
+  kachelmannSettings.hidden = !paidInChain && !benchmark && !kachelmannSaved;
+  benchmarkKeyNote.hidden = !benchmark;
+  document.querySelector("#kachelmann-key-clear").hidden = !kachelmannSaved;
   weatherChain.hidden = keys.length < 2;
   weatherChain.textContent = keys.map(weatherName).join(" → ");
 }
 
+function weatherModelDetails(key) {
+  const model = weatherCatalog?.models[key];
+  if (!model) return "";
+  const language = setupLanguage === "de" ? 0 : 1;
+  const format = new Intl.NumberFormat(setupLanguage);
+  const terms = [];
+  if (model.grid_km) terms.push(uiText("Modellraster") + " " + format.format(model.grid_km) + " km");
+  if (model.update_hours) terms.push(uiText("Modellstart alle") + " " + model.update_hours + " h");
+  terms.push(uiText("Bis zu") + " " + model.horizon_hours + " h");
+  if (!model.paid) terms.push(uiText("Zeitauflösung") + " " + model.step + " min");
+  terms.push(model.ensemble ? uiText("Ensemble") + " · " + model.ensemble + " " + uiText("Mitglieder") +
+    " · " + model.ensemble_step + " min" : uiText("Ohne Ensemble in Wattmorgen"));
+  return [weatherName(key),terms.join(" · "),model.availability[language]].filter(Boolean).join("\n");
+}
+
 function weatherModelHelp() {
-  const locale = setupLanguage === "de" ? "de" : "en";
   const intro = uiText("Ein Länderprofil verwendet je Zeitpunkt das erste Modell mit vollständigen Wetterdaten.");
   if (!weatherCatalog) return intro;
-  const format = new Intl.NumberFormat(locale);
-  const details = weatherModelKeys().map(key => {
-    const model = weatherCatalog.models[key];
-    const terms = [model.name, format.format(model.grid_km) + " km",
-      uiText("Modellstart alle") + " " + model.update_hours + " h",
-      uiText("Bis zu") + " " + model.horizon_hours + " h",
-      uiText("Zeitauflösung") + " " + model.step + " min"];
-    if (model.ensemble) terms.push(uiText("Ensemble") + " " + model.ensemble);
-    return terms.join(" · ") + (model.availability[locale === "de" ? 0 : 1]
-      ? "\n" + model.availability[locale === "de" ? 0 : 1] : "");
-  });
-  return [intro,...details,uiText("Der Container prüft alle 10 Minuten auf neue Wetterdaten.")].join("\n\n");
+  const selected = weatherModelKeys();
+  const keys = [...new Set([...selected,...Object.keys(weatherCatalog.models)])];
+  return [
+    intro,
+    uiText("Wattmorgen prüft alle 5 Minuten auf neue Hauptläufe und alle 10 Minuten auf neue Ensembledaten."),
+    uiText("Aktuelle Auswahl") + " · " + selected.map(weatherName).join(" → "),
+    ...keys.map(weatherModelDetails)
+  ].join("\n\n");
+}
+
+function weatherSlotHelp(slot, descriptions) {
+  return [descriptions[setupLanguage === "de" ? 0 : 1],
+    weatherModelDetails(input("weather_"+slot))].filter(Boolean).join("\n\n");
 }
 
 function resetWeatherCheck() {
@@ -1363,14 +1600,15 @@ async function checkWeather(data) {
     throw new Error("Breitengrad, Längengrad und Höhe des Wetterpunkts angeben.");
   }
   uiMessage(weatherReport, () => uiText("Prüft die Wetterdaten …"));
-  const result = await api("weather-check", {grid, model:data.forecast.weather_model});
+  const result = await api("weather-check", {grid, model:data.forecast.weather_model, chain:data.forecast.weather_chain, benchmark:data.forecast.weather_benchmark, ...kachelmannInput()});
   if (revision !== weatherRevision) return null;
   weatherSuggestion = result.suggestion;
   weatherUsePoint.hidden = !weatherSuggestion;
   weatherCoverage.replaceChildren(...result.models.map(row => {
     const item = document.createElement("li");
     item.dataset.available = row.status === "available";
-    uiMessage(item, () => weatherName(row.model) + " · " + uiText(weatherStates[row.status]));
+    uiMessage(item, () => weatherName(row.model) + " · " + uiText(weatherStates[row.status]) +
+      (row.station_name ? ` · ${row.station_name} (${row.station_distance_km.toLocaleString(setupLanguage)} km)` : ""));
     return item;
   }));
   weatherCoverage.hidden = false;
@@ -1390,7 +1628,7 @@ async function checkWeather(data) {
 
 async function manualWeatherCheck() {
   weatherCheck.disabled = true;
-  try { await checkWeather({...locationInputs(),forecast:{weather_model:input("weather_model")}}); }
+  try { await checkWeather({...locationInputs(),forecast:weatherOptions()}); }
   catch (error) {
     weatherReport.dataset.state = "error";
     uiMessage(weatherReport, () => uiText(error.message));
@@ -1405,27 +1643,34 @@ weatherUsePoint.addEventListener("click", () => {
   form.elements.weather_latitude.closest("details").open = true;
   manualWeatherCheck();
 });
-for (const name of ["latitude","longitude","elevation_m","weather_latitude","weather_longitude","weather_elevation","weather_model"]) {
+for (const name of ["latitude","longitude","elevation_m","weather_latitude","weather_longitude","weather_elevation","weather_model","weather_short","weather_medium","weather_long","kachelmann_key","kachelmann_clear"]) {
   form.elements[name].addEventListener("input", resetWeatherCheck);
 }
 for (const key of ["latitude","longitude"]) form.elements[key].addEventListener("input",renderWeatherModels);
+for (const name of ["weather_short","weather_medium","weather_long","weather_benchmark"])
+  form.elements[name].addEventListener("change",updateWeatherChain);
+form.elements.kachelmann_clear.addEventListener("change",()=>{
+  if (form.elements.kachelmann_clear.checked) form.elements.kachelmann_key.value = "";
+});
 weatherSelect.addEventListener("change",()=>{
   automaticWeatherChoice = false;
   updateWeatherChain();
 });
 
+let savingSettings=false;
 async function submit(path) {
-  if (!form.reportValidity()) return;
+  if (savingSettings || retrainSubmitting || !form.reportValidity()) return;
   const data=payload();
-  const buttons=[...form.querySelectorAll("button")];
+  savingSettings=true;
+  const buttons=[...form.querySelectorAll("button:not(:disabled)")];
   buttons.forEach(button=>button.disabled=true);
   checks.replaceChildren();
   try {
-    if (path !== "config" || weatherKey(data) !== savedWeatherKey) {
+    if (path === "config" && (weatherKey(data) !== savedWeatherKey || "kachelmann_key" in data)) {
       message("Prüft die Wetterdaten …");
       const weatherResult = await checkWeather(data);
       if (!weatherResult) return;
-      if (path === "config" && !weatherResult.primary && !weatherResult.uncertain)
+      if (!weatherResult.primary && !weatherResult.uncertain)
         throw new Error("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.");
     }
     message("Prüft Moduldaten und ausgewählte Messreihen …");
@@ -1450,10 +1695,11 @@ async function submit(path) {
     message(path==="config" ? answer.changed ? savedMessages[answer.training]
       : "Einstellungen unverändert." : "Einrichtung geprüft.");
     if (path==="config") {
-      await status();
       automaticWeatherChoice = false;
       const saved=await api("config");
       savedWeatherKey=weatherKey(saved);
+      document.querySelector("#first-setup").hidden = true;
+      loadKachelmann(saved);
       loadConnection("",saved.influx);
       loadConnection("output_",saved.output_influx||{});
       loadConnection("export_",saved.export.separate?saved.export.influx||{}:{});
@@ -1461,7 +1707,11 @@ async function submit(path) {
       if (!shadeDirty) initializeShade(saved);
     }
   } catch(error) { message(error.message,true); }
-  finally { buttons.forEach(button=>button.disabled=false); }
+  finally {
+    savingSettings=false;
+    buttons.filter(button=>button!==shadeRetrain).forEach(button=>button.disabled=false);
+    await status();
+  }
 }
 document.querySelector("#check").addEventListener("click",()=>submit("check"));
 form.addEventListener("submit",event=>{event.preventDefault(); submit("config");});
@@ -1476,6 +1726,8 @@ const shadeCrosshair=document.querySelector("#shade-crosshair");
 const shadeStatus=document.querySelector("#shade-status");
 const shadeRetrain=document.querySelector("#shade-retrain");
 const shadeTrainingStatus=document.querySelector("#shade-training-status");
+const trainingRequestFeedback=document.querySelector("#training-request-feedback");
+const shadeTrainingProgress=document.querySelector("#shade-training-progress");
 const shadeSave=document.querySelector("#shade-save");
 const shadeAdd=document.querySelector("#shade-add");
 const shadePeriods=document.querySelector("#shade-periods");
@@ -1778,14 +2030,19 @@ shadeButtons();
 shadeRetrain.addEventListener("click",async()=>{
   retrainSubmitting=true;
   shadeRetrain.disabled=true;
+  trainingRequestFeedback.hidden=true;
+  uiMessage(shadeTrainingStatus, () => uiText("Neutraining wird angefordert …"));
   try {
     await api("retrain-shade",{});
     uiMessage(shadeTrainingStatus, () => uiText("Neutraining eingeplant."));
   } catch(error) {
-    uiMessage(shadeTrainingStatus, () => uiText(error.message));
-    return;
-  } finally { retrainSubmitting=false; }
-  await status();
+    uiMessage(trainingRequestFeedback, () => uiText(error.message));
+    trainingRequestFeedback.dataset.state="error";
+    trainingRequestFeedback.hidden=false;
+  } finally {
+    retrainSubmitting=false;
+    await status();
+  }
 });
 
 async function status() {
@@ -1795,8 +2052,11 @@ async function status() {
     const training=update.training, box=document.querySelector("#training-box");
     const running=training?.status==="running";
     const queued=training?.status==="queued" || (update.retraining && !running);
-    shadeRetrain.disabled=retrainSubmitting || !update.can_train || running || queued || update.retraining;
-    box.hidden=!training && !queued;
+    shadeRetrain.disabled=retrainSubmitting || savingSettings || !update.can_train || running || queued;
+    shadeTrainingStatus.dataset.state=training?.status || "";
+    box.hidden=!(queued || running || training?.status==="error");
+    shadeTrainingProgress.hidden=!running;
+    shadeTrainingProgress.value=training?.percent??0;
     if (training || queued) {
       box.dataset.state=queued?"queued":training.status;
       const progress=document.querySelector("#training-progress");
@@ -1814,13 +2074,17 @@ async function status() {
       uiMessage(document.querySelector("#training-label"), progressLabel);
       uiMessage(shadeTrainingStatus, progressLabel);
     } else {
-      uiMessage(shadeTrainingStatus, () => "");
+      uiMessage(shadeTrainingStatus, () => uiText(update.can_train ? "Bereit zum Trainieren." :
+        "Zum Trainieren brauchst du eine gespeicherte PV-Messreihe."));
     }
     if (training?.status==="done" && !queued && (trainingState==="running" || trainingState==="queued") && !shadePanel.hidden) {
       requestShade(shadeDirty?"preview":"load");
     }
     trainingState=queued?"queued":training?.status;
   } catch (_) {
+    shadeRetrain.disabled=true;
+    shadeTrainingProgress.hidden=true;
+    uiMessage(shadeTrainingStatus, () => uiText("Dienststatus vorübergehend nicht verfügbar."));
     uiMessage(document.querySelector("#status"), () => uiText("Dienststatus vorübergehend nicht verfügbar."));
   }
 }
@@ -1830,6 +2094,7 @@ async function initialize() {
   ]);
   mqttCatalog=topicCatalog;
   savedWeatherKey=catalog.configured?weatherKey(data):null;
+  document.querySelector("#first-setup").hidden = catalog.configured;
   schema=configSchema;
   weatherCatalog=catalog;
   automaticWeatherChoice=!catalog.configured;
@@ -1838,6 +2103,7 @@ async function initialize() {
     if (data[key]!=null) form.elements[key].value=data[key];
   }
   loadConnection("",data.influx);
+  document.querySelector("#influx-input").open=Boolean(input("url"));
   renderWeatherModels();
   loadOutput(data);
   loadMqtt(data.mqtt,mqttCatalog,data.strings);
@@ -1864,6 +2130,7 @@ async function initialize() {
     form.elements[name].replaceChildren(sourceOption(index===0?"Auswählen":"Keine Ersatzquelle",""),...options);
   });
   chooseObservation(data.training_station);
+  document.querySelector("#training-weather-options").open = Boolean(data.training_station) || data.use_training_weather === false;
   if (mainOutput()) await refreshPrimaryOutput();
   await status();
 }

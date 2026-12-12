@@ -36,24 +36,22 @@ LEADS = {
 }
 TIMELINES = set(MODELS) - {"source_status"}
 LIVE_CURVES = {WEATHER_LIVE, "ens_mean_live", "weather_live_lower", "weather_live_upper"}
+NEXT_VALUE = {FORECAST_POWER, FORECAST_LIVE, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE, "clear_power"}
+TODAY_VALUE = {FORECAST_DAILY, FORECAST_DAILY_CURVES, "clear_daily"}
 
 CURVES = {
     WEATHER: ("Wetterprognose", "Weather forecast",
-              "Erwartete PV-Leistung aus dem Wettermodell, der Anlage und ihrem Schattenprofil. "
-              "Die Kurve eignet sich für den späteren Vergleich mit den Istwerten.",
-              "Expected PV power from the weather model, the PV system and its shade profile. "
-              "Use this curve to compare the forecast with actual readings later."),
+              "Für jeden Zielzeitpunkt liefert das erste verfügbare Modell der eingestellten Kette den Hauptlauf.",
+              "At each target time, the first available model in the configured chain supplies its main run."),
     WEATHER_LIVE: ("Wetterprognose mit WR-Livekorrektur", "Weather forecast with inverter correction",
-                   "Aktuelle Wechselrichtermesswerte korrigieren die Wetterprognose. Der Einfluss nimmt nach 15 Minuten ab "
-                   "und endet nach 60 Minuten. Nahe Werte enthalten bereits Ist-Daten.",
-                   "Recent inverter readings adjust the weather forecast. The adjustment fades after 15 minutes "
-                   "and ends after 60 minutes. Near-term values already incorporate actual readings."),
+                   "Die kurzfristige Anpassung setzt frische PV-Messwerte und genügend Tageslicht voraus.",
+                   "The near-term adjustment needs fresh PV readings and enough daylight."),
     "ens_mean": ("Ensemble-Mittel", "Ensemble mean",
                  "Mittelwert der PV-Prognosen aus den verfügbaren Wettervarianten. Fehlt das Ensemble, nutzt Wattmorgen den Hauptlauf.",
                  "Average PV forecast across the available weather variants. Wattmorgen uses the main model run when the ensemble is missing."),
     "ens_mean_live": ("Ensemble-Mittel mit WR-Livekorrektur", "Ensemble mean with inverter correction",
-                      "Die Wechselrichterkorrektur verschiebt das Ensemble-Mittel in der ersten Stunde.",
-                      "The inverter adjustment shifts the ensemble mean within the first hour."),
+                      "Fehlt das Ensemble, bildet der Hauptlauf desselben Modells die Grundlage.",
+                      "When the ensemble is missing, the starting point is the same model's main run."),
     "weather_lower": ("Untere Prognosegrenze", "Lower forecast bound",
                       "Unteres Perzentil der PV-Leistung aus den Wettervarianten, zum Beispiel P10 bei 10 Prozent.",
                       "Lower power percentile across the weather variants, for example P10 when set to 10 percent."),
@@ -61,39 +59,39 @@ CURVES = {
                       "Oberes Perzentil der PV-Leistung aus den Wettervarianten, zum Beispiel P90 bei 10 Prozent.",
                       "Upper power percentile across the weather variants, for example P90 when set to 10 percent."),
     "weather_live_lower": ("Untere Grenze mit WR-Livekorrektur", "Lower bound with inverter correction",
-                           "Die Wechselrichterkorrektur verschiebt die untere Ensemblegrenze in der ersten Stunde.",
-                           "The inverter adjustment shifts the lower ensemble bound within the first hour."),
+                           "Bei 10 % ist dies P10 nach der Anpassung. Der Wert setzt ein verfügbares Ensemble voraus.",
+                           "At 10%, this is the adjusted P10. It needs ensemble data."),
     "weather_live_upper": ("Obere Grenze mit WR-Livekorrektur", "Upper bound with inverter correction",
-                           "Die Wechselrichterkorrektur verschiebt die obere Ensemblegrenze in der ersten Stunde.",
-                           "The inverter adjustment shifts the upper ensemble bound within the first hour."),
+                           "Bei 10 % ist dies P90 nach der Anpassung. Der Wert setzt ein verfügbares Ensemble voraus.",
+                           "At 10%, this is the adjusted P90. It needs ensemble data."),
     "klar": ("Schönwetterprofil", "Clear-sky profile",
              "Erwartete Leistung bei klarem Himmel mit den Schatten der Anlage.",
              "Expected power under a clear sky, including shade at the site."),
 }
 
 METRIC_HELP = {
-    "today_kwh": ("Erwarteter Ertrag in kWh für den gesamten heutigen Kalendertag der Anlage. Für vergangene Intervalle gilt die jeweils gespeicherte Prognose.",
-                  "Expected yield in kWh for the full local day, using the saved forecasts for elapsed intervals."),
-    "remaining_today_kwh": ("Erwarteter Ertrag in kWh ab jetzt bis Mitternacht. Das laufende Intervall zählt anteilig.",
-                            "Expected yield in kWh from now to local midnight. The current interval is prorated."),
-    "tomorrow_kwh": ("Erwarteter Ertrag in kWh für den vollständigen morgigen Kalendertag der Anlage.",
-                     "Expected yield in kWh for the full next calendar day at the site."),
-    "current_hour_kwh": ("Erwarteter Ertrag in kWh für die ganze aktuelle Uhrstunde der Anlage.",
-                         "Expected yield in kWh for the entire current clock hour at the site."),
-    "next_hour_kwh": ("Erwarteter Ertrag in kWh für die nächste volle Uhrstunde der Anlage.",
-                      "Expected yield in kWh for the next full clock hour at the site."),
-    "power_now_w": ("Erwartete Leistung in Watt für das laufende Prognoseintervall.",
-                    "Expected power in watts for the current forecast interval."),
-    "power_1h_w": ("Erwartete Leistung in Watt eine Stunde ab jetzt.",
-                   "Expected power in watts one hour from now."),
-    "power_12h_w": ("Erwartete Leistung in Watt zwölf Stunden ab jetzt.",
-                    "Expected power in watts twelve hours from now."),
-    "power_24h_w": ("Erwartete Leistung in Watt 24 Stunden ab jetzt.",
-                    "Expected power in watts 24 hours from now."),
-    "peak_today_ms": ("Beginn des frühesten Intervalls mit der höchsten Leistung heute, als ISO-Zeitstempel in UTC.",
-                      "Start of the earliest interval with today's highest power, as an ISO timestamp in UTC."),
-    "peak_tomorrow_ms": ("Beginn des frühesten Intervalls mit der höchsten Leistung morgen, als ISO-Zeitstempel in UTC.",
-                         "Start of the earliest interval with tomorrow's highest power, as an ISO timestamp in UTC."),
+    "today_kwh": ("Der Wert in kWh zählt auch abgelaufene Intervalle mit ihrer damals gespeicherten Prognose.",
+                  "The kWh total includes elapsed intervals using their saved forecasts."),
+    "remaining_today_kwh": ("Für die verbleibenden kWh bis Mitternacht zählt das laufende Intervall nur anteilig.",
+                            "The kWh remaining before local midnight include only the unelapsed part of the current interval."),
+    "tomorrow_kwh": ("Der Wert in kWh umfasst Mitternacht bis Mitternacht in der Anlagenzeitzone. Bei Lücken ist value null.",
+                     "The kWh total runs from midnight to midnight in the site time zone. If coverage is incomplete, value is null."),
+    "current_hour_kwh": ("Um 14:40 gilt der kWh-Wert für 14:00 bis 15:00 Uhr.",
+                         "At 14:40, the kWh value covers 14:00 to 15:00."),
+    "next_hour_kwh": ("Um 14:40 gilt der kWh-Wert für 15:00 bis 16:00 Uhr.",
+                      "At 14:40, the kWh value covers 15:00 to 16:00."),
+    "power_now_w": ("Um 14:07 gilt im 15-Minuten-Raster der Wattwert aus dem Prognosepunkt von 14:00 Uhr.",
+                    "At 14:07 on a 15-minute grid, this uses the watt value from the 14:00 point."),
+    "power_1h_w": ("Um 14:07 gilt der Wattwert aus dem Prognoseintervall, das 15:07 Uhr enthält.",
+                   "At 14:07, this takes the value in watts from the forecast slot covering 15:07."),
+    "power_12h_w": ("Der Zielzeitpunkt kann am nächsten Tag liegen. Um 20:00 Uhr enthält das Topic beispielsweise die Leistung für 08:00 Uhr.",
+                    "The target may fall on the next day. At 20:00, for example, the topic gives the power at 08:00."),
+    "power_24h_w": ("Der Zielzeitpunkt liegt exakt 24 Stunden später. Bei einer Zeitumstellung kann die örtliche Uhrzeit abweichen.",
+                    "The target is exactly 24 hours later. The local clock time can differ across a daylight-saving change."),
+    "peak_today_ms": ("Bei mehreren gleich hohen Spitzen gilt die erste. value enthält einen UTC-Zeitstempel und kann auch in der Vergangenheit liegen.",
+                      "Ties use the first peak. The UTC timestamp in value can be in the past."),
+    "peak_tomorrow_ms": ("value enthält den Beginn des Spitzenintervalls als UTC-Zeitstempel. Bei fehlenden Prognosewerten oder ohne Erzeugung ist value null.",
+                         "value is the start of the peak interval in UTC. If forecast points are missing or no generation is expected, value is null."),
 }
 
 MEASUREMENTS = {
@@ -141,41 +139,67 @@ MEASUREMENTS = {
                       "Zeitpunkt und Alter des zuletzt verfügbaren EUMETSAT-Satellitenbilds.",
                       "Timestamp and age of the latest available EUMETSAT satellite image."),
 }
-CHANNELS = {
-    "state": (("Einzelwert", "State"), ("Enthält einen Wert für den nächsten Prognosepunkt, den heutigen Tag "
-                                       "oder den jüngsten gespeicherten Zeitpunkt dieser Reihe.",
-                                       "Contains the next forecast point, today's yield or the latest saved value for this series.")),
-    "series": (("Tagesreihe", "Daily series"), ("Enthält die Zeitpunkte und Werte eines Kalendertags der Anlage als JSON-Dokument.",
-                                               "Contains timestamps and values for one local calendar day in a JSON document.")),
+CHANNELS = {"state": ("Einzelwert", "State"), "series": ("Tagesreihe", "Daily series")}
+FIELDS = {
+    FORECAST_BOUNDS: "lower_w, upper_w, percentile",
+    FORECAST_DAILY_CURVES: "kwh, complete",
+    "scores": "predicted_w, actual_w, abs_error_w, sq_error_w",
+    "daily_scores": "error_kwh, abs_error_kwh",
+    "training": "training_days, training_periods, training_minutes",
+    "source_status": "image_time_s, age_min",
 }
 
 
+def measurement_help(measurement, channel):
+    fields = FIELDS.get(measurement, "w" if measurement in NEXT_VALUE | {"actual", FORECAST_LIVE_RUNS} else "kwh")
+    if channel == "series":
+        return (f"Für die Zeitachse gilt points[].time in UTC. Werte je Punkt stehen in {fields}.",
+                f"Use points[].time in UTC for the time axis. Each point carries {fields}.")
+    if measurement in NEXT_VALUE:
+        return (f"time zeigt den Beginn des nächsten Prognoseintervalls. Für das bereits laufende Intervall nutze die Kennzahl Leistung jetzt. Felder hier sind {fields}.",
+                f"time is the start of the next forecast interval. Use the Power now metric for the current interval. Read {fields} here.")
+    if measurement in TODAY_VALUE:
+        return (f"time bezeichnet den Beginn des heutigen Kalendertags der Anlage. Werte stehen in {fields}.",
+                f"time is the start of today's calendar day at the site. Read {fields} for the values.")
+    return (f"Der zuletzt gespeicherte Punkt mit UTC-Zeitstempel time. Felder für die Auswertung sind {fields}.",
+            f"The latest saved point with its UTC timestamp in time. Read {fields} for the values.")
+
+
+DEFAULT_TOPIC_KEYS = frozenset({
+    *(f"forecast/{WEATHER}/{field}" for field in (
+        "today_kwh", "remaining_today_kwh", "tomorrow_kwh", "current_hour_kwh", "next_hour_kwh",
+        "power_now_w", "peak_today_ms", "peak_tomorrow_ms",
+    )),
+    f"series/{FORECAST_POWER}/{WEATHER}/default",
+})
+
+
 def describe(topic_id, label, help_text):
-    return {"id": topic_id, "label": label, "help": help_text}
+    return {"id": topic_id, "label": label, "help": help_text, "default": topic_id in DEFAULT_TOPIC_KEYS}
 
 
 def mqtt_topics():
     groups = [{
         "label": ("Dienststatus", "Service status"), "live": False,
-        "help": ("Allgemeine Meldungen für diese Wattmorgen-Instanz.", "General messages for this Wattmorgen instance."),
+        "help": ("Diese Topics stehen direkt unter dem MQTT-Präfix. Die Auswahl der Dachflächen beeinflusst sie nicht.",
+                 "These topics sit directly under the MQTT prefix and apply to the entire instance."),
         "topics": [
             describe("availability", ("Verfügbarkeit", "Availability"),
-                     ("Meldet online oder offline, auch bei einer unterbrochenen MQTT-Verbindung.",
-                      "Reports online or offline, including an unexpected MQTT disconnect.")),
+                     ("Der Broker sendet offline auch bei unerwartetem Verbindungsabbruch. Nutze das Topic als Verfügbarkeitssignal für Sensoren.",
+                      "The broker sends offline after an unexpected disconnect. Use this topic to set sensor availability.")),
             describe("metadata", ("Metadaten", "Metadata"),
-                     ("Enthält die Topic-Struktur, Dachflächen, Anlagenzeitzone, Einheiten und das Aktualisierungsintervall.",
-                      "Contains topic paths, arrays, site time zone, units and the refresh interval.")),
+                     ("scopes ordnet die Dachflächen-IDs ihren Anzeigenamen zu. Die Nachricht enthält auch die Topic-Muster und die Anlagenzeitzone.",
+                      "scopes maps array IDs to display names. The message also contains topic patterns and the site time zone.")),
             describe("status", ("Wattmorgen-Status", "Wattmorgen status"),
-                     ("Meldet Dienstzustand, Version, Prognosestand und Fortschritt des Schattentrainings.",
-                      "Reports service state, version, forecast state and shade training progress.")),
+                     ("forecast_status und training_status zeigen, ob Prognose und Training laufen oder auf Daten warten. time gibt den Versandzeitpunkt an.",
+                      "Check forecast_status and training_status for forecast and training activity. time records when the message was sent.")),
         ],
     }]
     for curve, (*label, de_help, en_help) in CURVES.items():
         groups.append({
             "label": (f"{label[0]} · Kennzahlen", f"{label[1]} · Metrics"), "live": curve in LIVE_CURVES,
             "help": (de_help, en_help),
-            "topics": [describe(f"forecast/{curve}/{field}", (de, en),
-                                (f"{METRIC_HELP[field][0]} {de_help}", f"{METRIC_HELP[field][1]} {en_help}"))
+            "topics": [describe(f"forecast/{curve}/{field}", (de, en), METRIC_HELP[field])
                        for field, (de, en, _) in OVERVIEW_FIELDS.items()],
         })
     for measurement, models in MODELS.items():
@@ -189,8 +213,6 @@ def mqtt_topics():
             group_help = (de_help, en_help)
             if live and len(matching) < len(models):
                 group_label = (de + " mit WR-Livekorrektur", en + " with inverter correction")
-                group_help = (de_help + " Die Werte enthalten die Wechselrichterkorrektur.",
-                              en_help + " These values incorporate the inverter adjustment.")
             entries = []
             for model in matching:
                 variant = CURVES[model][:2] if measurement == FORECAST_DAILY_CURVES else ("", "")
@@ -198,16 +220,16 @@ def mqtt_topics():
                     variant = ("Gemessen", "Measured") if model == "ist" else ("Wetterreferenz", "Weather reference")
                 for lead in LEADS.get(measurement, ("default",)):
                     for channel in columns:
-                        label, help_text = CHANNELS[channel]
+                        label = CHANNELS[channel]
                         suffix = "" if lead == "default" else f" · {lead[:-1]} {'min' if lead.endswith('m') else 'd'}"
                         entries.append(describe(f"{channel}/{measurement}/{model}/{lead}",
                             tuple(" · ".join(filter(None, (item, kind))) + suffix for item, kind in zip(label, variant)),
-                            tuple(" ".join(filter(None, (body, detail, name + suffix if suffix or name else "")))
-                                  for body, detail, name in zip(group_help, help_text, variant))))
+                            measurement_help(measurement, channel)))
             groups.append({"label": group_label, "live": live, "help": group_help, "topics": entries})
     return groups
 
 
 TOPIC_KEYS = {entry["id"] for group in mqtt_topics() for entry in group["topics"]}
 LIVE_TOPIC_KEYS = {entry["id"] for group in mqtt_topics() if group["live"] for entry in group["topics"]}
+DEFAULT_DISABLED_TOPICS = sorted(TOPIC_KEYS - LIVE_TOPIC_KEYS - DEFAULT_TOPIC_KEYS)
 

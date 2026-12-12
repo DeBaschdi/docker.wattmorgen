@@ -111,11 +111,75 @@ const english = {
   "Die Wetterprognose zeigt den erwarteten Ertrag mit dem gewählten Wettermodell. Das Schönwetterprofil zeigt das Potenzial bei klarem Himmel.": "The weather forecast estimates generation using the selected model. The clear-sky profile shows the potential under a clear sky.",
   "Wähle einen String und einen Tag. Gespeicherte Wattwerte an diesen Uhrzeiten haben Vorrang vor dem berechneten oder gelernten Profil und gelten jedes Jahr.": "Choose a string and a day. Saved power values at these times override the calculated or learned profile and repeat every year.",
   "Wattmorgen-Einstellungen": "Wattmorgen settings",
+  "Wattmorgen zum ersten Mal einrichten": "Set up Wattmorgen",
+  "Trage den Standort und die Moduldaten ein. Wähle dann unter InfluxDB, wo Wattmorgen die Prognose speichern soll.": "Enter your site and module details, then choose where Wattmorgen should store its forecasts in InfluxDB.",
+  "Mit deinen bisherigen PV-Messungen kann Wattmorgen zusätzlich lernen, wann die Module im Schatten liegen.": "If you have PV readings, Wattmorgen can also learn when your modules are shaded.",
+  "Standort eintragen": "Enter site details",
+  "PV-Strings erfassen": "Add PV strings",
+  "InfluxDB verbinden": "Connect InfluxDB",
+  "Schattentraining": "Shade training",
+  "Trage die Koordinaten und die Höhe deiner PV-Anlage ein. Daraus berechnet Wattmorgen den Sonnenstand für jede Dachfläche.": "Enter the coordinates and elevation of your PV site. Wattmorgen uses them to calculate the sun’s position for each array.",
+  "PV-Messwerte lesen (optional)": "Read PV measurements (optional)",
+  "Optional. Verbinde die Datenbank mit deiner bisherigen PV-Leistung und ordne unter PV-Strings je Dachfläche ein Leistungsfeld in W oder kW zu. Wattmorgen nutzt die Messungen zum Schattentraining und für die Livekorrektur.": "Connect the database that holds your PV readings and assign a power field in W or kW to each array under PV strings. Wattmorgen uses these readings to learn shade and adjust the live forecast.",
+  "Messquelle prüfen und Felder laden": "Check PV data source and load fields",
+  "Zu den PV-Strings": "Go to PV strings",
+  "Prognosen speichern": "Store forecasts",
+  "Wattmorgen braucht eine InfluxDB zum Speichern der Prognosen. Trage die Verbindung und eine Zieldatenbank ein, zum Beispiel pv_prognose. Für PV-Messungen kannst du weiter unten eine Quelle verbinden.": "Wattmorgen needs InfluxDB to store forecasts. Enter the connection and a destination database such as pv_prognose. To use your PV readings, connect their source below.",
+  "Zusätzliche InfluxDB-Ausgabe": "Additional InfluxDB output",
+  "Bei Bedarf kannst du weitere Messreihennamen, Einheiten oder ein separates Ziel einstellen.": "Set custom series names, units or a separate destination for an additional export.",
+  "Eigene Verbindung für den zusätzlichen Export": "Use a separate connection for the additional export",
+  "Lege für jede Gruppe mit eigener Ausrichtung, Neigung oder Messreihe einen PV-String an. Name, Modulleistung, Ausrichtung und Neigung reichen für das berechnete Startprofil.": "Add a PV string for each array with its own orientation, tilt or readings. Wattmorgen uses the name, rated power, orientation and tilt to build a starting profile.",
+  "PV-Messquelle verbinden": "Connect a PV data source",
+  "Moduldaten": "Module details",
+  "Wechselrichtergrenze (optional)": "Inverter limit (optional)",
+  "PV-Messwerte zuordnen (optional)": "Assign PV readings (optional)",
+  "Messwerte nach Tag filtern (optional)": "Filter readings by tag (optional)",
+  "Aus sonnigen Abschnitten deiner PV-Messungen lernt Wattmorgen, wann ein String im Schatten liegt.": "Wattmorgen uses your PV readings from sunny periods to learn when a string is shaded.",
+  "Lädt den Trainingsstatus …": "Loading training status…",
+  "Neutraining wird angefordert …": "Requesting retraining…",
+  "Das Training verwendet die gespeicherten Einstellungen und übernimmt manuelle Schattenkorrekturen.": "Training uses the saved settings and keeps your manual shade corrections.",
+  "Ordne mindestens einem PV-String eine Messreihe zu und speichere die Einstellungen, um ein Training zu starten.": "Assign a measurement series to at least one PV string and save your settings to enable training.",
+  "Wähle das erste Datum, ab dem die Messwerte zu deiner heutigen Modulbelegung passen.": "Choose the first date when the readings match your current module layout.",
+  "PV-Messdaten verwenden ab": "Use PV readings from",
+  "Verfügbare PV-Messungen prüfen": "Check available PV readings",
+  "Historisches Wetter fürs Training": "Historical weather for training",
+  "Historische Wetterdaten helfen, sonnige Messabschnitte zu erkennen. Über die Empfehlung kannst du prüfen, welche Stationen und Satellitendaten zu deinem Standort und Messzeitraum passen.": "Historical weather helps identify sunny periods in your PV readings. Check which stations and satellite sources cover your site and measurement dates.",
+  "Passende Wetterdaten finden": "Find suitable weather data",
+  "Wetterquellen fürs Training einstellen": "Configure training weather sources",
+  "Zum Schattentraining": "Go to shade training",
+  "Bereit zum Trainieren.": "Ready to train.",
+  "Zum Trainieren brauchst du eine gespeicherte PV-Messreihe.": "Training requires a saved PV measurement series.",
+  "Wähle, welche Wetterdaten Wattmorgen für deine PV-Prognose verwendet.": "Choose the weather data Wattmorgen uses for your PV forecast.",
+  "Erweiterte Prognoseoptionen": "Advanced forecast settings",
+  "Das Schönwetterprofil zeigt das Leistungspotenzial bei klarem Himmel. Hier stellst du den Zeitraum dafür, die Abstände der Ausgabepunkte und die Prognosespanne ein.": "The clear-sky profile shows potential power under clear skies. Set its horizon, the output intervals and the forecast band here.",
+  "Sende PV-Prognosen an deine Hausautomation, etwa Home Assistant oder openHAB. Dafür brauchst du einen erreichbaren MQTT-Broker.": "Send PV forecasts to home automation systems such as Home Assistant or openHAB. Wattmorgen needs a connection to an MQTT broker.",
   "Standort": "Location",
   "Schattenkorrektur": "Shade corrections",
   "Historie": "History",
   "Für das Training einem PV-String eine Messreihe zuordnen.": "Assign a power measurement to a PV string to enable training.",
   "Wetterstation für das Schattentraining": "Weather station for shade training",
+  "Eigene Wetterkette": "Custom weather chain",
+  "Kurzfristig": "Short range",
+  "Mittelfristig": "Medium range",
+  "Langfristig": "Long range",
+  "Kostenpflichtig": "Paid",
+  "Kachelmannwetter API-Schlüssel": "Kachelmannwetter API key",
+  "Gespeicherten Schlüssel entfernen": "Remove saved API key",
+  "Kachelmannwetter API-Standorte und Schlüssel verwalten": "Manage Kachelmannwetter API locations and keys",
+  "Wettermodellvergleich aktivieren": "Enable weather model benchmarking",
+  "Kachelmannwetter Premium · Kostenpflichtig": "Kachelmannwetter Premium · Paid",
+  "Der Vergleich der frei verfügbaren Modelle startet ohne API-Schlüssel. Trage einen Schlüssel ein, wenn Kachelmannwetter teilnehmen soll.": "The benchmark runs for freely available models without an API key. Enter a key to include Kachelmannwetter.",
+  "Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage. Das Grafana-Dashboard zeigt Ranglisten für Tag, Woche, Monat und Jahr.": "Compares weather forecasts with measured system output. The Grafana dashboard shows daily, weekly, monthly and yearly rankings.",
+  "Wattmorgen bevorzugt Kurzfrist vor Mittelfrist vor Langfrist. Jedes Modell übernimmt, sobald für einen künftigen Zeitpunkt Daten vorliegen. Du kannst dasselbe Modell mehrfach wählen.": "Wattmorgen prioritises short range, then medium range, then long range. Each model takes over when it has data for a future interval. You can select the same model more than once.",
+  "API-Schlüssel, Standort oder Abonnement prüfen": "Check the API key, registered location and subscription",
+  "Wetterpunkt im API-Abo prüfen": "Check the weather point registered with the API subscription",
+  "API-Abruflimit erreicht": "API request limit reached",
+  "Für den Wettermodellvergleich braucht jeder PV-String eine Messreihe.": "Weather model benchmarking requires a measurement series for each PV string.",
+  "Kachelmannwetter: API-Schlüssel, Standort oder Abonnement prüfen.": "Kachelmannwetter: check the API key, registered location and subscription.",
+  "Ungültiger Kachelmannwetter API-Schlüssel": "Invalid Kachelmannwetter API key",
+  "Ungültige Wettermodellkette": "Invalid weather model chain",
+  "Unbekanntes Modell in der Wettermodellkette": "Unknown model in the weather model chain",
+  "Wattmorgen prüft alle 5 Minuten auf neue Hauptläufe und alle 10 Minuten auf neue Ensembledaten.": "Wattmorgen checks for new main runs every 5 minutes and new ensemble data every 10 minutes.",
   "Historische Wetterquelle": "Historical weather source",
   "Wetterarchiv": "Weather archive",
   "DWD-Station": "DWD station",
@@ -165,6 +229,10 @@ const english = {
   "Weitere Auswahl": "Other choices",
   "Empfohlen": "Recommended",
   "Modellstart alle": "Model run every",
+  "Modellraster": "Model grid",
+  "Mitglieder": "members",
+  "Ohne Ensemble in Wattmorgen": "No ensemble in Wattmorgen",
+  "Aktuelle Auswahl": "Current selection",
   "Bis zu": "Up to",
   "Zeitauflösung": "Time resolution",
   "Ein Länderprofil verwendet je Zeitpunkt das erste Modell mit vollständigen Wetterdaten.": "Each country preset uses the first model with complete weather data at each forecast time.",
@@ -197,6 +265,20 @@ const english = {
   "60 Minuten": "60 minutes",
   "InfluxDB-Ausgabe": "InfluxDB output",
   "MQTT-Ausgabe": "MQTT output",
+  "Anleitung": "Guide",
+  "Home Assistant einrichten": "Home Assistant setup",
+  "openHAB einrichten": "openHAB setup",
+  "Vorlagen für die Hausautomation": "Home automation templates",
+  "Die ZIP-Datei übernimmt die ausgewählten Topics, Dachflächen und die Zugangsdaten des MQTT-Brokers.": "The ZIP includes the selected topics, arrays and MQTT broker credentials.",
+  "Ungültige Anlagenzeitzone": "Invalid site time zone",
+  "MQTT-Broker als mqtt://host:1883 oder mqtts://host:8883 angeben": "Enter the MQTT broker as mqtt://host:1883 or mqtts://host:8883",
+  "Keine MQTT-Topics für den Export ausgewählt.": "Select at least one MQTT topic to export.",
+  "Home Assistant herunterladen": "Download Home Assistant template",
+  "openHAB herunterladen": "Download openHAB template",
+  "Vorlage konnte nicht heruntergeladen werden.": "Could not download the template.",
+  "Smart-Home-Vorlage gerade nicht verfügbar.": "Home automation template is currently unavailable.",
+  "Ungültige MQTT-Dachfläche": "Invalid MQTT array",
+  "MQTT-Topic-Präfix: Buchstaben, Zahlen, Punkt, Unterstrich, Bindestrich und Schrägstrich verwenden": "MQTT topic prefix can use letters, digits, dots, underscores, hyphens and slashes",
   "Wattmorgen veröffentlicht aktuelle Werte und Prognosereihen je PV-String und für die Gesamtanlage als JSON.": "Wattmorgen publishes live readings and forecast series as JSON for each PV string and the whole installation.",
   "MQTT-Ausgabe aktivieren": "Enable MQTT output",
   "MQTT-Broker": "MQTT broker",
@@ -213,6 +295,8 @@ const english = {
   "Wattmorgen sendet in jedem Intervall alle ausgewählten Topics für die angehakten Dachflächen.": "Wattmorgen sends every selected topic for the checked arrays at each interval.",
   "Alle im Reiter auswählen": "Select all in this tab",
   "Alle im Reiter abwählen": "Deselect all in this tab",
+  "Standardwerte": "Restore defaults",
+  "Standard-Topics ausgewählt. Speichere die Einstellungen, um die Auswahl zu übernehmen.": "Default topics selected. Save the settings to apply the selection.",
   "Home Assistant Discovery-Präfix": "Home Assistant discovery prefix",
   "MQTT-Verbindung testen": "Test MQTT connection",
   "Prüft die MQTT-Verbindung …": "Checking MQTT connection …",
@@ -240,6 +324,8 @@ const english = {
   "Schreibtest": "Test writing",
   "Daten und Abfragen ansehen": "Preview data and queries",
   "Grafana-Dashboard herunterladen": "Download Grafana dashboard",
+  "Grafana-Paket mit Datenquelle herunterladen": "Download Grafana package with data source",
+  "Das Grafana-Paket verwendet das gespeicherte InfluxDB-Ausgabeziel samt Zugangsdaten.": "The Grafana package includes the saved InfluxDB output connection and its credentials.",
   "Historie prüfen": "Check measurement history",
   "Speichern und starten": "Save and start",
   "Schattenprofil korrigieren": "Edit shade profile",
@@ -465,6 +551,12 @@ const fieldHelp = {
   clear_step: ["Abstand der gespeicherten Leistungspunkte für das Schönwetterprofil. Ein kleineres Raster schreibt mehr Punkte.", "Time between stored clear-sky power points. A shorter interval writes more data points."],
   weather_days: ["Anzahl zusätzlicher Tage für die Wetterprognose. Heute ist enthalten. Die Kurve endet mit den verfügbaren Modelldaten.", "Additional days for the weather forecast. Today is included. The curve ends when model data runs out."],
   weather_model: () => weatherModelHelp(),
+  weather_short: () => weatherSlotHelp("short", ["Dieses Modell hat Vorrang, solange es am jeweiligen Zeitpunkt vollständige Wetterdaten liefert.", "This model takes priority wherever it supplies complete data for the target time."]),
+  weather_medium: () => weatherSlotHelp("medium", ["Füllt Zeitpunkte ohne Daten des Kurzfristmodells. Ein neuer Kurzfristlauf kann künftige Punkte übernehmen.", "Fills target times without short-range data. A new short-range run can take over future points."]),
+  weather_long: () => weatherSlotHelp("long", ["Füllt die verbleibenden Zeitpunkte bis zum Ende der verfügbaren Wetterdaten.", "Fills remaining target times up to the end of the available weather data."]),
+  kachelmann_key: ["Nur für Kachelmannwetter erforderlich. Registriere den Wetterpunkt im Aboportal. Leer lassen, um den gespeicherten Schlüssel zu behalten.", "Required only for Kachelmannwetter. Register the weather point in the subscription portal. Leave blank to keep the saved key."],
+  kachelmann_clear: ["Entfernt den gespeicherten Schlüssel beim Speichern. Wähle vorher eine Kette ohne Kachelmannwetter.", "Removes the saved key on save. Select a chain without Kachelmannwetter first."],
+  weather_benchmark: ["Ruft die verfügbaren Wettermodelle zusätzlich ab. Gewertet wird die jeweils letzte Prognose vor dem Messintervall. Jeder String braucht eine Messreihe.", "Fetches available weather models in parallel. Scores the last forecast issued before each interval. Each PV string needs a measurement series."],
   band_percentile: ["Legt die Wetterspanne für die Prognosen mit und ohne Livekorrektur fest. Bei 10 % liegen die Grenzen bei P10 und P90. Kleinere Werte ergeben eine breitere Spanne. C-LAEF stellt P10 und P90 bereit. Bei anderen Werten fehlen die Grenzen in den C-LAEF-Abschnitten.", "Sets the weather band for forecasts with and without live correction. At 10%, the limits are P10 and P90. Smaller values make the band wider. C-LAEF provides P10 and P90. At other values, bounds are unavailable for the C-LAEF segments."],
   weather_step: ["Abstand der gespeicherten Punkte für die Wetterprognose und ihre Grenzen. Das Raster verändert die ursprüngliche Modellauflösung nicht.", "Time between stored weather forecasts and bounds. This setting does not change the model’s native resolution."],
   output_separate: ["Schreibt die Standard-Prognosedaten über eine eigene InfluxDB-Verbindung. Ohne Haken verwendet der Dienst die Messquellenverbindung.", "Writes standard forecast data through a separate InfluxDB connection. Otherwise, the service uses the measurement source connection."],
@@ -609,6 +701,7 @@ function showHelp(button, help, pinned=false) {
   button.setAttribute("aria-expanded", "true");
   button.setAttribute("aria-describedby", tooltip.id);
   tooltip.hidden = false;
+  tooltip.scrollTop = 0;
   positionHelp();
 }
 
@@ -633,6 +726,13 @@ function settingHelpButton(help, caption) {
   });
   button.addEventListener("blur", () => {
     if (activeHelp?.button === button && !activeHelp.pinned) closeHelp();
+  });
+  button.addEventListener("keydown", event => {
+    if (activeHelp?.button !== button || !activeHelp.pinned) return;
+    const offsets = {ArrowDown:40, ArrowUp:-40, PageDown:tooltip.clientHeight, PageUp:-tooltip.clientHeight};
+    if (!(event.key in offsets)) return;
+    event.preventDefault();
+    tooltip.scrollTop += offsets[event.key];
   });
   button.addEventListener("click", event => {
     event.preventDefault();
@@ -690,6 +790,12 @@ function applyLanguage() {
   localePicker.value = setupLanguage;
   localePicker.setAttribute("aria-label", setupLanguage === "de" ? "Sprache" : "Language");
   translateUI(document);
+  for (const link of document.querySelectorAll("a[data-admin]")) {
+    const german=setupLanguage==="de";
+    const anchor=link.dataset.admin.split(" ")[german ? 1 : 0];
+    const file=german ? "ADMIN_de.md" : "ADMIN.md";
+    link.href="https://github.com/DeBaschdi/docker.wattmorgen/blob/main/"+file+"#"+encodeURIComponent(anchor);
+  }
   updateHelpLabels(document);
   if (activeHelp) {
     tooltip.textContent = tooltipText(activeHelp.help);

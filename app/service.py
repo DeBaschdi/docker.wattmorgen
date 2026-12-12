@@ -35,6 +35,7 @@ from pv_model import STRING_IDS, empty_profile, on_index, on_weather_grid, predi
 from shade_settings import pending_training, profile_needs_training
 import forecast_audit as audit
 import forecast_band
+import weather_benchmark
 POLICY = "laufzeit"
 REFERENCE_MODEL = "prognose"  # Existing tag for the long-term daily reference.
 LIVE_ONLY_MINUTES = 15
@@ -537,6 +538,8 @@ def supervise(publisher=None):
                        "satellite_radiation": (10 * 60, audit.audit_satellite_radiation, (now,)),
                        "station_weather": (15 * 60, audit.audit_station, (now,)),
                        "archive_maintenance": (24 * 60 * 60, audit.prune, (now,))}
+            if FORECAST.get("weather_benchmark"):
+                methods["weather_benchmark"] = (5 * 60, weather_benchmark.refresh, (profile,))
             if weather is not None:
                 methods["weather_ensemble"] = (10 * 60, forecast_band.refresh, (now, profile, weather[0]))
             if MEASURED:

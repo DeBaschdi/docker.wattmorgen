@@ -18,13 +18,17 @@
 
 """InfluxDB publication and Grafana export for the configured measurements."""
 from dataclasses import dataclass
+from hashlib import sha256
+from io import BytesIO
 import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from output_config import (CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
                            FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER, INTEGER_FIELDS, OVERVIEW_FIELDS,
-                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_LABEL, WEATHER_LIVE)
+                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_BENCHMARK_OVERVIEW,
+                           WEATHER_LABEL, WEATHER_LIVE)
 from settings import available, influx_headers, influx_query, quoted
 
 
@@ -170,10 +174,64 @@ GRAFANA_RANGES = (
 )
 
 
-def grafana_dashboard(cfg):
+def add_benchmark_tables(output, custom, datasource, panels, queries):
+    fields = {"rank": "Rang", "forecast_kwh": "Aktuelle Prognose", "measured_kwh": "Istwert", "error_pct": "Abweichung (%)"}
+    mapping = output["series"][WEATHER_BENCHMARK_OVERVIEW] if custom else {
+        "measurement": WEATHER_BENCHMARK_OVERVIEW, "fields": {field: field for field in fields}}
+    selected = qualified(output["retention"] if custom else SERIES[WEATHER_BENCHMARK_OVERVIEW][1], mapping["measurement"])
+    model = quoted(output.get("tags", {}).get("model", "model"))
+    selector = ", ".join(f"{quoted(actual)} AS {quoted(label)}"
+                         for key, label in fields.items() if (actual := mapping["fields"].get(key)))
+    energy = "watth" if custom and output["energy_unit"] == "Wh" else "kwatth"
+
+    def override(field, unit, missing=None):
+        properties = [{"id": "unit", "value": unit}]
+        if missing is not None:
+            properties.append({"id": "mappings", "value": [missing]})
+        return {"matcher": {"id": "byName", "options": field}, "properties": properties}
+
+    def unavailable_below(cutoff):
+        return {"type": "range", "options": {"from": -1e31, "to": cutoff, "result": {"text": "—"}}}
+
+    overrides = [
+        override("Zeitraum", "time:DD.MM.YYYY"),
+        override("Rang", "none", {"type": "value", "options": {"2147483647": {"text": "—"}}}),
+        override(fields["forecast_kwh"], energy),
+        override(fields["measured_kwh"], energy, unavailable_below(-0.00001)),
+        override(fields["error_pct"], "percent", unavailable_below(-1e20)),
+    ]
+    y = max((panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in panels), default=0)
+    for period, label, retention in (("day", "Tag", "31d"), ("week", "Woche", "90d"),
+                                     ("month", "Monat", "366d"), ("year", "Jahr", "730d")):
+        title = "Wettermodellvergleich · " + label
+        query = (f'SELECT {model} AS "Wettermodell", {selector} FROM {selected} '
+                 f'WHERE "period" = \'{period}\' AND time >= now() - {retention} ORDER BY time DESC')
+        panels.append({
+            "id": len(panels) + 1, "type": "table", "title": title, "datasource": datasource,
+            "gridPos": {"x": 0, "y": y, "w": 24, "h": 9},
+            "description": ("Die aktuelle Prognose summiert alle verfügbaren Intervalle im Zeitraum. "
+                            "Istwert und Abweichung beziehen sich auf dieselben gemessenen Tageslichtviertelstunden. "
+                            "Rang 1 hat die kleinste absolute prozentuale Abweichung."),
+            "targets": [{"refId": "A", "datasource": datasource, "query": query,
+                         "rawQuery": True, "resultFormat": "table"}],
+            "transformations": [{"id": "organize", "options": {
+                "renameByName": {"Time": "Zeitraum"},
+                "indexByName": {"Time": 0, "Rang": 1, "Wettermodell": 2, "Aktuelle Prognose": 3,
+                                "Istwert": 4, "Abweichung (%)": 5}}}],
+            "fieldConfig": {"defaults": {"noValue": "—", "decimals": 2, "custom": {"minWidth": 85}},
+                            "overrides": overrides},
+            "options": {"showHeader": True, "enablePagination": True, "cellHeight": "sm",
+                        "sortBy": [{"displayName": "Rang", "desc": False},
+                                   {"displayName": "Zeitraum", "desc": True}]},
+        })
+        queries.append({"title": title, "query": query})
+        y += 9
+
+
+def grafana_dashboard(cfg, datasource_uid="${DS_PV}"):
     output = cfg["export"]
     custom = output["mode"]=="custom"
-    ds = {"type":"influxdb","uid":"${DS_PV}"}
+    ds = {"type":"influxdb","uid":datasource_uid}
     mode = output.get("scope","all")
     scopes = [("gesamt","Gesamtanlage")] if mode!="strings" else []
     if mode!="total":
@@ -325,6 +383,8 @@ def grafana_dashboard(cfg):
         for panel in panels:
             panel["gridPos"]["y"] = y
             y += panel["gridPos"]["h"]
+    if cfg["forecast"].get("weather_benchmark") and (not custom or WEATHER_BENCHMARK_OVERVIEW in output["series"]):
+        add_benchmark_tables(output, custom, ds, panels, queries)
     scopes_options=[{"text":label,"value":key,"selected":key==active[0]} for key,label in scopes]
     # Custom variable values are string IDs validated by settings.py.
     name_list = ", ".join(label.replace(","," ").replace(" : "," ")+" : "+key for key,label in scopes)
@@ -341,3 +401,36 @@ def grafana_dashboard(cfg):
                                   {"name":"curve","type":"custom","label":"Kennzahlen & Ertrag","query":curve_list,
                                    "current":default_curve,"options":curve_options}]},
             "panels":panels}, queries
+
+
+def grafana_package(config, link, database, language):
+    """Provision the saved InfluxQL connection alongside a matching dashboard."""
+    identifier = sha256(f'{link["url"]}\n{link.get("org", "")}\n{database}'.encode()).hexdigest()[:16]
+    uid = f"wattmorgen-{identifier}"
+    dashboard, _ = grafana_dashboard(config, uid)
+    dashboard.pop("__inputs")
+    data = {"name":f"Wattmorgen ({database}, {identifier[:8]})", "uid":uid, "type":"influxdb", "access":"proxy",
+            "url":link["url"].replace("$", "$$"), "jsonData":{"dbName":database.replace("$", "$$"), "httpMode":"GET"}}
+    if link.get("version") == "2":
+        data["jsonData"]["httpHeaderName1"] = "Authorization"
+        data["secureJsonData"] = {"httpHeaderValue1":"Token " + link["token"].replace("$", "$$")}
+    elif link.get("user"):
+        data["user"] = link["user"].replace("$", "$$")
+        if link.get("password"):
+            data["secureJsonData"] = {"password":link["password"].replace("$", "$$")}
+    messages = {
+        "de": ("Kopiere `provisioning/datasources/wattmorgen.yaml` in den Provisioning-Ordner deiner Grafana-Instanz "
+               "und starte Grafana neu. Importiere danach `pv-prognose-grafana.json`. Das Dashboard verwendet die "
+               "bereitgestellte InfluxDB-Datenquelle. Die YAML-Datei enthält gegebenenfalls das gespeicherte Kennwort "
+               "oder den Token im Klartext."),
+        "en": ("Copy `provisioning/datasources/wattmorgen.yaml` to the provisioning folder of your Grafana instance "
+               "and restart Grafana. Then import `pv-prognose-grafana.json`. The dashboard uses the provisioned "
+               "InfluxDB data source. The YAML file contains the saved password or token in plain text when configured."),
+    }
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        archive.writestr("provisioning/datasources/wattmorgen.yaml",
+                         "apiVersion: 1\ndatasources:\n  - " + json.dumps(data, ensure_ascii=False) + "\n")
+        archive.writestr("pv-prognose-grafana.json", json.dumps(dashboard, ensure_ascii=False, indent=2) + "\n")
+        archive.writestr("README.md", f"# Wattmorgen in Grafana\n\n{messages[language]}\n")
+    return buffer.getvalue()

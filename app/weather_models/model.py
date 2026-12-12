@@ -48,19 +48,23 @@ class WeatherModel:
     api_model: str
     step: int
     max_days: int
-    grid_km: float
+    grid_km: float | None
     horizon_hours: int
-    update_hours: int
+    update_hours: int | None
     ensemble: EnsembleSource | None = None
     endpoint: str = FORECAST_API
     availability: tuple[str, str] = ("", "")
     fetch: Callable | None = None
+    paid: bool = False
+    background: bool = False
 
     @property
     def resolution(self):
         return "minutely_15" if self.step == 15 else "hourly"
 
-    def forecast(self, params, timeout):
+    def forecast(self, params, timeout, *, api_key=""):
+        if self.paid:
+            return self.fetch(params, timeout, api_key)
         if self.fetch is not None:
             return self.fetch(params, timeout)
         response = requests.get(self.endpoint, params=params, timeout=timeout)

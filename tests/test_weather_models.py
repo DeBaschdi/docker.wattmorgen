@@ -1,0 +1,258 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Regression coverage for custom weather chains, paid API and site benchmarking."""
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+import pandas as pd
+
+import data_sources
+from forecast_band import EnsembleBand, mean_points, points
+from output_config import WEATHER_BENCHMARK_OVERVIEW
+from outputs import grafana_dashboard
+import service
+import setup_server
+from settings import load, normalize
+from shade_settings import site_directory, training_signature
+from weather_benchmark import SCHEMA, UNRANKED, overview_points, refresh, save_predictions, scores
+from data_sources import STRINGS
+from weather_models import MODELS, catalog, weather_choices
+from weather_models import ilmeteo, kachelmann
+
+
+class WeatherModelTest(unittest.TestCase):
+    def test_setup_catalog_exposes_every_weather_model_and_ensemble_resolution(self):
+        rows = catalog()["models"]
+        self.assertEqual(set(rows), set(MODELS))
+        for key, model in MODELS.items():
+            with self.subTest(model=key):
+                self.assertEqual(rows[key]["step"], model.step)
+                self.assertEqual(rows[key]["ensemble_step"], model.ensemble.step if model.ensemble else None)
+                self.assertGreater(rows[key]["horizon_hours"], 0)
+
+    def test_ifs_025_preserves_short_range_coverage_when_extended_request_times_out(self):
+        import requests
+        from weather_models import ecmwf
+
+        response = Mock()
+        response.json.return_value = {"hourly": {"time": [1]}}
+        with patch.object(ecmwf.requests, "get", side_effect=[requests.Timeout, response]) as get:
+            result = ecmwf.fetch_ifs025({"forecast_days": 8, "past_days": 1}, 5)
+        self.assertEqual(result, response.json.return_value)
+        self.assertEqual([call.kwargs["params"]["forecast_days"] for call in get.call_args_list], [8, 3])
+
+    def test_existing_defaults_and_repeated_model_configuration(self):
+        self.assertEqual(weather_choices("auto"), ("ruc", "d2", "eu", "global"))
+        saved = load()
+        chain = dict.fromkeys(("short", "medium", "long"), "ifs")
+        config = normalize({**saved, "forecast": {**saved["forecast"], "weather_model": "custom",
+                                                  "weather_chain": chain, "weather_benchmark": True}})
+        self.assertEqual(config["forecast"]["weather_chain"], chain)
+        self.assertTrue(config["forecast"]["weather_benchmark"])
+        self.assertEqual(config["kachelmann_key"], "")
+        self.assertEqual(weather_choices("custom", chain), ("ifs",))
+        self.assertEqual(training_signature(saved), training_signature(config))
+        with patch.object(data_sources, "forecast_run", return_value=(pd.DataFrame({"ghi": [123]}), {})) as fetch:
+            with patch.dict(data_sources.FORECAST, config["forecast"]):
+                data_sources.live_weather()
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(fetch.call_args.args[1].key, "ifs")
+
+    def test_new_short_run_takes_over_only_where_it_has_future_data(self):
+        chain = {"short": "ruc", "medium": "eu", "long": "ifs"}
+        start = pd.Timestamp("2026-06-15T10:00:00Z")
+        stamps = pd.date_range(start, periods=5, freq="h")
+        covers = {"ruc": stamps[:1], "eu": stamps[:3], "ifs": stamps}
+        written = {}
+
+        def reply(params, model, days, first, stop):
+            return pd.DataFrame({"weather_model": model.api_model}, index=covers[model.key]), {}
+
+        def publish(issued):
+            weather = data_sources.live_weather()
+            rows = [data_sources.line("weather_forecast", {"scope": "gesamt"}, {"weather_model": model}, stamp)
+                    for stamp, model in weather.weather_model.items() if stamp > issued]
+            service.publish_weather_changes(rows, issued, written)
+            return list(weather.weather_model)
+
+        with (patch.dict(data_sources.FORECAST, weather_model="custom", weather_chain=chain),
+              patch.object(data_sources, "forecast_run", side_effect=reply),
+              patch.object(service, "write") as writer):
+            self.assertEqual(publish(start - pd.Timedelta(minutes=1)),
+                             [MODELS[key].api_model for key in ("ruc", "eu", "eu", "ifs", "ifs")])
+            covers["ruc"] = stamps[2:4]
+            publish(stamps[1])
+            changes = writer.call_args.args[0]
+        self.assertEqual([row.timestamp for row in changes], [int(stamp.timestamp()) for stamp in stamps[2:4]])
+        self.assertTrue(all(row.fields["weather_model"] == MODELS["ruc"].api_model for row in changes))
+
+    def test_custom_ensemble_uses_the_model_at_the_selected_point(self):
+        now = pd.Timestamp("2026-06-15T10:00:00Z")
+        stamps = pd.date_range(now + pd.Timedelta(minutes=15), periods=3, freq="15min")
+        chain = {"short": "ruc", "medium": "d2", "long": "ifs"}
+        actual_models = pd.Series([MODELS[key].api_model for key in ("ruc", "d2", "ifs")], index=stamps)
+        deterministic = pd.DataFrame({"gesamt": [1., 2., 3.]}, index=stamps)
+        bands = {}
+        for key, value in (("ruc", 10.), ("d2", 20.)):
+            source = MODELS[key].ensemble
+            power = deterministic * 0 + value
+            bands[key] = EnsembleBand(source.name, source.step, now, source.members,
+                                      mean=power, lower=power - 1, upper=power + 1)
+        with patch.dict(service.FORECAST, weather_model="custom", weather_chain=chain):
+            mean = mean_points(stamps, now, bands, deterministic=deterministic, weather_models=actual_models)
+            bounds = points(deterministic, now, bands, actual_models)
+        self.assertEqual({row.timestamp: row.fields["w"] for row in mean},
+                         dict(zip([int(stamp.timestamp()) for stamp in stamps], (10., 20., 3.))))
+        self.assertEqual({row.timestamp: row.fields["lower_w"] for row in bounds if row.fields["ensemble_members"]},
+                         dict(zip([int(stamp.timestamp()) for stamp in stamps[:2]], (9., 19.))))
+
+    def test_paid_key_and_weather_options_keep_the_legacy_site_directory(self):
+        config = load()
+        original = {key: value for key, value in config.items() if key != "kachelmann_key"}
+        for key in ("", "new-test-key", "rotated-test-key"):
+            with self.subTest(key=key):
+                updated = {**config, "kachelmann_key": key,
+                           "forecast": {**config["forecast"], "weather_benchmark": True}}
+                self.assertEqual(site_directory(updated), site_directory(original))
+                self.assertEqual(site_directory(updated, include_geometry=True),
+                                 site_directory(original, include_geometry=True))
+
+    def test_paid_key_is_write_only_and_missing_key_makes_no_request(self):
+        config = {**load(), "kachelmann_key": "test-key-not-for-export"}
+        with patch.object(setup_server, "load", return_value=config.copy()):
+            public = setup_server.public_config()
+        self.assertNotIn("kachelmann_key", public)
+        self.assertTrue(public["kachelmann_key_set"])
+        with patch.object(kachelmann.requests, "get") as get:
+            with self.assertRaises(kachelmann.KachelmannAccess):
+                MODELS["kachelmann"].forecast({"latitude": 49, "longitude": 8}, 5)
+            get.assert_not_called()
+
+    def test_kachelmann_normalizes_local_timestamp_energy_and_credentials(self):
+        model = MODELS["kachelmann"]
+        row = {"dateTime": "2026-06-15T15:00:00+02:00", "globalRadiation": 750, "temp": 21, "windSpeed": 4}
+        data = {"data": [row], "run": "2026-06-15T08:00:00+00:00", "lat": 49, "lon": 8}
+        expanded = kachelmann.expand(data, 3)
+        self.assertAlmostEqual(sum(record[1] for record in expanded), 750)
+        self.assertEqual([record[0].hour for record in expanded], [11, 12, 13])
+        response = Mock(status_code=200)
+        response.json.return_value = data
+        kachelmann.advanced.cache_clear()
+        with patch.object(kachelmann.requests, "get", return_value=response) as get:
+            forecast = model.forecast({"latitude": 49, "longitude": 8, "forecast_hours": 6}, 5, api_key="test-key")
+        self.assertIn("/advanced/1h", get.call_args.args[0])
+        self.assertEqual(get.call_args.kwargs["headers"], {"X-API-Key": "test-key"})
+        self.assertEqual(forecast["hourly"]["shortwave_radiation"], [750])
+        self.assertEqual(forecast["hourly"]["time"], [int(pd.Timestamp(row["dateTime"]).timestamp())])
+        self.assertNotIn("test-key", repr(forecast))
+
+    def test_ilmeteo_uses_latest_available_run_and_falls_back_per_hour(self):
+        new = pd.Timestamp("2026-12-12T12:00Z")
+        old = new - pd.Timedelta(hours=12)
+        stamps = [new + pd.Timedelta(hours=hour) for hour in (1, 2, 3)]
+        available = {(new, stamps[1]): (200, 15, 2),
+                     **{(old, stamp): (100, 14, 3) for stamp in stamps}}
+        pool = Mock()
+        pool.map.side_effect = lambda function, inputs: map(function, inputs)
+        with patch.object(ilmeteo, "try_hour", side_effect=lambda model, run, stamp, *_: available.get((run, stamp))):
+            selected = ilmeteo.forecast_from_jobs("irie", [new, old], stamps, 49, 8, 5, pool)
+        self.assertEqual([selected[stamp][1] for stamp in stamps], [old, new, old])
+
+
+class BenchmarkTest(unittest.TestCase):
+    def test_overview_shows_forecasts_first_and_ranks_like_for_like_percent_error(self):
+        day = pd.Timestamp("2026-06-15", tz="Europe/Berlin")
+        stop = day + pd.DateOffset(days=2)
+        midday = day + pd.Timedelta(hours=12)
+        stamps = pd.date_range(midday, periods=4, freq="15min")
+        tomorrow = stamps + pd.DateOffset(days=1)
+        before = midday - pd.Timedelta(minutes=1)
+        keys = ("ruc", "d2", "ifs")
+        with sqlite3.connect(":memory:") as conn:
+            conn.executescript(SCHEMA)
+            save_predictions(conn, "ruc", pd.Series([1000.] * 4, index=stamps), before)
+            save_predictions(conn, "ruc", pd.Series([2000.] * 4, index=stamps), stamps[1])
+            save_predictions(conn, "d2", pd.Series([1300.] * 4, index=stamps), before)
+            save_predictions(conn, "ifs", pd.Series([2000.] * 2, index=tomorrow[:2]), before)
+            unscored = overview_points(conn, day, stop, stamps[2], keys)
+            self.assertTrue(all(point.measurement == WEATHER_BENCHMARK_OVERVIEW for point in unscored))
+            self.assertTrue(all(point.fields["rank"] == UNRANKED for point in unscored))
+            self.assertEqual({point.tags["period"] for point in unscored}, {"day", "week", "month", "year"})
+            conn.executemany("INSERT INTO measurements VALUES(?,?)",
+                             [(int(stamp.timestamp()), 900.) for stamp in stamps[:2]])
+            scored = overview_points(conn, day, stop, stamps[2], keys)
+        daily = {point.tags["model"]: point.fields for point in scored if point.tags["period"] == "day"}
+        self.assertEqual(daily[MODELS["ruc"].label]["forecast_kwh"], 1.5)
+        self.assertEqual(daily[MODELS["ruc"].label]["measured_kwh"], .45)
+        self.assertAlmostEqual(daily[MODELS["ruc"].label]["error_pct"], 100 / 9)
+        self.assertEqual(daily[MODELS["ruc"].label]["rank"], 1)
+        self.assertEqual(daily[MODELS["d2"].label]["rank"], 2)
+        self.assertEqual(daily[MODELS["ifs"].label]["forecast_kwh"], 1.)
+        self.assertEqual(daily[MODELS["ifs"].label]["rank"], UNRANKED)
+
+    def test_refresh_uses_midpoint_sun_position_but_start_time_for_measured_slots(self):
+        start = pd.Timestamp.now(tz="UTC").floor("15min") - pd.Timedelta(hours=2)
+        stamps = pd.date_range(start, periods=2, freq="15min")
+        observed = pd.DataFrame({spec["id"]: [500., 1000.] for spec in STRINGS}, index=stamps)
+        sun = pd.DataFrame({"elevation": [-1., 10.]}, index=stamps + pd.Timedelta(minutes=7.5))
+        with TemporaryDirectory() as folder:
+            with (patch("weather_benchmark.STATE", Path(folder)), patch("weather_benchmark.forecast_model", return_value=None),
+                  patch("weather_benchmark.actual", return_value=observed),
+                  patch("weather_benchmark.sun_data", return_value=sun), patch("weather_benchmark.write")):
+                refresh({})
+            with sqlite3.connect(Path(folder) / "weather-benchmark.sqlite3") as conn:
+                readings = conn.execute("SELECT stamp, watts FROM measurements").fetchall()
+        self.assertEqual(readings, [(int(stamps[1].timestamp()), 1000. * len(STRINGS))])
+
+    def test_latest_pre_interval_issues_are_scored_against_same_measurements(self):
+        stamps = pd.date_range("2026-12-12T10:00:00Z", periods=4, freq="15min")
+        with sqlite3.connect(":memory:") as conn:
+            conn.executescript(SCHEMA)
+            before = stamps[0] - pd.Timedelta(minutes=10)
+            save_predictions(conn, "ruc", pd.Series([300., 200., 100., 50.], index=stamps), before)
+            save_predictions(conn, "ifs", pd.Series([400., 400., 200.], index=stamps[:3]), before)
+            save_predictions(conn, "ruc", pd.Series([900., 500., 200., 100.], index=stamps), stamps[1])
+            save_predictions(conn, "ruc", pd.Series([800.], index=stamps[2:3]), before)
+            conn.executemany("INSERT INTO measurements VALUES(?,?)",
+                             [(int(stamp.timestamp()), watts) for stamp, watts in zip(stamps, (300., 200., 190., 900.))])
+            measured = dict(scores(conn, stamps[0], stamps[-1] + pd.Timedelta(minutes=15)))
+        self.assertEqual(measured["ruc"]["rank"], 1)
+        self.assertEqual(measured["ruc"]["paired_intervals"], 3)
+        self.assertEqual(measured["ruc"]["model_intervals"], 4)
+        self.assertEqual(measured["ruc"]["forecast_kwh"], (300 + 200 + 200) / 4000)
+        self.assertEqual(measured["ifs"]["measured_kwh"], (300 + 200 + 190) / 4000)
+        self.assertEqual(measured["ifs"]["rank"], 2)
+
+    def test_grafana_benchmark_is_optional_and_has_four_calendar_tables(self):
+        settings = load()
+        dashboard, _ = grafana_dashboard(settings)
+        self.assertFalse(any("Wettermodellvergleich" in panel["title"] for panel in dashboard["panels"]))
+        enabled = {**settings, "forecast": {**settings["forecast"], "weather_benchmark": True}}
+        dashboard, _ = grafana_dashboard(enabled)
+        tables = [panel for panel in dashboard["panels"] if "Wettermodellvergleich" in panel["title"]]
+        self.assertEqual(len(tables), 4)
+        for period, panel in zip(("day", "week", "month", "year"), tables):
+            self.assertEqual(panel["type"], "table")
+            self.assertIn(WEATHER_BENCHMARK_OVERVIEW, panel["targets"][0]["query"])
+            self.assertIn('"error_pct" AS "Abweichung (%)"', panel["targets"][0]["query"])
+            self.assertEqual(panel["options"]["sortBy"][0], {"displayName": "Rang", "desc": False})
+            self.assertIn(f"'{period}'", panel["targets"][0]["query"])
+

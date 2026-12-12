@@ -16,10 +16,13 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """Data access for the local PV forecast. All internal times are UTC."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
 from pathlib import Path
+from threading import Lock
+import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -34,7 +37,7 @@ from weather_models import MODELS, VARS, weather_choices
 SETTINGS = load()
 CONNECTION = SETTINGS["influx"]
 DESTINATION = canonical_influx(SETTINGS)
-CFG = {key:value for key,value in SETTINGS.items() if key not in ("influx","export","shade_overrides","shade_periods","output_influx")}
+CFG = {key:value for key,value in SETTINGS.items() if key not in ("influx","export","shade_overrides","shade_periods","output_influx","kachelmann_key")}
 EXPORT = SETTINGS["export"]
 FORECAST = CFG["forecast"]
 INFLUX = (CONNECTION or DESTINATION)["url"]
@@ -46,6 +49,9 @@ ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 WEATHER_COLUMNS = dict(zip(VARS.split(","), ["ghi", "dni", "dhi", "temp", "wind"]))
 TZ = CFG["timezone"]
 MQTT_OUTPUT = None
+WEATHER_POOL = ThreadPoolExecutor(max_workers=3)
+BACKGROUND_RUNS = {}
+BACKGROUND_LOCK = Lock()
 
 
 def get_json(url, params, timeout=30):
@@ -156,12 +162,16 @@ def weather_from_snapshot(snapshot, first, stop):
     else:
         # Hourly irradiance is an average for the preceding hour. Repeat its
         # value in four quarters without extrapolating past the final hour.
-        hourly_weather=hourly.rename(columns=WEATHER_COLUMNS)[["ghi","dni","dhi","temp","wind","rh","low_cloud"]]
+        columns = ["ghi","dni","dhi","temp","wind","rh","low_cloud"]
+        if "source_interval_min" in hourly:
+            columns.append("source_interval_min")
+        hourly_weather=hourly.rename(columns=WEATHER_COLUMNS)[columns]
         values=[hourly_weather.set_axis(hourly_weather.index-pd.Timedelta(minutes=minute))
                 for minute in (52.5,37.5,22.5,7.5)]
         weather=pd.concat(values).sort_index()
     weather=weather.loc[(weather.index>=first)&(weather.index<stop)].dropna(subset=list(WEATHER_COLUMNS.values()))
-    return weather.assign(weather_model=model,weather_interval_min=step)
+    interval = weather.pop("source_interval_min") if "source_interval_min" in weather else step
+    return weather.assign(weather_model=model,weather_interval_min=interval)
 
 
 def forecast_run(params, model, requested_days, first, stop):
@@ -172,11 +182,37 @@ def forecast_run(params, model, requested_days, first, stop):
     else:
         query_params["hourly"] = HOURLY_EXTRAS+","+ ",".join(VARS.split(",")[:3])
     requested=pd.Timestamp.now(tz="UTC")
-    response=model.forecast(query_params,timeout=30)
+    response = (model.forecast(query_params, timeout=30, api_key=SETTINGS["kachelmann_key"])
+                if model.paid else model.forecast(query_params, timeout=30))
     received=pd.Timestamp.now(tz="UTC")
     raw={"requested_at":requested.isoformat(),"received_at":received.isoformat(),
          "provider":model.endpoint,"parameters":query_params,"response":response}
     return weather_from_snapshot(raw, first, stop),raw
+
+
+def model_run(params, model, days, first, stop):
+    if not model.background:
+        return forecast_run(params, model, days, first, stop)
+    # Slow GRIB downloads progress separately from the runtime refresh and the benchmark.
+    key = (model.key, tuple(sorted(params.items())), first)
+    with BACKGROUND_LOCK:
+        for expired in [item for item in BACKGROUND_RUNS if item[2] < first and (BACKGROUND_RUNS[item][0] is None or BACKGROUND_RUNS[item][0].done())]:
+            BACKGROUND_RUNS.pop(expired)
+        task, clock, previous = BACKGROUND_RUNS.get(key, (None, float("-inf"), None))
+        now = time.monotonic()
+        if task is not None and task.done():
+            try:
+                previous = task.result()
+            except (OSError, ValueError, KeyError) as error:
+                logging.warning("%s: Wetterabruf fehlgeschlagen: %s", model.label, error)
+            task = None
+        if task is None and now - clock >= 300:
+            task = WEATHER_POOL.submit(forecast_run, params, model, max(2, days), first, stop)
+            clock = now
+        BACKGROUND_RUNS[key] = (task, clock, previous)
+        if previous is not None and pd.Timestamp.now(tz="UTC") - pd.Timestamp(previous[1]["received_at"]) < pd.Timedelta(hours=12):
+            values, snapshot = previous
+            return values.loc[values.index < stop], snapshot
 
 
 def live_weather(include_snapshot=False, *, comparison=False, model=None):
@@ -190,13 +226,16 @@ def live_weather(include_snapshot=False, *, comparison=False, model=None):
     first=current.tz_convert("UTC")-pd.Timedelta(minutes=30)
     stop=(current+pd.DateOffset(days=days+1)).tz_convert("UTC")+pd.Timedelta(minutes=30)
     required=pd.date_range(first+pd.Timedelta(minutes=7.5),stop,freq="15min",inclusive="left")
-    choices = weather_choices(method)
+    choices = weather_choices(method, FORECAST.get("weather_chain"))
     weather=None
     raw=None
     extras=[]
     for choice in choices:
         try:
-            values, snapshot=forecast_run(params,MODELS[choice],days,first,stop)
+            result = model_run(params, MODELS[choice], days, first, stop)
+            if result is None:
+                continue
+            values, snapshot = result
         except (OSError,ValueError,KeyError) as error:
             if len(choices)==1:
                 raise
@@ -214,6 +253,8 @@ def live_weather(include_snapshot=False, *, comparison=False, model=None):
     if weather is None:
         raise ValueError("Keine Wetterdaten für den gewählten Zeitraum")
     if include_snapshot:
+        if any(MODELS[key].background for key in choices):
+            raw = {**raw, "received_at": pd.Timestamp.now(tz="UTC").isoformat()}
         if extras:
             raw["fallback_runs"]=extras
         return weather,raw

@@ -22,6 +22,10 @@
   "elevation_m": 115,
   "timezone": "Europe/Berlin",
   "train_from": "2023-07-01",
+  "use_training_weather": true,
+  "kachelmann_key": "",
+  "_training_observation": "Set training_station to {\"provider\":\"satellite\"} for automatic selection, or add sources with one or more ordered satellite model IDs.",
+  "training_station": null,
   "influx": {
     "url": "http://influxdb:8086",
     "user": "",
@@ -41,7 +45,8 @@
       "geometry": {
         "kwp": 4.8,
         "azimuth": 90,
-        "tilt": 35
+        "tilt": 35,
+        "temperature_coefficient_pct": -0.35
       }
     },
     {
@@ -65,11 +70,19 @@
     "clear_step": 60,
     "weather_days": 6,
     "weather_model": "auto",
+    "weather_chain": {"short": "ruc", "medium": "d2", "long": "global"},
+    "weather_benchmark": false,
     "weather_step": 5,
     "band_percentile": 10
   },
   "export": {
     "mode": "standard"
+  },
+  "mqtt": {
+    "enabled": false,
+    "interval_minutes": 5,
+    "enabled_live_topics": [],
+    "disabled_scopes": []
   },
   "output_influx": null
 }

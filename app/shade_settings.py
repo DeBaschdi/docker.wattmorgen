@@ -53,7 +53,7 @@ def profile_needs_training(profile, config):
 def site_directory(config, *, include_geometry=False):
     fingerprint = {key: value for key, value in config.items()
                    if key not in ("forecast", "export", "mqtt", "shade_overrides", "shade_periods", "output_influx",
-                                  "training_station", "use_training_weather")}
+                                  "training_station", "use_training_weather", "kachelmann_key")}
     if not include_geometry:
         fingerprint["strings"] = [{key: value for key, value in source.items() if key != "geometry"}
                                   for source in config["strings"]]

@@ -87,7 +87,7 @@ def ensemble_range(members, model, step, received, profile, percentile, *, run=N
 
 def refresh(now, profile, weather=None):
     stop = (now.tz_convert(TZ).normalize() + pd.DateOffset(days=FORECAST["weather_days"] + 1)).tz_convert("UTC")
-    choices = weather_choices(FORECAST["weather_model"])
+    choices = weather_choices(FORECAST["weather_model"], FORECAST.get("weather_chain"))
     percentile = FORECAST["band_percentile"]
     bands = {}
     params = weather_params()
@@ -144,12 +144,15 @@ def mean_points(targets, now, bands, *, deterministic=None, weather_models=None,
     remaining = targets[targets > now]
     measurement, model = ("ensemble_mean", "ens_mean") if live_delta is None else (ENSEMBLE_MEAN_LIVE, "ens_mean_live")
     points = []
-    for key in weather_choices(FORECAST["weather_model"]):
+    for key in weather_choices(FORECAST["weather_model"], FORECAST.get("weather_chain")):
         provider = MODELS[key]
         band = current_band(bands.get(key), provider.ensemble, now)
         available = []
         if band is not None and band.mean is not None:
-            mean = band.mean.reindex(remaining).dropna()
+            candidates = remaining
+            if weather_models is not None:
+                candidates = remaining[weather_models.reindex(remaining).eq(provider.api_model).to_numpy()]
+            mean = band.mean.reindex(candidates).dropna()
             available.append((mean, {"weather_model": band.model, "weather_interval_min": band.step,
                                      "ensemble_members": band.members,
                                      "ensemble_issued_s": int((band.run or band.received).timestamp()),
@@ -178,7 +181,7 @@ def points(predicted, now, bands, weather_models, *, live_delta=None):
     predicted = predicted.loc[predicted.index > now]
     weather_models = weather_models.reindex(predicted.index)
     available_bands = {MODELS[key].api_model: (MODELS[key].ensemble, bands[key])
-                       for key in weather_choices(FORECAST["weather_model"]) if key in bands}
+                       for key in weather_choices(FORECAST["weather_model"], FORECAST.get("weather_chain")) if key in bands}
     result = []
     for weather_model, stamps in weather_models.groupby(weather_models, sort=False):
         index = stamps.index

@@ -24,6 +24,7 @@ RUN apt-get update \
     && pip install --no-cache-dir --requirement /app/requirements.lock
 COPY app/ /app/
 COPY docs/assets/ /docs/assets/
+COPY ADMIN.md ADMIN_de.md /docs/
 COPY --chmod=755 root/usr/local/bin/pv-prognose-entrypoint /usr/local/bin/pv-prognose-entrypoint
 COPY LICENSE /usr/share/doc/pv-prognose/LICENSE
 COPY LICENSES/PDDL-1.0.txt /usr/share/doc/pv-prognose/LICENSES/PDDL-1.0.txt

@@ -21,6 +21,7 @@ from datetime import date
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import signal
@@ -34,16 +35,18 @@ from uuid import uuid4
 
 from setup_access import SetupAccess
 from mqtt_output import check_connection as check_mqtt_connection, normalize_mqtt
+from mqtt_templates import mqtt_template
 from mqtt_topics import mqtt_topics
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
-from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
+from outputs import Point, export_preview, grafana_dashboard, grafana_package, provision, validate_existing_fields, write_points
 from shade_settings import (correction_periods, correction_points, pending_training, profile_needs_training,
                             read_profile, shade_profile_path, site_directory)
 from setup_weather import check_weather
 from version import VERSION
 from station_weather import coverage as station_coverage, nearby as nearby_stations
 from weather_models import catalog
+from settings import weather_api_key
 from satellite_weather import catalog as satellite_catalog
 from training_recommendation import check as recommend_training
 
@@ -157,6 +160,7 @@ def public_config():
         data=stored()
     data.pop("shade_overrides",None)
     data.pop("shade_periods",None)
+    data["kachelmann_key_set"] = bool(data.pop("kachelmann_key", ""))
     data["timezone"] = data.get("timezone") or default_timezone()
     data.setdefault("output_db",os.environ.get("PV_OUTPUT_DB","pv_prognose"))
     link=data.get("influx", {
@@ -200,8 +204,9 @@ def mqtt_data(incoming, previous):
     if not isinstance(incoming,dict):
         raise ValueError("Ungültige MQTT-Einstellungen")
     values = dict(incoming)
-    if "enabled_live_topics" in previous:
-        values.setdefault("enabled_live_topics", previous["enabled_live_topics"])
+    for field in ("disabled_topics", "enabled_live_topics", "disabled_scopes"):
+        if field in previous:
+            values.setdefault(field, previous[field])
     if (str(values.get("url","")).rstrip("/") == previous.get("url")
             and values.get("user","") == previous.get("user","") and not values.get("password")):
         values["password"] = previous.get("password","")
@@ -290,13 +295,15 @@ def worker():
 
 
 class Setup(BaseHTTPRequestHandler):
-    def send(self, code, payload, kind="application/json; charset=utf-8", *, challenge=False):
+    def send(self, code, payload, kind="application/json; charset=utf-8", *, challenge=False, attachment=None):
         if not isinstance(payload,bytes):
             payload=json.dumps(payload,ensure_ascii=False).encode()
         self.send_response(code)
         if challenge:
             self.send_header("WWW-Authenticate",'Basic realm="PV-Prognose", charset="UTF-8"')
         self.send_header("Content-Type",kind)
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Content-Length",str(len(payload)))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
@@ -386,8 +393,39 @@ class Setup(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(length))
             if not isinstance(body,dict):
                 raise ValueError("JSON-Objekt erwartet")
+            if self.path == "/api/grafana-package":
+                language = body.get("language", "en")
+                if language not in ("de", "en"):
+                    raise ValueError("Unbekannte Sprache")
+                config = load()
+                link, database, _, _ = destination(config)
+                archive = grafana_package(config, link, database, language)
+                self.send(200, archive, "application/zip", attachment="wattmorgen-grafana.zip")
+                return
+            if self.path == "/api/mqtt-template":
+                platform = body.get("platform")
+                broker = mqtt_data({"url":body.get("broker", ""), "user":body.get("broker_user", ""),
+                                    "password":body.get("broker_password", "")}, stored().get("mqtt", {}))
+                try:
+                    archive = mqtt_template(platform, body.get("language"), body.get("prefix"), body.get("scopes", body.get("scope")),
+                                            broker=broker["url"], broker_user=broker["user"], broker_password=broker["password"],
+                                            timezone=body.get("timezone", "Europe/Berlin"),
+                                            weather_days=body.get("weather_days", 6),
+                                            clear_days=body.get("clear_days", 365),
+                                            discovery_prefix=body.get("discovery_prefix", ""),
+                                            disabled_topics=body.get("disabled_topics"),
+                                            enabled_live_topics=body.get("enabled_live_topics", []),
+                                            disabled_scopes=body.get("disabled_scopes", []))
+                except (OSError, RuntimeError):
+                    logging.exception("Could not assemble the Wattmorgen MQTT template")
+                    self.send(500, {"error":"Smart-Home-Vorlage gerade nicht verfügbar."})
+                    return
+                self.send(200, archive, "application/zip", attachment=f"wattmorgen-{platform}.zip")
+                return
             if self.path == "/api/weather-check":
-                self.send(200, check_weather(body.get("grid"), body.get("model"), suggest=True))
+                key = weather_api_key(body.get("kachelmann_key", stored().get("kachelmann_key", "")))
+                self.send(200, check_weather(body.get("grid"), body.get("model"), suggest=True,
+                                             chain=body.get("chain"), api_key=key, include_paid=body.get("benchmark") is True))
                 return
             if self.path == "/api/stations":
                 latitude = numeric(body.get("latitude"), "Breitengrad", -90, 90)
@@ -415,6 +453,7 @@ class Setup(BaseHTTPRequestHandler):
                 check_mqtt_connection(configured_mqtt)
                 self.send(200, {"connected":True})
                 return
+            body.setdefault("kachelmann_key", saved.get("kachelmann_key", ""))
             if "mqtt" in body:
                 body["mqtt"] = mqtt_data(body["mqtt"], saved.get("mqtt",{}))
             incoming = body.get("influx", {})
@@ -456,10 +495,18 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200,{"database":db,"retention":retention,"existing_duration":known.get("duration") if known else None})
                 return
             grid = config["forecast_weather_grid"]
-            model = config["forecast"]["weather_model"]
+            forecast = config["forecast"]
+            model, chain = forecast["weather_model"], forecast["weather_chain"]
+            key = config["kachelmann_key"]
+            old = forecast_options(saved.get("forecast", {}))
             if self.path == "/api/config" and (
-                    grid != saved.get("forecast_weather_grid") or model != saved.get("forecast", {}).get("weather_model")):
-                report = check_weather(grid, model)
+                    grid != saved.get("forecast_weather_grid") or model != old["weather_model"]
+                    or chain != old["weather_chain"] or key != saved.get("kachelmann_key", "")):
+                extra = {"include_paid": True} if forecast["weather_benchmark"] and key else {}
+                report = check_weather(grid, model, chain=chain, api_key=key, **extra)
+                if any(row["model"] == "kachelmann" and row["status"] in ("credentials", "location")
+                        for row in report.get("models", ())):
+                    raise ValueError("Kachelmannwetter: API-Schlüssel, Standort oder Abonnement prüfen.")
                 if not report["primary"] and not report["uncertain"]:
                     raise ValueError("Die gewählten Wettermodelle liefern an diesem Punkt keine vollständigen PV-Wetterdaten.")
             checks = []

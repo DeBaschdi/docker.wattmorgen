@@ -1,0 +1,5 @@
+Source: Deutscher Wetterdienst (DWD), MOSMIX station parameter catalogue.
+https://www.dwd.de/DE/leistungen/met_verfahren_mosmix/mosmix_stationsparameterliste.xlsx?__blob=publicationFile&v=8
+Retrieved 2026-12-12. This index selects station IDs, names and coordinates
+with Rad1h availability and converts degree-minute values to decimal degrees.
+DWD open geodata terms (GeoNutzV): https://kunden.dwd.de/agrobereg/ext_copyright.jsp

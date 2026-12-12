@@ -30,20 +30,18 @@ from zoneinfo import ZoneInfo
 
 from paho.mqtt import client as mqtt
 
-from mqtt_topics import LIVE_TOPIC_KEYS, MODELS, TIMELINES, TOPIC_KEYS
-from output_config import (CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY,
-                           FORECAST_DAILY_CURVES, FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER,
-                           OVERVIEW_FIELDS, SERIES)
+from mqtt_topics import DEFAULT_DISABLED_TOPICS, LIVE_TOPIC_KEYS, MODELS, NEXT_VALUE, TIMELINES, TODAY_VALUE, TOPIC_KEYS
+from output_config import (CURVE_LABELS, FORECAST_BOUNDS, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW, OVERVIEW_FIELDS,
+                           SERIES, WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW)
 from outputs import Point
 from settings import text
 from version import VERSION
 
 
-NEXT_VALUE = {FORECAST_POWER, FORECAST_LIVE, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE, "clear_power"}
-TODAY_VALUE = {FORECAST_DAILY, FORECAST_DAILY_CURVES, "clear_daily"}
 POWER_SENSORS = {"w", "lower_w", "upper_w"}
 ENERGY_SENSORS = {"kwh"}
 DISCOVERY_SERIES = NEXT_VALUE | TODAY_VALUE | {"actual", "daily"}
+BENCHMARK_MEASUREMENTS = (WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW)
 INTERVALS = (1, 5, 15, 30, 60)
 UNITS = {**{field:"W" for field in POWER_SENSORS}, "kwh":"kWh"}
 
@@ -55,6 +53,18 @@ def topic_prefix(value, label):
     return value
 
 
+def broker_url(value):
+    endpoint = urlsplit(text(value, "MQTT-Broker", limit=300))
+    if (endpoint.scheme not in ("mqtt", "mqtts") or not endpoint.hostname or endpoint.username is not None
+            or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.port == 0):
+        raise ValueError("MQTT-Broker als mqtt://host:1883 oder mqtts://host:8883 angeben")
+    return endpoint
+
+
+def disabled_topic_keys(config):
+    return set(config["disabled_topics"]) | (LIVE_TOPIC_KEYS - set(config["enabled_live_topics"]))
+
+
 def normalize_mqtt(data):
     if not isinstance(data, dict):
         raise ValueError("Ungültige MQTT-Einstellungen")
@@ -62,7 +72,7 @@ def normalize_mqtt(data):
     interval = data.get("interval_minutes", 5)
     if type(interval) is not int or interval not in INTERVALS:
         raise ValueError("MQTT-Intervall muss 1, 5, 15, 30 oder 60 Minuten sein")
-    disabled = data.get("disabled_topics", [])
+    disabled = data.get("disabled_topics", DEFAULT_DISABLED_TOPICS)
     if not isinstance(disabled, list) or any(not isinstance(key, str) or key not in TOPIC_KEYS for key in disabled):
         raise ValueError("Unbekanntes MQTT-Topic")
     live = data.get("enabled_live_topics", [])
@@ -77,10 +87,7 @@ def normalize_mqtt(data):
                "disabled_scopes":sorted(set(scopes))}
     if not enabled and not data.get("url"):
         return options
-    endpoint = urlsplit(text(data.get("url", ""), "MQTT-Broker", limit=300))
-    if (endpoint.scheme not in ("mqtt", "mqtts") or not endpoint.hostname or endpoint.username is not None
-            or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.port == 0):
-        raise ValueError("MQTT-Broker als mqtt://host:1883 oder mqtts://host:8883 angeben")
+    endpoint = broker_url(data.get("url", ""))
     user = text(data.get("user",""), "MQTT-Benutzer", optional=True)
     password = text(data.get("password",""), "MQTT-Kennwort", optional=True, limit=500)
     if password and not user:
@@ -144,7 +151,7 @@ class MqttOutput:
         self.zone = ZoneInfo(tz)
         self.scopes = {"gesamt":"Gesamtanlage", **{row["id"]:row["name"] for row in strings}}
         self.prefix = config["prefix"]
-        self.disabled = set(config["disabled_topics"]) | (LIVE_TOPIC_KEYS - set(config["enabled_live_topics"]))
+        self.disabled = disabled_topic_keys(config)
         self.disabled_scopes = set(config["disabled_scopes"])
         self.interval = config["interval_minutes"] * 60
         self.client, self.host, self.port = mqtt_client(config)
@@ -167,7 +174,7 @@ class MqttOutput:
         self.thread = Thread(target=self.worker, daemon=True)
 
     def selected(self, key, scope=None):
-        return key not in self.disabled and scope not in self.disabled_scopes
+        return key in TOPIC_KEYS and key not in self.disabled and scope not in self.disabled_scopes
 
     def update_status(self, **fields):
         if self.selected("status"):
@@ -199,8 +206,9 @@ class MqttOutput:
                 suffix = "/+" if key.startswith("series/") else ""
                 follow.append(f"{self.prefix}/+/{key}{suffix}")
         follow.extend(f"{self.prefix}/{scope}/#" for scope in sorted(self.disabled_scopes))
-        if follow:
-            client.subscribe([(topic,1) for topic in follow])
+        # Older versions left the benchmark's per-model states retained on the broker.
+        follow.extend(f"{self.prefix}/gesamt/state/{measurement}/#" for measurement in BENCHMARK_MEASUREMENTS)
+        client.subscribe([(topic,1) for topic in follow])
         self.reconnected.set()
         self.ready.set()
 
@@ -209,11 +217,14 @@ class MqttOutput:
             return
         scope, _, suffix = message.topic[len(self.prefix)+1:].partition("/")
         key = suffix.rsplit("/", 1)[0] if suffix.startswith("series/") else suffix
-        if key not in TOPIC_KEYS or self.selected(key, scope):
+        channel, _, address = suffix.partition("/")
+        retired_benchmark = (scope == "gesamt" and channel == "state"
+                             and address.partition("/")[0] in BENCHMARK_MEASUREMENTS)
+        if not retired_benchmark and (key not in TOPIC_KEYS or self.selected(key, scope)):
             return
         with self.lock:
             self.dirty[message.topic] = None
-            if suffix.startswith(("state/", "forecast/")):
+            if not retired_benchmark and channel in ("state", "forecast"):
                 fields = {"value"} if suffix.startswith("forecast/") else POWER_SENSORS | ENERGY_SENSORS
                 for field in fields:
                     self.dirty[self.discovery_topic(message.topic, field)] = None

@@ -1,0 +1,220 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Exercise Save and start through its HTTP endpoint without external services."""
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import settings
+import shade_settings
+import setup_server
+from satellite_weather import SOURCE_IDS
+
+
+class SaveAndStartTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(TemporaryDirectory()))
+        self.config_path = root / "config.json"
+        self.base = settings.load()
+        self.base["training_station"] = {"provider":"satellite"}
+        for module, name, value in ((setup_server, "CONFIG", self.config_path),
+                                    (settings, "CONFIG", self.config_path),
+                                    (shade_settings, "ROOT", root),
+                                    (setup_server, "ACCESS", SimpleNamespace(frame_ancestors="'self'")),
+                                    (setup_server, "pending_save", None),
+                                    (setup_server, "active_worker", None),
+                                    (setup_server, "state", {"message":"Prognosedienst läuft", "calculated":True})):
+            stack.enter_context(patch.object(module, name, value))
+        self.provision = stack.enter_context(patch.object(setup_server, "prepare_destination"))
+        stack.enter_context(patch.object(setup_server, "history", return_value={"from":None,"to":None}))
+        stack.enter_context(patch.object(setup_server, "station_coverage", return_value=None))
+        self.check_weather = stack.enter_context(patch.object(setup_server, "check_weather", return_value={"primary":"d2"}))
+        class TestSetup(setup_server.Setup):
+            def authorized(self):
+                return True
+
+            def log_message(self, *_):
+                pass
+        server = stack.enter_context(setup_server.ThreadingHTTPServer(("127.0.0.1",0), TestSetup))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        self.api = f"http://127.0.0.1:{server.server_port}/api/"
+        self.seed(self.base)
+
+    def profile_path(self, config):
+        return shade_settings.shade_profile_path(shade_settings.site_directory(config), config)
+
+    def seed(self, config):
+        setup_server.save_config(config, self.config_path)
+        profile = {"published":"2026-12-11T12:00:00+00:00", "profile_version":shade_settings.PROFILE_VERSION,
+                   "training_signature":shade_settings.training_signature(config),
+                   "strings":{row["id"]:{"training_days":15} for row in config["strings"] if "db" in row}}
+        setup_server.save_config(profile, self.profile_path(config))
+        return profile
+
+    def request(self, route, payload=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = Request(self.api+route, data=data, headers={"Content-Type":"application/json"})
+        with urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    def save(self, payload):
+        return self.request("config", payload)
+
+    def test_identical_settings_keep_state_and_never_schedule(self):
+        original = self.config_path.stat().st_mtime_ns
+        result = self.save(self.base)
+        self.assertFalse(result["changed"])
+        self.assertNotIn("training", result)
+        self.assertEqual(self.config_path.stat().st_mtime_ns, original)
+        self.assertEqual(self.request("status")["message"], "Prognosedienst läuft")
+        self.provision.assert_not_called()
+
+    def test_changed_tilt_queues_until_the_new_worker_reports_progress(self):
+        updated = deepcopy(self.base)
+        updated["strings"][0]["geometry"]["tilt"] += 5
+        target = self.profile_path(updated)
+        old = target.read_bytes()
+        reply = self.save(updated)
+        self.assertEqual(reply["training"], "queued")
+        self.assertEqual(target.read_bytes(), old)
+        self.assertEqual(self.request("status")["training"]["status"], "queued")
+        self.assertFalse(self.save(updated)["changed"])
+        self.assertEqual(self.request("status")["training"]["status"], "queued")
+        # A previous worker's ready file or progress cannot describe the new job.
+        setup_server.pending_save = None
+        started = time.time() - 1
+        setup_server.active_worker = (target.parent, 100, started, target, True)
+        progress = target.parent / "training-progress.json"
+        setup_server.save_config({"pid":101,"status":"done","percent":100},progress)
+        self.assertEqual(self.request("status")["training"]["status"], "queued")
+        setup_server.save_config({"pid":100,"status":"running","percent":25},progress)
+        self.assertEqual(self.request("status")["training"]["percent"], 25)
+
+    def test_training_inputs_queue_for_weather_archive_location_and_history(self):
+        edits = ({"use_training_weather":False}, {"train_from":"2025-01-01"},
+                 {"latitude":self.base["latitude"]+.01}, {"timezone":"UTC"},
+                 {"training_station":{"provider":"dwd","id":"03287"}},
+                 {"training_station":{"provider":"satellite","sources":list(reversed(SOURCE_IDS))}},
+                 {"strings":[{**self.base["strings"][0], "field":"new_field"}, self.base["strings"][1]]})
+        for edit in edits:
+            with self.subTest(edit=tuple(edit)):
+                self.seed(self.base)
+                self.assertEqual(self.save({**self.base, **edit})["training"], "queued")
+
+    def test_incomplete_profile_and_return_to_compatible_profile(self):
+        alternative = {**self.base,"use_training_weather":False}
+        self.seed(alternative)
+        self.seed(self.base)
+        self.assertEqual(self.save(alternative)["training"], "reused")
+        self.profile_path(self.base).write_text("{invalid", encoding="utf-8")
+        self.assertEqual(self.save(self.base)["training"], "queued")
+
+    def test_forecast_output_and_label_only_changes_reuse_training(self):
+        current = self.base
+        for changes in ({"forecast":{**current["forecast"],"weather_days":2}},
+                        {"mqtt":{"enabled":True,"url":"mqtt://broker.test","prefix":"site/forecast"}},
+                        {"output_db":"another_destination"},
+                        {"forecast_weather_grid":{**current["forecast_weather_grid"],
+                                                 "latitude":current["latitude"]+.1}},
+                        {"strings":[{**current["strings"][0],"name":"New label"},current["strings"][1]]}):
+            with self.subTest(changes=tuple(changes)):
+                old_profile = self.seed(current)
+                self.assertEqual(self.save({**current,**changes})["training"], "reused")
+                self.assertEqual(shade_settings.read_profile(self.profile_path(settings.load())),old_profile)
+
+    def test_manual_retraining_uses_saved_profile_and_queues_only_once(self):
+        profile = self.profile_path(self.base)
+        original = profile.read_bytes()
+        config = self.config_path.read_bytes()
+        setup_server.active_worker = (profile.parent, 100, time.time(), profile, False)
+        self.assertTrue(self.request("retrain-shade", {})["retraining"])
+        queued = shade_settings.pending_training(profile.parent)
+        self.assertTrue(queued)
+        self.assertTrue(self.request("status")["retraining"])
+        self.assertTrue(self.request("retrain-shade", {})["retraining"])
+        self.assertEqual(shade_settings.pending_training(profile.parent), queued)
+        self.assertEqual(self.config_path.read_bytes(), config)
+        self.assertEqual(profile.read_bytes(), original)
+        self.provision.assert_not_called()
+
+    def test_manual_retraining_requires_a_saved_pv_measurement(self):
+        config = settings.load()
+        config["strings"] = [
+            {key: string[key] for key in ("id", "name", "geometry")}
+            for string in config["strings"]
+        ]
+        self.seed(config)
+        with self.assertRaises(HTTPError) as response:
+            self.request("retrain-shade", {})
+        self.assertEqual(response.exception.code, 400)
+        self.assertIn("PV-Messreihe", json.load(response.exception)["error"])
+        self.assertIsNone(shade_settings.pending_training(self.profile_path(config).parent))
+
+    def test_saving_changed_weather_chain_reuses_the_existing_profile(self):
+        config = deepcopy(self.base)
+        config["forecast"]["weather_model"] = "d2"
+        self.seed(config)
+        profile = self.profile_path(config)
+        previous = profile.read_bytes()
+        config["forecast"]["weather_model"] = "auto"
+        result = self.save(config)
+        self.assertEqual(result["training"], "reused")
+        self.check_weather.assert_called_once_with(config["forecast_weather_grid"], "auto",
+                                                   chain=config["forecast"]["weather_chain"], api_key="")
+        self.assertEqual(settings.load()["forecast"]["weather_model"], "auto")
+        self.assertEqual(profile.read_bytes(), previous)
+        self.assertIsNone(setup_server.pending_save)
+
+    def test_mqtt_intervals_and_topic_selection_round_trip_without_training(self):
+        for minutes in (1, 5, 15, 30, 60):
+            with self.subTest(minutes=minutes):
+                mqtt = {"enabled":True, "url":"mqtt://broker.test", "interval_minutes":minutes,
+                        "disabled_topics":["forecast/weather/power_now_w"], "disabled_scopes":["gesamt"],
+                        "enabled_live_topics":["forecast/weather_live/power_1h_w"]}
+                result = self.save({**self.base, "mqtt":mqtt})
+                settings = self.request("config")["mqtt"]
+                self.assertEqual(result["training"], "reused")
+                for key, value in mqtt.items():
+                    self.assertEqual(settings[key], value)
+                self.assertIsNone(setup_server.pending_save)
+
+    def test_public_configuration_round_trips_with_separate_mqtt_help_catalog(self):
+        config = self.request("config")
+        catalog = self.request("mqtt-topics")
+        self.assertEqual(len(config["mqtt_topics"]), len(catalog))
+        self.assertTrue(all(group["help"] for group in catalog))
+        self.assertIn("dashboard", self.request("preview", config))
+
+    def test_purely_calculated_plant_never_queues_training(self):
+        arrays = [{key:row[key] for key in ("id","name","geometry","unit")} for row in self.base["strings"]]
+        reply = self.save({**self.base,"strings":arrays,"training_station":None})
+        self.assertEqual(reply["training"], "calculated")
+

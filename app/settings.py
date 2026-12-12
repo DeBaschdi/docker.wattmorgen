@@ -231,6 +231,9 @@ def normalize(data):
     from output_config import forecast_options, normalized_export
     from mqtt_output import normalize_mqtt
     forecast = forecast_options(data.get("forecast",{}))
+    if forecast["weather_benchmark"] and len(mapped) != len(strings):
+        raise ValueError("Für den Wettermodellvergleich braucht jeder PV-String eine Messreihe.")
+    kachelmann_key = weather_api_key(data.get("kachelmann_key", ""))
     export = normalized_export(data.get("export",{}),link,strings,output,target=target)
     mqtt = normalize_mqtt(data.get("mqtt",{}))
     from shade_settings import normalize_overrides, normalize_periods
@@ -244,8 +247,15 @@ def normalize(data):
     return {"latitude":latitude,"longitude":longitude,"elevation_m":elevation,"timezone":timezone,
             "training_station":station,"use_training_weather":use_training_weather,
             "train_from":train_from.isoformat() if train_from else None,"strings":strings,"output_db":output,
-            "forecast_weather_grid":grid,"influx":link,"forecast":forecast,"export":export,
+            "forecast_weather_grid":grid,"influx":link,"forecast":forecast,"export":export,"kachelmann_key":kachelmann_key,
             "shade_overrides":shade_overrides,"shade_periods":shade_periods,"output_influx":target,"mqtt":mqtt}
+
+
+def weather_api_key(value):
+    key = text(value, "Kachelmannwetter API-Schlüssel", optional=True, limit=512).strip()
+    if any(not 33 <= ord(char) <= 126 for char in key):
+        raise ValueError("Ungültiger Kachelmannwetter API-Schlüssel")
+    return key
 
 
 def load():

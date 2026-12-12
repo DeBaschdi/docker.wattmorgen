@@ -20,7 +20,7 @@
 import re
 
 from settings import connection, numeric, same_influx, text
-from weather_models import WEATHER_MODES
+from weather_models import WEATHER_MODES, normalize_chain
 
 WEATHER = "weather"
 WEATHER_LIVE = "weather_live"
@@ -53,6 +53,9 @@ OVERVIEW_FIELDS = {
     "peak_tomorrow_ms": ("Spitzenzeit morgen", "Peak time tomorrow", "timestamp"),
 }
 
+WEATHER_BENCHMARK = "weather_benchmark"
+WEATHER_BENCHMARK_OVERVIEW = "weather_benchmark_overview"
+
 LEGACY_FORECAST_SERIES = {
     "forecast": FORECAST_LIVE, "weather_power": FORECAST_POWER, "forecast_band": FORECAST_BOUNDS,
     "daily_forecast": FORECAST_DAILY, "daily_curve": FORECAST_DAILY_CURVES,
@@ -61,6 +64,10 @@ LEGACY_FORECAST_SERIES = {
 
 # Names under which the service stores data for its own evaluation.
 SERIES = {
+    WEATHER_BENCHMARK_OVERVIEW: ("Wettermodellvergleich · Übersicht", None, "rank", "forecast_kwh",
+                                 "measured_kwh", "error_pct"),
+    WEATHER_BENCHMARK: ("Wettermodellvergleich", None, "rank", "paired_intervals", "model_intervals",
+                        "measured_intervals", "mae_w", "forecast_kwh", "measured_kwh", "error_kwh", "updated_s"),
     FORECAST_LIVE: (LIVE_LABEL, "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
     FORECAST_POWER: (WEATHER_LABEL, "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
     "ensemble_mean": ("Ensemble-Mittel ohne Livekorrektur", "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "ensemble_members", "ensemble_issued_s", "ensemble_run_s"),
@@ -104,7 +111,8 @@ CURVE_LABELS = {
     "klar": ("Schönwetterprofil", "Clear-sky profile"),
 }
 STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day"}
-INTEGER_FIELDS = {"complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
+INTEGER_FIELDS = {
+    "rank", "paired_intervals", "model_intervals", "measured_intervals", "updated_s", "complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
                   "training_minutes", "training_days", "measured_calendar_days",
                   "peak_today_ms", "peak_tomorrow_ms"}
 
@@ -122,6 +130,9 @@ def forecast_options(value):
     weather_model = value.get("weather_model","auto")
     if weather_model not in WEATHER_MODES:
         raise ValueError("Unbekanntes Wettermodell")
+    benchmark = value.get("weather_benchmark", False)
+    if not isinstance(benchmark, bool):
+        raise ValueError("Der Wettermodellvergleich muss ein- oder ausgeschaltet sein.")
     weather_step = integer(value.get("weather_step",5),"Prognoseauflösung",5,60)
     clear_step = integer(value.get("clear_step",60),"Schönwetterauflösung",15,60)
     if weather_step not in (5,15,30,60) or clear_step not in (15,30,60):
@@ -130,6 +141,8 @@ def forecast_options(value):
         "clear_days":integer(value.get("clear_days",365),"Tage für Schönwetter",0,365),
         "weather_days":integer(value.get("weather_days",1),"Tage für Wetterprognose",0,6),
         "weather_model":weather_model,
+        "weather_chain":normalize_chain(value.get("weather_chain", {})),
+        "weather_benchmark":benchmark,
         "weather_step":weather_step,
         "clear_step":clear_step,
         "band_percentile":integer(value.get("band_percentile",10),"Unteres Perzentil",1,49),

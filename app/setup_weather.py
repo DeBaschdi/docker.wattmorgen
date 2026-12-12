@@ -22,6 +22,7 @@ import math
 import time
 
 from weather_models import MODELS, VARS, WEATHER_MODES, weather_choices
+from weather_models.kachelmann import KachelmannAccess
 from weather_models.model import OutsideModelGrid
 from settings import numeric
 
@@ -39,6 +40,10 @@ def coordinates(data):
 
 @lru_cache(maxsize=256)
 def probe(choice, latitude, longitude, elevation, cache_period):
+    return probe_model(choice, latitude, longitude, elevation)
+
+
+def probe_model(choice, latitude, longitude, elevation, api_key=""):
     model = MODELS[choice]
     resolution = model.resolution
     params = {"latitude": latitude, "longitude": longitude, "cell_selection": "nearest",
@@ -48,8 +53,11 @@ def probe(choice, latitude, longitude, elevation, cache_period):
     if elevation is not None:
         params["elevation"] = elevation
     try:
-        data = model.forecast(params, timeout=(3, 5))
+        data = (model.forecast(params, timeout=(3, 5), api_key=api_key) if model.paid
+                else model.forecast(params, timeout=(3, 5)))
         block = data[resolution]
+    except KachelmannAccess as error:
+        return {"model": choice, "status": error.status}
     except OutsideModelGrid:
         return {"model": choice, "status": "outside"}
     except (OSError, ValueError, KeyError):
@@ -59,7 +67,8 @@ def probe(choice, latitude, longitude, elevation, cache_period):
     if count < (4 if model.step == 15 else 1):
         return {"model": choice, "status": "missing"}
     return {"model": choice, "status": "available", "latitude": data["latitude"],
-            "longitude": data["longitude"], "elevation_m": data.get("elevation")}
+            "longitude": data["longitude"], "elevation_m": data.get("elevation"),
+            **{name: data[name] for name in ("station_name", "station_distance_km") if name in data}}
 
 
 def nearby(latitude, longitude, distance):
@@ -73,17 +82,21 @@ def nearby(latitude, longitude, distance):
         yield round(math.degrees(new_phi), 5), round((math.degrees(new_lam) + 180) % 360 - 180, 5)
 
 
-def check_weather(data, method, *, suggest=False):
+def check_weather(data, method, *, suggest=False, chain=None, api_key="", include_paid=False):
     if method not in WEATHER_MODES or not isinstance(data, dict):
         raise ValueError("Unbekanntes Wettermodell oder ungültiger Wetterpunkt")
     latitude, longitude, elevation = coordinates(data)
-    choices = weather_choices(method)
+    selected_models = weather_choices(method, chain)
+    choices = selected_models
+    if include_paid and api_key and "kachelmann" not in choices:
+        choices = (*choices, "kachelmann")
     period = int(time.time()) // 300
     with ThreadPoolExecutor(max_workers=4) as pool:
-        reports = list(pool.map(lambda choice: probe(choice, latitude, longitude, elevation, period), choices))
-        primary = next((row["model"] for row in reports if row["status"] == "available"), None)
+        reports = list(pool.map(lambda choice: (probe_model(choice, latitude, longitude, elevation, api_key)
+                         if MODELS[choice].paid else probe(choice, latitude, longitude, elevation, period)), choices))
+        primary = next((row["model"] for row in reports if row["status"] == "available" and row["model"] in selected_models), None)
         suggestion = None
-        if suggest and reports[0]["status"] in ("outside", "missing"):
+        if suggest and not (MODELS[choices[0]].paid or MODELS[choices[0]].background) and reports[0]["status"] in ("outside", "missing"):
             selected = choices[0]
             for distance in (8, 24):
                 points = list(nearby(latitude, longitude, distance))
