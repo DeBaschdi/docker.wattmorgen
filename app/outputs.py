@@ -22,8 +22,8 @@ import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from output_config import (DAILY_CURVES, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
-                           FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_POWER, INTEGER_FIELDS,
+from output_config import (CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
+                           FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER, INTEGER_FIELDS, OVERVIEW_FIELDS,
                            LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_LABEL, WEATHER_LIVE)
 from settings import available, influx_headers, influx_query, quoted
 
@@ -179,7 +179,7 @@ def grafana_dashboard(cfg):
     if mode!="total":
         scopes.extend((spec["id"],spec["name"]) for spec in cfg["strings"])
     active = scopes[0]
-    daily_curves = [(FORECAST_DAILY_CURVES, "kwh", label, model) for model, (_, _, _, label) in DAILY_CURVES.items()]
+    daily_curves = [(FORECAST_DAILY_CURVES, "kwh", "Gewählte Kurve", "$curve")]
     if custom and FORECAST_DAILY_CURVES not in output["series"]:
         daily_curves = [(FORECAST_DAILY, "kwh", WEATHER_LABEL, WEATHER)]
     groups = [
@@ -198,8 +198,7 @@ def grafana_dashboard(cfg):
             ("clear_power","learned_pct","Gelernt (%)","klar"),
             ("clear_power","manual_pct","Manuell korrigiert (%)","klar")]),
         ("Tagesertrag", [("daily","kwh","Gemessen","ist"), *daily_curves,
-            ("clear_daily","kwh","Schönwetterpotenzial","klar"),(FORECAST_DAY_AHEAD,"kwh","Prognose vom Vortag",WEATHER)]),
-        ("Fehler der Kurzfristprognose", [("scores","predicted_w","15 Minuten Vorlauf","prognose")]),
+            ("clear_daily","kwh","Schönwetter","klar")]),
     ]
     panels=[]
     queries=[]
@@ -215,9 +214,6 @@ def grafana_dashboard(cfg):
             model_tag = quoted(names.get("model","model"))
             selected = qualified(output["retention"] if custom else SERIES[key][1],mapping["measurement"])
             predicate = f'$timeFilter AND {scope_tag}=\'$scope\' AND {model_tag}={quoted(model, chr(39))}'
-            if key in (FORECAST_DAY_AHEAD,"scores"):
-                lead_tag = quoted(names.get("lead","lead"))
-                predicate += f" AND {lead_tag}=" + ("'1d'" if key==FORECAST_DAY_AHEAD else "'15m'")
             field_name = quoted(mapping["fields"][field])
             if key == FORECAST_BOUNDS:
                 member_field = quoted(mapping["fields"].get("ensemble_members", "ensemble_members"))
@@ -225,14 +221,7 @@ def grafana_dashboard(cfg):
             if key == FORECAST_DAILY_CURVES:
                 complete = quoted(mapping["fields"].get("complete", "complete"))
                 predicate += f" AND {complete} > 0"
-            if key == "scores":
-                measured = quoted(mapping["fields"].get("actual_w", "actual_w"))
-                percentage = f'100.0 * (mean({field_name}) - mean({measured})) / mean({measured})'
-                query = (
-                    f'SELECT {percentage} AS "error_pct" FROM {selected} WHERE {predicate} AND {measured} > 0 '
-                    'GROUP BY time($__interval) fill(null)'
-                )
-            elif key in (FORECAST_LIVE, FORECAST_POWER, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE):
+            if key in (FORECAST_LIVE, FORECAST_POWER, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE):
                 step = cfg["forecast"]["weather_step"]
                 query = f'SELECT first({field_name}) FROM {selected} WHERE {predicate} GROUP BY time({step}m) fill(null)'
             elif daily:
@@ -247,13 +236,16 @@ def grafana_dashboard(cfg):
         kw = custom and output["power_unit"]=="kW"
         wh = custom and output["energy_unit"]=="Wh"
         units = ("watth" if wh else "kwatth") if daily else ("kwatt" if kw else "watt")
-        if title in ("Grundlage des Schönwetterprofils", "Fehler der Kurzfristprognose"):
+        if title == "Grundlage des Schönwetterprofils":
             units = "percent"
         panel = {"id":len(panels)+1,"type":"timeseries","title":title,"datasource":ds,
                        "gridPos":{"x":0,"y":len(panels)*9,"w":24,"h":9},"targets":targets,
                        "fieldConfig":{"defaults":{"unit":units,"custom":{"spanNulls":False}}},
                        "options":{"tooltip":{"mode":"multi"},"legend":{"showLegend":True,"placement":"bottom","displayMode":"list"}}}
         if title == "PV-Leistung":
+            panel["gridPos"]["h"] = 13
+            panel["options"]["legend"].update(placement="bottom", calcs=[])
+            panel["fieldConfig"]["defaults"]["custom"].update(showPoints="never", lineWidth=1)
             description = []
             if not custom or FORECAST_BOUNDS in output["series"]:
                 description.append("Die Grenzen ohne Livekorrektur sind die direkten Leistungsperzentile des "
@@ -282,31 +274,70 @@ def grafana_dashboard(cfg):
                     }},
                 ],
                 fieldConfig={
-                    "defaults":{"unit":units,"decimals":2,"noValue":"—","custom":{"minWidth":105}},
+                    "defaults":{"unit":units,"decimals":2,"noValue":"—","custom":{"minWidth":67}},
                     "overrides":[{"matcher":{"id":"byName","options":"Datum"},
-                                  "properties":[{"id":"unit","value":"time:DD.MM.YYYY"},
-                                                {"id":"custom.width","value":116}]}],
+                                  "properties":[{"id":"unit","value":"time:DD.MM.YY"},
+                                                {"id":"custom.width","value":84}]}],
                 },
                 options={"showHeader":True,"cellHeight":"sm","enablePagination":True,
                          "sortBy":[{"displayName":"Datum","desc":False}]},
             )
-        if title == "Fehler der Kurzfristprognose":
-            panel["description"] = (
-                "Abweichung der 15-Minuten-Prognose relativ zur gemessenen Leistung. "
-                "Positive Werte bedeuten eine zu hohe Prognose, negative Werte eine zu niedrige. "
-                "Die Auswertung benötigt Messwerte und beginnt ab 5° Sonnenhöhe. Bei null gemessener Leistung bleibt die Kurve leer."
-            )
-            panel["fieldConfig"]["defaults"]["decimals"] = 1
-            panel["interval"] = "1m"
         panels.append(panel)
+    if not custom or FORECAST_OVERVIEW in output["series"]:
+        mapping = output["series"][FORECAST_OVERVIEW] if custom else {
+            "measurement": FORECAST_OVERVIEW, "fields": {field: field for field in ("issued_s", *OVERVIEW_FIELDS)}}
+        names = output["tags"] if custom else {}
+        selected = qualified(output["retention"] if custom else SERIES[FORECAST_OVERVIEW][1], mapping["measurement"])
+        scope_tag = quoted(names.get("scope","scope"))
+        model_tag = quoted(names.get("model","model"))
+        description = ("Aktuelle Prognosewerte für die oben gewählte Dachfläche und Kurve. "
+                       "Die Kennzahlen beziehen sich auf die Uhrzeit der Anlage, unabhängig vom Diagrammzeitraum.")
+        stats = [
+            ("Erwarteter Ertrag", ("today_kwh","remaining_today_kwh","tomorrow_kwh","current_hour_kwh","next_hour_kwh"),
+             "watth" if custom and output["energy_unit"] == "Wh" else "kwatth"),
+            ("Erwartete Leistung", ("power_now_w","power_1h_w","power_12h_w","power_24h_w"),
+             "kwatt" if custom and output["power_unit"] == "kW" else "watt"),
+            ("Zeit der höchsten Leistung", ("peak_today_ms","peak_tomorrow_ms"), "time:HH:mm"),
+        ]
+        y = 4
+        for panel in [panel for title in ("PV-Leistung","Tagesertrag","Grundlage des Schönwetterprofils")
+                      for panel in panels if panel["title"] == title]:
+            panel["gridPos"]["y"] = y
+            y += panel["gridPos"]["h"]
+        for column, (title, fields, unit) in enumerate(stats):
+            labels = {field: OVERVIEW_FIELDS[field][0] for field in fields}
+            values = ", ".join(f"{quoted(mapping['fields'][field])} AS {quoted(labels[field])}" for field in fields)
+            query = (f"SELECT {values}, {quoted(mapping['fields']['issued_s'])} AS \"issued_s\" "
+                     f"FROM {selected} WHERE time > now() - 3h AND "
+                     f"{scope_tag}='$scope' AND {model_tag}='$curve' ORDER BY time DESC LIMIT 1")
+            panel = {"id":len(panels)+1,"type":"stat","title":title,"description":description,"datasource":ds,
+                     "gridPos":{"x":column*8,"y":0,"w":8,"h":4},
+                     "targets":[{"refId":"A","datasource":ds,"query":query,"rawQuery":True,"resultFormat":"table"}],
+                     "fieldConfig":{"defaults":{"unit":unit,"noValue":"—","decimals":2}},
+                     "options":{"reduceOptions":{"fields":"/^(?!Time$|issued_s$).+$/","calcs":["last"]},
+                                "graphMode":"none","colorMode":"none","textMode":"value_and_name",
+                                "orientation":"vertical","justifyMode":"auto","wideLayout":False,
+                                "text":{"titleSize":12,"valueSize":19}}}
+            panels.append(panel)
+            queries.append({"title":title,"query":query})
+    else:
+        y = 0
+        for panel in panels:
+            panel["gridPos"]["y"] = y
+            y += panel["gridPos"]["h"]
     scopes_options=[{"text":label,"value":key,"selected":key==active[0]} for key,label in scopes]
     # Custom variable values are string IDs validated by settings.py.
     name_list = ", ".join(label.replace(","," ").replace(" : "," ")+" : "+key for key,label in scopes)
+    curve_options = [{"text":label[0],"value":key,"selected":key==WEATHER} for key,label in CURVE_LABELS.items()]
+    default_curve = next(option for option in curve_options if option["selected"])
+    curve_list = ", ".join(item["text"]+" : "+item["value"] for item in curve_options)
     default_range = {key: GRAFANA_DEFAULT_RANGE[key] for key in ("from", "to")}
     return {"title":"PV-Prognose und Schönwetterpotenzial","schemaVersion":41,"timezone":cfg["timezone"],
             "editable":True,"__inputs":[{"name":"DS_PV","label":"InfluxDB · PV-Ausgabe","type":"datasource",
                                          "pluginId":"influxdb","pluginName":"InfluxDB"}],
             "time":default_range,"timepicker":{"quick_ranges":[dict(item) for item in GRAFANA_RANGES]},
             "templating":{"list":[{"name":"scope","type":"custom","label":"Dachfläche","query":name_list,
-                                   "current":{"value":active[0],"text":active[1]},"options":scopes_options}]},
+                                   "current":{"value":active[0],"text":active[1]},"options":scopes_options},
+                                  {"name":"curve","type":"custom","label":"Kennzahlen & Ertrag","query":curve_list,
+                                   "current":default_curve,"options":curve_options}]},
             "panels":panels}, queries

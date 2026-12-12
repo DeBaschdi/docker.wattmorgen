@@ -30,19 +30,22 @@ from zoneinfo import ZoneInfo
 
 from paho.mqtt import client as mqtt
 
-from output_config import (ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
-                           FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER, SERIES)
+from mqtt_topics import LIVE_TOPIC_KEYS, MODELS, TIMELINES, TOPIC_KEYS
+from output_config import (CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY,
+                           FORECAST_DAILY_CURVES, FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER,
+                           OVERVIEW_FIELDS, SERIES)
+from outputs import Point
 from settings import text
+from version import VERSION
 
 
-TIMELINES = {FORECAST_POWER, FORECAST_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
-             FORECAST_LIVE_RUNS, FORECAST_DAY_AHEAD, ENSEMBLE_MEAN_LIVE, "ensemble_mean",
-             "clear_power", "clear_daily", "actual", "daily", "scores", "daily_scores", "training"}
 NEXT_VALUE = {FORECAST_POWER, FORECAST_LIVE, FORECAST_BOUNDS, "ensemble_mean", ENSEMBLE_MEAN_LIVE, "clear_power"}
 TODAY_VALUE = {FORECAST_DAILY, FORECAST_DAILY_CURVES, "clear_daily"}
 POWER_SENSORS = {"w", "lower_w", "upper_w"}
 ENERGY_SENSORS = {"kwh"}
 DISCOVERY_SERIES = NEXT_VALUE | TODAY_VALUE | {"actual", "daily"}
+INTERVALS = (1, 5, 15, 30, 60)
+UNITS = {**{field:"W" for field in POWER_SENSORS}, "kwh":"kWh"}
 
 
 def topic_prefix(value, label):
@@ -56,8 +59,24 @@ def normalize_mqtt(data):
     if not isinstance(data, dict):
         raise ValueError("Ungültige MQTT-Einstellungen")
     enabled = data.get("enabled") is True
+    interval = data.get("interval_minutes", 5)
+    if type(interval) is not int or interval not in INTERVALS:
+        raise ValueError("MQTT-Intervall muss 1, 5, 15, 30 oder 60 Minuten sein")
+    disabled = data.get("disabled_topics", [])
+    if not isinstance(disabled, list) or any(not isinstance(key, str) or key not in TOPIC_KEYS for key in disabled):
+        raise ValueError("Unbekanntes MQTT-Topic")
+    live = data.get("enabled_live_topics", [])
+    if not isinstance(live, list) or any(not isinstance(key, str) or key not in LIVE_TOPIC_KEYS for key in live):
+        raise ValueError("Unbekanntes MQTT-Topic mit WR-Livekorrektur")
+    scopes = data.get("disabled_scopes", [])
+    if not isinstance(scopes, list) or any(not isinstance(scope, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", scope)
+                                           for scope in scopes):
+        raise ValueError("Ungültige MQTT-Dachfläche")
+    options = {"enabled":enabled, "interval_minutes":interval, "disabled_topics":sorted(set(disabled) - LIVE_TOPIC_KEYS),
+               "enabled_live_topics":sorted(set(live)),
+               "disabled_scopes":sorted(set(scopes))}
     if not enabled and not data.get("url"):
-        return {"enabled": False}
+        return options
     endpoint = urlsplit(text(data.get("url", ""), "MQTT-Broker", limit=300))
     if (endpoint.scheme not in ("mqtt", "mqtts") or not endpoint.hostname or endpoint.username is not None
             or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment or endpoint.port == 0):
@@ -66,7 +85,7 @@ def normalize_mqtt(data):
     password = text(data.get("password",""), "MQTT-Kennwort", optional=True, limit=500)
     if password and not user:
         raise ValueError("Für das MQTT-Kennwort einen Benutzer angeben")
-    return {"enabled":enabled, "url":f"{endpoint.scheme}://{endpoint.netloc}", "user":user, "password":password,
+    return {**options, "url":f"{endpoint.scheme}://{endpoint.netloc}", "user":user, "password":password,
             "prefix":topic_prefix(data.get("prefix","wattmorgen"), "MQTT-Topic-Präfix"),
             "home_assistant":data.get("home_assistant") is True,
             "discovery_prefix":topic_prefix(data.get("discovery_prefix","homeassistant"), "Home Assistant Discovery-Präfix")}
@@ -111,6 +130,11 @@ def stamp(seconds):
 
 def packet(point):
     values = {key:value for key,value in point.fields.items() if not isinstance(value,float) or math.isfinite(value)}
+    if point.measurement == FORECAST_BOUNDS and not values.get("ensemble_members"):
+        values.pop("lower_w",None)
+        values.pop("upper_w",None)
+    if point.measurement == FORECAST_DAILY_CURVES and not values.get("complete"):
+        values.pop("kwh",None)
     return {"time":stamp(point.timestamp), **values}
 
 
@@ -120,45 +144,90 @@ class MqttOutput:
         self.zone = ZoneInfo(tz)
         self.scopes = {"gesamt":"Gesamtanlage", **{row["id"]:row["name"] for row in strings}}
         self.prefix = config["prefix"]
+        self.disabled = set(config["disabled_topics"]) | (LIVE_TOPIC_KEYS - set(config["enabled_live_topics"]))
+        self.disabled_scopes = set(config["disabled_scopes"])
+        self.interval = config["interval_minutes"] * 60
         self.client, self.host, self.port = mqtt_client(config)
         self.client.max_inflight_messages_set(20)
         self.client.max_queued_messages_set(150)
-        self.client.will_set(f"{self.prefix}/availability", "offline", qos=1, retain=True)
+        if self.selected("availability"):
+            self.client.will_set(f"{self.prefix}/availability", "offline", qos=1, retain=True)
         self.client.on_connect = self.connected
+        self.client.on_message = self.clear_retained
         self.ready = Event()
         self.closed = Event()
+        self.seeded = Event()
+        self.reconnected = Event()
         self.lock = Lock()
         self.series = defaultdict(dict)
         self.states = {}
         self.dirty = {}
         self.discovered = set()
+        self.status = {"forecast_status":"waiting", "training_status":"unknown"}
         self.thread = Thread(target=self.worker, daemon=True)
 
-    def start(self):
+    def selected(self, key, scope=None):
+        return key not in self.disabled and scope not in self.disabled_scopes
+
+    def update_status(self, **fields):
+        if self.selected("status"):
+            with self.lock:
+                self.status.update(fields)
+
+    def status_payload(self, now, service):
+        return self.encode({"time":stamp(now), "service":service, "version":VERSION, **self.status})
+
+    def start(self, read=None, weather_days=0, clear_days=0):
         self.client.connect_async(self.host, self.port, keepalive=40)
         self.client.loop_start()
         self.thread.start()
+        if read is not None:
+            Thread(target=self.seed, args=(read, weather_days, clear_days), daemon=True).start()
+        else:
+            self.seeded.set()
 
     def connected(self, client, userdata, flags, reason, properties):
         if reason.is_failure:
             logging.warning("MQTT-Broker hat die Anmeldung abgelehnt (%s)", reason)
             return
-        with self.lock:
-            self.dirty.update(dict.fromkeys([*self.series, *self.states]))
-        client.publish(f"{self.prefix}/availability", "online", qos=1, retain=True)
-        client.publish(f"{self.prefix}/metadata", self.encode({
-            "schema":1, "timezone":str(self.zone), "scopes":self.scopes,
-            "state_topic":self.prefix+"/<scope>/state/<measurement>/<model>/<lead>",
-            "series_topic":self.prefix+"/<scope>/series/<measurement>/<model>/<lead>/<date>",
-            "units":{"w":"W", "lower_w":"W", "upper_w":"W", "kwh":"kWh"},
-        }), qos=1, retain=True)
+        self.discovered.clear()
+        follow = []
+        for key in sorted(self.disabled):
+            if "/" not in key:
+                client.publish(f"{self.prefix}/{key}", "", qos=1, retain=True)
+            else:
+                suffix = "/+" if key.startswith("series/") else ""
+                follow.append(f"{self.prefix}/+/{key}{suffix}")
+        follow.extend(f"{self.prefix}/{scope}/#" for scope in sorted(self.disabled_scopes))
+        if follow:
+            client.subscribe([(topic,1) for topic in follow])
+        self.reconnected.set()
         self.ready.set()
+
+    def clear_retained(self, client, userdata, message):
+        if not message.retain or not message.payload:
+            return
+        scope, _, suffix = message.topic[len(self.prefix)+1:].partition("/")
+        key = suffix.rsplit("/", 1)[0] if suffix.startswith("series/") else suffix
+        if key not in TOPIC_KEYS or self.selected(key, scope):
+            return
+        with self.lock:
+            self.dirty[message.topic] = None
+            if suffix.startswith(("state/", "forecast/")):
+                fields = {"value"} if suffix.startswith("forecast/") else POWER_SENSORS | ENERGY_SENSORS
+                for field in fields:
+                    self.dirty[self.discovery_topic(message.topic, field)] = None
+        self.ready.set()
+
+    def discovery_topic(self, topic, field):
+        identifier = hashlib.sha256(f"{topic}/{field}".encode()).hexdigest()[:20]
+        return f"{self.config['discovery_prefix']}/sensor/wattmorgen_{identifier}/config"
 
     @staticmethod
     def encode(data):
         return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",",":"))
 
-    def record(self, points):
+    def record(self, points, *, restore=False):
         now = int(time.time())
         today = datetime.fromtimestamp(now,self.zone).date().isoformat()
         next_states = {}
@@ -169,13 +238,32 @@ class MqttOutput:
                 lead = point.tags.get("lead","default")
                 measurement = point.measurement
                 address = f"{measurement}/{model}/{lead}"
+                if scope in self.disabled_scopes:
+                    continue
                 data = packet(point)
+                if measurement == FORECAST_OVERVIEW:
+                    for field, (_, _, unit) in OVERVIEW_FIELDS.items():
+                        key = f"forecast/{model}/{field}"
+                        if model not in CURVE_LABELS or not self.selected(key, scope):
+                            continue
+                        value = point.fields.get(field)
+                        if unit == "timestamp" and value is not None:
+                            value = stamp(value / 1000)
+                        payload = {"time":data["time"], "value":value, "unit":unit}
+                        next_states[f"{self.prefix}/{scope}/{key}"] = (
+                            point.timestamp, payload, scope, FORECAST_OVERVIEW, f"{model}/{field}")
+                    continue
                 is_next = measurement in NEXT_VALUE
                 local_day = datetime.fromtimestamp(point.timestamp,self.zone).date().isoformat()
-                if measurement in TIMELINES and local_day >= today:
+                state_enabled = self.selected(f"state/{address}", scope)
+                if (measurement in TIMELINES and local_day >= today
+                        and (self.selected(f"series/{address}", scope)
+                             or ((is_next or measurement in TODAY_VALUE) and state_enabled))):
                     topic = f"{self.prefix}/{scope}/series/{address}/{local_day}"
-                    self.series[topic][point.timestamp] = data
-                    self.dirty[topic] = None
+                    if not restore or point.timestamp not in self.series[topic]:
+                        self.series[topic][point.timestamp] = data
+                if not state_enabled:
+                    continue
                 if is_next and point.timestamp < now:
                     continue
                 if measurement in TODAY_VALUE and local_day != today:
@@ -187,64 +275,157 @@ class MqttOutput:
             for topic, row in next_states.items():
                 previous = self.states.get(topic)
                 if previous is not None:
+                    if restore and previous[0]==row[0]:
+                        continue
                     if row[3] in NEXT_VALUE and now <= previous[0] < row[0]:
                         continue
                     if row[3] not in NEXT_VALUE and row[0] < previous[0]:
                         continue
                 if row != previous:
                     self.states[topic] = row
-                    self.dirty[topic] = None
+
+    def seed(self, read, days, clear_days):
+        """Restore published forecasts so MQTT comes up even during a weather service outage."""
+        day = datetime.now(self.zone).date()
+        start = int(datetime.combine(day, datetime.min.time(), self.zone).timestamp())
+        stop = int(datetime.combine(day + timedelta(days=days+1), datetime.min.time(), self.zone).timestamp())
+        clear_stop = int(datetime.combine(day + timedelta(days=clear_days+1), datetime.min.time(), self.zone).timestamp())
+        for measurement in (*MODELS, FORECAST_OVERVIEW):
+            if self.closed.is_set():
+                return
+            special = measurement == "source_status"
+            known_fields = {"age_min", "image_time_s"} if special else set(SERIES[measurement][2:])
+            policy = None if special else SERIES[measurement][1]
+            where = f"WHERE time >= {start}s AND time < {clear_stop if measurement.startswith('clear_') else stop}s"
+            if measurement == FORECAST_OVERVIEW:
+                where += ' GROUP BY "scope","model" ORDER BY time DESC LIMIT 1'
+            elif measurement == "training":
+                where = 'GROUP BY "scope" ORDER BY time DESC LIMIT 1'
+            elif special:
+                where = 'GROUP BY "source" ORDER BY time DESC LIMIT 1'
+            name = (f'"{policy}".' if policy else "") + f'"{measurement}"'
+            try:
+                groups = read(f"SELECT * FROM {name} {where}")
+                for group in groups:
+                    points = []
+                    for values in group.get("values", []):
+                        row = dict(zip(group["columns"], values))
+                        fields = {key:value for key,value in row.items() if key in known_fields and value is not None}
+                        tags = {**group.get("tags",{}),
+                                **{key:row[key] for key in ("scope","model","lead","source") if row.get(key)}}
+                        points.append(Point(measurement,tags,fields,row["time"]))
+                    self.record(points,restore=True)
+            except (OSError,ValueError,RuntimeError,KeyError) as error:
+                logging.warning("Gespeicherte MQTT-Reihe %s konnte nicht geladen werden: %s", measurement, error)
+        self.seeded.set()
         self.ready.set()
 
     def discover(self, topic, row):
         _, data, scope, measurement, model = row
-        if not self.config["home_assistant"] or measurement not in DISCOVERY_SERIES:
+        if not self.config["home_assistant"]:
             return
-        label = SERIES[measurement][0]
-        for field in sorted((POWER_SENSORS | ENERGY_SENSORS) & data.keys()):
+        if measurement == FORECAST_OVERVIEW:
+            curve, key = model.split("/")
+            label, _, unit = OVERVIEW_FIELDS[key]
+            sensor_fields = {"value":(f"{label} · {CURVE_LABELS[curve][0]}", unit)}
+        elif measurement in DISCOVERY_SERIES:
+            variant = f" · {model}" if measurement in (FORECAST_BOUNDS, FORECAST_DAILY_CURVES, "daily") else ""
+            field_labels = {"lower_w":" · Untergrenze", "upper_w":" · Obergrenze"}
+            sensor_fields = {field:(SERIES[measurement][0]+variant+field_labels.get(field,""), unit)
+                             for field,unit in UNITS.items() if field in data}
+        else:
+            return
+        for field, (label, unit) in sensor_fields.items():
             identifier = hashlib.sha256(f"{topic}/{field}".encode()).hexdigest()[:20]
             if identifier in self.discovered:
                 continue
-            unit, classification = ("W","power") if field in POWER_SENSORS else ("kWh","energy")
-            variant = f" · {model}" if measurement in (FORECAST_BOUNDS, FORECAST_DAILY_CURVES, "daily") else ""
-            label_field = {"lower_w":" · Untergrenze","upper_w":" · Obergrenze"}.get(field,"")
-            discovery = {"name":label+variant+label_field, "unique_id":f"wattmorgen_{identifier}",
+            classification = {"W":"power","kWh":"energy","timestamp":"timestamp"}[unit]
+            discovery = {"name":label, "unique_id":f"wattmorgen_{identifier}",
                          "state_topic":topic, "value_template":"{{ value_json."+field+" | default(none) }}",
-                         "availability_topic":f"{self.prefix}/availability", "device_class":classification,
-                         "unit_of_measurement":unit, "device":{"identifiers":[f"{self.prefix}/{scope}"],
+                         "device_class":classification, "device":{"identifiers":[f"{self.prefix}/{scope}"],
                          "name":f"Wattmorgen · {self.scopes.get(scope,scope)}", "manufacturer":"Wattmorgen"}}
-            config_topic = f"{self.config['discovery_prefix']}/sensor/wattmorgen_{identifier}/config"
+            if self.selected("availability"):
+                discovery["availability_topic"] = f"{self.prefix}/availability"
+            if unit != "timestamp":
+                discovery["unit_of_measurement"] = unit
+            config_topic = self.discovery_topic(topic, field)
             if self.client.publish(config_topic, self.encode(discovery), qos=1, retain=True).rc == mqtt.MQTT_ERR_SUCCESS:
                 self.discovered.add(identifier)
 
+    def snapshot(self, now):
+        """Queue every populated selected topic and advance next-slot states."""
+        today = datetime.fromtimestamp(now,self.zone).date().isoformat()
+        next_states = {}
+        for topic, rows in list(self.series.items()):
+            scope, _, measurement, model, lead, day = topic[len(self.prefix)+1:].split("/")
+            address = f"{measurement}/{model}/{lead}"
+            if day < today:
+                self.series.pop(topic)
+                self.dirty[topic] = None
+            elif self.selected(f"series/{address}", scope):
+                self.dirty[topic] = None
+            if day >= today and measurement in NEXT_VALUE and self.selected(f"state/{address}", scope):
+                upcoming = min((stamp for stamp in rows if stamp >= now), default=None)
+                if upcoming is not None:
+                    state_topic = f"{self.prefix}/{scope}/state/{address}"
+                    if state_topic not in next_states or upcoming < next_states[state_topic][0]:
+                        next_states[state_topic] = (upcoming, rows[upcoming], scope, measurement, model)
+            if day == today and measurement in TODAY_VALUE and self.selected(f"state/{address}", scope):
+                stamp_today = max(rows)
+                next_states[f"{self.prefix}/{scope}/state/{address}"] = (
+                    stamp_today, rows[stamp_today], scope, measurement, model)
+        for topic, row in list(self.states.items()):
+            if ((row[3] in NEXT_VALUE and row[0] < now)
+                    or (row[3] in TODAY_VALUE and datetime.fromtimestamp(row[0],self.zone).date().isoformat() != today)):
+                self.states.pop(topic)
+                self.dirty[topic] = None
+        self.states.update(next_states)
+        self.dirty.update(dict.fromkeys(self.states))
+        if self.selected("availability"):
+            self.dirty[f"{self.prefix}/availability"] = "online"
+        if self.selected("status"):
+            self.dirty[f"{self.prefix}/status"] = self.status_payload(now, "running")
+        if self.selected("metadata"):
+            self.dirty[f"{self.prefix}/metadata"] = self.encode({
+                "schema":1, "timezone":str(self.zone), "scopes":self.scopes,
+                "interval_minutes":self.config["interval_minutes"],
+                "state_topic":self.prefix+"/<scope>/state/<measurement>/<model>/<lead>",
+                "series_topic":self.prefix+"/<scope>/series/<measurement>/<model>/<lead>/<date>",
+                "forecast_topic":self.prefix+"/<scope>/forecast/<curve>/<metric>",
+                "status_topic":self.prefix+"/status" if self.selected("status") else None,
+                "units":UNITS,
+            })
+
     def worker(self):
+        next_publish = 0.0
         while not self.closed.is_set():
-            self.ready.wait(1)
+            self.ready.wait(0.2 if self.dirty else 1)
             self.ready.clear()
-            if not self.client.is_connected():
+            if not self.client.is_connected() or not self.seeded.is_set():
                 continue
-            today = datetime.now(self.zone).date().isoformat()
             with self.lock:
-                for topic in list(self.series):
-                    if topic.rsplit("/",1)[1] < today:
-                        self.series.pop(topic)
-                        self.dirty[topic] = None
+                if self.reconnected.is_set() or time.monotonic() >= next_publish:
+                    self.snapshot(int(time.time()))
+                    self.reconnected.clear()
+                    next_publish = time.monotonic() + self.interval
                 topics = list(self.dirty)[:60]
             for topic in topics:
                 with self.lock:
-                    self.dirty.pop(topic, None)
-                    series = self.series.get(topic)
+                    explicit = self.dirty.pop(topic, None)
+                    parts = topic[len(self.prefix)+1:].split("/")
+                    series = (self.series.get(topic) if len(parts) == 6 and
+                              self.selected("/".join(parts[1:-1]), parts[0]) else None)
                     state = self.states.get(topic)
                     values = list(series.values()) if series is not None else None
                 if values is not None:
                     values.sort(key=lambda row:row["time"])
                     payload = self.encode({"schema":1, "date":topic.rsplit("/",1)[1], "points":values})
                 else:
-                    payload = self.encode(state[1]) if state is not None else ""
+                    payload = self.encode(state[1]) if state is not None else explicit or ""
                 result = self.client.publish(topic, payload, qos=1, retain=True)
                 if result.rc != mqtt.MQTT_ERR_SUCCESS:
                     with self.lock:
-                        self.dirty[topic] = None
+                        self.dirty[topic] = explicit
                     break
                 if state:
                     self.discover(topic, state)
@@ -253,7 +434,13 @@ class MqttOutput:
         self.closed.set()
         self.ready.set()
         self.thread.join(timeout=3)
-        if self.client.is_connected():
+        if self.client.is_connected() and self.selected("status"):
+            try:
+                self.client.publish(f"{self.prefix}/status", self.status_payload(int(time.time()),"stopped"),
+                                    qos=1, retain=True).wait_for_publish(2)
+            except (OSError, RuntimeError):
+                pass
+        if self.client.is_connected() and self.selected("availability"):
             try:
                 self.client.publish(f"{self.prefix}/availability","offline",qos=1,retain=True).wait_for_publish(2)
             except (OSError, RuntimeError):

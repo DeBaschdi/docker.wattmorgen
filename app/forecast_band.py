@@ -24,12 +24,10 @@ import pandas as pd
 
 from data_sources import FORECAST, FORECAST_GRID, TZ, WEATHER_COLUMNS, get_json, line, weather_params
 import forecast_audit as audit
-from output_config import ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, WEATHER, WEATHER_LIVE
+from output_config import ENSEMBLE_MEAN_LIVE, EXTENDED_LEADS, FORECAST_BOUNDS, SHORT_LEADS, WEATHER, WEATHER_LIVE
 from pv_model import on_weather_grid, predict
 from weather_models import ENSEMBLE_API, MODELS, VARS, weather_choices
 
-SHORT_LEADS = (5, 10, 15, 30)
-EXTENDED_LEADS = (60, 180, 360, 720, 1440, 2880, 5760, 8640)
 MAX_AGE = pd.Timedelta(hours=3)
 QUARTER = pd.Timedelta(minutes=15)
 

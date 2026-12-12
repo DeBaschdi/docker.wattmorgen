@@ -34,6 +34,7 @@ from uuid import uuid4
 
 from setup_access import SetupAccess
 from mqtt_output import check_connection as check_mqtt_connection, normalize_mqtt
+from mqtt_topics import mqtt_topics
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, provision, validate_existing_fields, write_points
@@ -167,6 +168,11 @@ def public_config():
         data["output_influx"]=public_connection(data["output_influx"])
     mqtt = data.setdefault("mqtt", {"enabled":False})
     mqtt["password_set"] = bool(mqtt.pop("password", ""))
+    data["mqtt_topics"] = [
+        {"label":group["label"], "live":group["live"],
+         "topics":[{"id":topic["id"], "label":topic["label"]} for topic in group["topics"]]}
+        for group in mqtt_topics()
+    ]
     data["forecast"]=forecast_options(data.get("forecast",{}))
     data["satellite_catalog"] = satellite_catalog()
     export=data.setdefault("export",{"mode":"standard"})
@@ -194,6 +200,8 @@ def mqtt_data(incoming, previous):
     if not isinstance(incoming,dict):
         raise ValueError("Ungültige MQTT-Einstellungen")
     values = dict(incoming)
+    if "enabled_live_topics" in previous:
+        values.setdefault("enabled_live_topics", previous["enabled_live_topics"])
     if (str(values.get("url","")).rstrip("/") == previous.get("url")
             and values.get("user","") == previous.get("user","") and not values.get("password")):
         values["password"] = previous.get("password","")
@@ -316,6 +324,8 @@ class Setup(BaseHTTPRequestHandler):
             self.send(200, BRAND_IMAGES[self.path].read_bytes(), "image/png")
         elif self.path=="/api/config":
             self.send(200,public_config())
+        elif self.path=="/api/mqtt-topics":
+            self.send(200,mqtt_topics())
         elif self.path=="/api/schema":
             self.send(200,metadata())
         elif self.path=="/api/weather-models":

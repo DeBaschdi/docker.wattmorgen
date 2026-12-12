@@ -31,9 +31,27 @@ FORECAST_DAILY = "weather_forecast_daily"
 FORECAST_DAILY_CURVES = "forecast_daily_by_curve"
 FORECAST_LIVE_RUNS = "weather_forecast_live_runs"
 FORECAST_DAY_AHEAD = "weather_forecast_day_ahead"
+FORECAST_OVERVIEW = "forecast_overview"
 ENSEMBLE_MEAN_LIVE = "ensemble_mean_live"
+SHORT_LEADS = (5, 10, 15, 30)
+EXTENDED_LEADS = (60, 180, 360, 720, 1440, 2880, 5760, 8640)
 WEATHER_LABEL = "Wetterprognose ohne Livekorrektur"
 LIVE_LABEL = "Wetterprognose mit Livekorrektur"
+
+# Field order is also the display order in the WebUI and Grafana.
+OVERVIEW_FIELDS = {
+    "today_kwh": ("Ertrag heute", "Yield today", "kWh"),
+    "remaining_today_kwh": ("Rest heute", "Remaining today", "kWh"),
+    "tomorrow_kwh": ("Ertrag morgen", "Yield tomorrow", "kWh"),
+    "current_hour_kwh": ("Aktuelle Stunde", "Current hour", "kWh"),
+    "next_hour_kwh": ("Nächste Stunde", "Next hour", "kWh"),
+    "power_now_w": ("Leistung jetzt", "Power now", "W"),
+    "power_1h_w": ("Leistung in 1 h", "Power in 1 h", "W"),
+    "power_12h_w": ("Leistung in 12 h", "Power in 12 h", "W"),
+    "power_24h_w": ("Leistung in 24 h", "Power in 24 h", "W"),
+    "peak_today_ms": ("Spitzenzeit heute", "Peak time today", "timestamp"),
+    "peak_tomorrow_ms": ("Spitzenzeit morgen", "Peak time tomorrow", "timestamp"),
+}
 
 LEGACY_FORECAST_SERIES = {
     "forecast": FORECAST_LIVE, "weather_power": FORECAST_POWER, "forecast_band": FORECAST_BOUNDS,
@@ -52,6 +70,7 @@ SERIES = {
     "clear_power": ("Schönwetterpotenzial · Leistung", "laufzeit", "w", "issued_s", "calculated_pct", "learned_pct", "manual_pct"),
     FORECAST_DAILY: (WEATHER_LABEL + " · Tagesertrag aus dem Wetterlauf", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
     FORECAST_DAILY_CURVES: ("Tagesertrag je Prognosekurve", "laufzeit", "kwh", "issued_s", "complete"),
+    FORECAST_OVERVIEW: ("Kennzahlen je Prognosekurve", "laufzeit", "issued_s", *OVERVIEW_FIELDS),
     "clear_daily": ("Schönwetterpotenzial · Tagesertrag", "laufzeit", "kwh", "issued_s"),
     FORECAST_LIVE_RUNS: (LIVE_LABEL + " · Frühere Läufe", "laufzeit", "w", "issued_s", "source_issued_s", "weather_model", "weather_interval_min"),
     FORECAST_DAY_AHEAD: (WEATHER_LABEL + " · Frühere Tagesprognosen", "laufzeit", "kwh", "issued_s", "weather_model", "weather_interval_min"),
@@ -72,9 +91,22 @@ DAILY_CURVES = {
     "weather_lower": (FORECAST_BOUNDS, WEATHER, "lower_w", WEATHER_LABEL + " · Untere Grenze"),
     "weather_upper": (FORECAST_BOUNDS, WEATHER, "upper_w", WEATHER_LABEL + " · Obere Grenze"),
 }
+OVERVIEW_CURVES = {**DAILY_CURVES, "klar": ("clear_power", "klar", "w", "Schönwetterprofil")}
+CURVE_LABELS = {
+    WEATHER_LIVE: ("Wetter · mit Live", "Weather · live"),
+    WEATHER: ("Wetter · ohne Live", "Weather · raw"),
+    "ens_mean": ("Ensemble · ohne Live", "Ensemble · raw"),
+    "ens_mean_live": ("Ensemble · mit Live", "Ensemble · live"),
+    "weather_live_lower": ("Untergrenze · mit Live", "Lower bound · live"),
+    "weather_live_upper": ("Obergrenze · mit Live", "Upper bound · live"),
+    "weather_lower": ("Untergrenze · ohne Live", "Lower bound · raw"),
+    "weather_upper": ("Obergrenze · ohne Live", "Upper bound · raw"),
+    "klar": ("Schönwetterprofil", "Clear-sky profile"),
+}
 STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day"}
 INTEGER_FIELDS = {"complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
-                  "training_minutes", "training_days", "measured_calendar_days"}
+                  "training_minutes", "training_days", "measured_calendar_days",
+                  "peak_today_ms", "peak_tomorrow_ms"}
 
 
 def integer(value, label, low, high):

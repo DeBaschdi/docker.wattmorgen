@@ -203,6 +203,16 @@ const english = {
   "MQTT-Benutzer": "MQTT username",
   "MQTT-Kennwort": "MQTT password",
   "MQTT-Topic-Präfix": "MQTT topic prefix",
+  "MQTT-Aktualisierungsintervall": "MQTT refresh interval",
+  "1 Minute": "1 minute",
+  "1 Stunde": "1 hour",
+  "MQTT-Topics": "MQTT topics",
+  "Normale Prognose (empfohlen)": "Standard forecast (recommended)",
+  "Prognose mit WR-Livekorrektur": "Forecast with live inverter correction",
+  "MQTT-Prognoseauswahl": "MQTT forecast selection",
+  "Wattmorgen sendet in jedem Intervall alle ausgewählten Topics für die angehakten Dachflächen.": "Wattmorgen sends every selected topic for the checked arrays at each interval.",
+  "Alle im Reiter auswählen": "Select all in this tab",
+  "Alle im Reiter abwählen": "Deselect all in this tab",
   "Home Assistant Discovery-Präfix": "Home Assistant discovery prefix",
   "MQTT-Verbindung testen": "Test MQTT connection",
   "Prüft die MQTT-Verbindung …": "Checking MQTT connection …",
@@ -423,6 +433,7 @@ const fieldHelp = {
   mqtt_user: ["MQTT-Benutzer mit Schreibrechten für das gewählte Topic-Präfix und gegebenenfalls für Discovery.", "MQTT user with write access to the selected topic prefix and, if enabled, discovery topics."],
   mqtt_password: ["Kennwort des MQTT-Benutzers. Ein leeres Feld verwendet das gespeicherte Kennwort bei unverändertem Broker und Benutzer.", "Password for the MQTT user. Leave this blank to keep the saved password for the same broker and user."],
   mqtt_prefix: ["Basis aller Wattmorgen-Topics. Verwende pro Anlage ein eigenes Präfix, wenn mehrere Anlagen denselben Broker nutzen.", "Base of all Wattmorgen topics. Use a unique prefix for each site sharing the same broker."],
+  mqtt_interval_minutes: ["Wattmorgen sendet alle ausgewählten Topics in diesem Abstand erneut, auch wenn ihre Werte gleich bleiben.", "Wattmorgen resends all selected topics this often, even when their values stay the same."],
   mqtt_home_assistant: ["Registriert die aktuellen Leistungs- und Ertragswerte automatisch als MQTT-Sensoren. Die JSON-Prognosereihen bleiben auf ihren eigenen Topics.", "Registers current power and yield values as MQTT sensors. JSON forecast series remain on their own topics."],
   mqtt_discovery_prefix: ["Discovery-Präfix aus der MQTT-Integration in Home Assistant. Die Voreinstellung ist homeassistant.", "Discovery prefix from the MQTT integration in Home Assistant. The default is homeassistant."],
   use_training_weather: ["Ruft historische Wetterdaten für den Anlagenstandort ab. Du kannst ERA5 allein, zusammen mit einer Station oder gar nicht verwenden.", "Fetches historical weather for the site. Use ERA5 on its own, with a station, or leave it disabled."],
@@ -498,6 +509,7 @@ const tooltip = document.querySelector("#setting-tooltip");
 const originals = new WeakMap();
 const attributeSources = new WeakMap();
 const renderers = new WeakMap();
+const helpCaptions = new WeakMap();
 const localizableAttributes = ["aria-label", "placeholder", "title"];
 let setupLanguage = "en";
 try {
@@ -600,6 +612,37 @@ function showHelp(button, help, pinned=false) {
   positionHelp();
 }
 
+function settingHelpLabel(button) {
+  const caption = helpCaptions.get(button);
+  button.setAttribute("aria-label", (setupLanguage === "de" ? "Hilfe für " : "Help for ") + caption());
+}
+
+function settingHelpButton(help, caption) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "setting-help-button";
+  button.textContent = "?";
+  button.setAttribute("aria-expanded", "false");
+  helpCaptions.set(button, caption);
+  settingHelpLabel(button);
+  button.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse" && !activeHelp?.pinned) showHelp(button, help);
+  });
+  button.addEventListener("pointerleave", () => {
+    if (activeHelp?.button === button && !activeHelp.pinned) closeHelp();
+  });
+  button.addEventListener("blur", () => {
+    if (activeHelp?.button === button && !activeHelp.pinned) closeHelp();
+  });
+  button.addEventListener("click", event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (activeHelp?.button === button && activeHelp.pinned) closeHelp();
+    else showHelp(button, help, true);
+  });
+  return button;
+}
+
 function addFieldHelp(root) {
   for (const control of root.querySelectorAll("label > input, label > select")) {
     if (control === localePicker || control.dataset.helpReady) continue;
@@ -630,35 +673,15 @@ function addFieldHelp(root) {
     wrap.className = "setting-with-help" + (checkbox ? " setting-checkbox" : "");
     wrap.classList.toggle("wide", label.classList.contains("wide"));
     label.replaceWith(wrap);
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "setting-help-button";
-    button.textContent = "?";
-    button.setAttribute("aria-expanded", "false");
-    button.dataset.helpCaption = captionText;
-    wrap.append(label, button);
+    wrap.append(label, settingHelpButton({text:fieldHelp[key],field}, () => uiText(captionText)));
     control.dataset.helpReady = key;
-    const help = {text: fieldHelp[key], field};
-    button.addEventListener("pointerenter", event => {
-      if (event.pointerType === "mouse" && !activeHelp?.pinned) showHelp(button, help);
-    });
-    button.addEventListener("pointerleave", () => {
-      if (activeHelp?.button === button && !activeHelp.pinned) closeHelp();
-    });
-    button.addEventListener("blur", () => {
-      if (activeHelp?.button === button && !activeHelp.pinned) closeHelp();
-    });
-    button.addEventListener("click", () => {
-      if (activeHelp?.button === button && activeHelp.pinned) closeHelp();
-      else showHelp(button, help, true);
-    });
   }
   updateHelpLabels(root);
 }
 
 function updateHelpLabels(root) {
   for (const button of root.querySelectorAll(".setting-help-button")) {
-    button.setAttribute("aria-label", (setupLanguage === "de" ? "Hilfe für " : "Help for ") + uiText(button.dataset.helpCaption));
+    settingHelpLabel(button);
   }
 }
 

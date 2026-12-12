@@ -38,6 +38,20 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}.source{border-top:1px solid var(--line);padding:12px 0}.source:first-child{border-top:0;padding-top:0}
 .source details{margin-top:7px;font-size:14px;color:var(--dim)}.source details .fields{margin-top:6px}.remove{margin-left:auto}
 #custom-output>.fields,#primary-output-connection{margin:10px 0}.note{margin-top:8px}.check{display:flex;align-items:center;gap:7px;margin:9px 0}.check input{width:auto;min-height:auto}.export-mapping{border-top:1px solid var(--line);margin-top:8px;padding:8px 0 0}.export-mapping summary{cursor:pointer}.export-mapping .fields{margin-top:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#131a1f;border-radius:6px;max-height:300px;overflow:auto}[hidden]{display:none!important}
+#mqtt-settings{margin:0;padding:0;border:0;min-width:0}
+.mqtt-fields{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
+.mqtt-discovery{grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));align-items:center;margin-top:12px}
+.mqtt-topics{margin-top:16px}
+.mqtt-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:7px 12px;padding:8px 0}
+.mqtt-options label{overflow-wrap:anywhere}
+.mqtt-topic-group{margin-top:8px}
+.mqtt-topic-group summary{position:relative;cursor:pointer;padding:6px 36px 6px 0}
+.mqtt-topic-group summary .setting-help-button,.mqtt-topic-tabs .setting-help-button{top:50%;transform:translateY(-50%)}
+.setup-tabs.mqtt-topic-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin:12px 0}
+.mqtt-topic-tabs [role=tab]{width:100%;height:100%;white-space:normal;padding-inline-end:37px;text-align:start}
+.mqtt-topic-tabs .setting-help-button{padding:0;inset-inline-end:5px;border-color:var(--line)}
+#mqtt-feedback{margin-bottom:0;color:var(--accent)}
+#mqtt-feedback[data-state=error]{color:var(--danger)}
 #feedback{margin:10px 0 0;color:var(--accent)}#feedback[data-state=error]{color:var(--danger)}#checks{margin:6px 0 0;padding-left:22px;color:var(--dim)}
 .shade-fields{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
 #shade-chart-frame{position:relative;margin-top:8px}
@@ -312,17 +326,38 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 <section class="card" role="tabpanel" id="panel-mqtt" aria-labelledby="tab-mqtt" hidden>
 <h2>MQTT-Ausgabe</h2>
 <p class="muted note">Wattmorgen veröffentlicht aktuelle Werte und Prognosereihen je PV-String und für die Gesamtanlage als JSON.</p>
-<div class="fields">
-<label class="field toggle"><input name="mqtt_enabled" type="checkbox">MQTT-Ausgabe aktivieren</label>
-</div>
+<label class="check"><input name="mqtt_enabled" type="checkbox"> MQTT-Ausgabe aktivieren</label>
 <fieldset id="mqtt-settings">
-<div class="fields">
+<div class="fields mqtt-fields">
 <label class="field">MQTT-Broker<input name="mqtt_url" placeholder="mqtt://broker:1883" autocomplete="off"></label>
 <label class="field">MQTT-Benutzer<input name="mqtt_user" autocomplete="off"></label>
 <label class="field">MQTT-Kennwort<input name="mqtt_password" type="password" autocomplete="new-password"></label>
 <label class="field">MQTT-Topic-Präfix<input name="mqtt_prefix" value="wattmorgen"></label>
-<label class="field toggle"><input name="mqtt_home_assistant" type="checkbox">Home Assistant Discovery</label>
+<label class="field">MQTT-Aktualisierungsintervall<select name="mqtt_interval_minutes">
+<option value="1">1 Minute</option><option value="5" selected>5 Minuten</option>
+<option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">1 Stunde</option>
+</select></label>
+</div>
+<div class="fields mqtt-discovery">
+<label class="check"><input name="mqtt_home_assistant" type="checkbox"> Home Assistant Discovery</label>
 <label class="field">Home Assistant Discovery-Präfix<input name="mqtt_discovery_prefix" value="homeassistant"></label>
+</div>
+<div class="mqtt-topics">
+<div class="setting-with-help" id="mqtt-topics-heading"><h3>MQTT-Topics</h3></div>
+<p>Wattmorgen sendet in jedem Intervall alle ausgewählten Topics für die angehakten Dachflächen.</p>
+<div id="mqtt-scopes" class="mqtt-options"></div>
+<div class="setup-tabs mqtt-topic-tabs" role="tablist" aria-label="MQTT-Prognoseauswahl">
+<div class="setting-with-help" role="presentation"><button type="button" role="tab" id="mqtt-tab-normal" aria-selected="true" aria-controls="mqtt-panel-normal">Normale Prognose (empfohlen)</button></div>
+<div class="setting-with-help" role="presentation"><button type="button" role="tab" id="mqtt-tab-live" aria-selected="false" aria-controls="mqtt-panel-live" tabindex="-1">Prognose mit WR-Livekorrektur</button></div>
+</div>
+<div class="actions">
+<button type="button" id="mqtt-topic-all">Alle im Reiter auswählen</button>
+<button type="button" id="mqtt-topic-none">Alle im Reiter abwählen</button>
+</div>
+<div id="mqtt-topics">
+<div class="mqtt-topic-panel" id="mqtt-panel-normal" role="tabpanel" aria-labelledby="mqtt-tab-normal"></div>
+<div class="mqtt-topic-panel" id="mqtt-panel-live" role="tabpanel" aria-labelledby="mqtt-tab-live" hidden></div>
+</div>
 </div>
 <div class="actions"><button type="button" id="mqtt-check">MQTT-Verbindung testen</button></div>
 <p id="mqtt-feedback" role="status" aria-live="polite"></p>
@@ -408,32 +443,43 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 </script>
 <script>
 const form = document.querySelector("#settings");
-const setupTabs=[...document.querySelectorAll(".setup-tabs [role=tab]")];
+const setupTabs=[...document.querySelectorAll(".setup-tabs:not(.mqtt-topic-tabs) [role=tab]")];
+const mqttTabs=[...document.querySelectorAll(".mqtt-topic-tabs [role=tab]")];
+let mqttCatalog=[];
 
-function openSetupTab(tab) {
+function openTab(tab, tabs, changed) {
   if (tab.getAttribute("aria-selected")==="true") return;
-  for (const item of setupTabs) {
+  closeHelp();
+  for (const item of tabs) {
     const active=item===tab;
     item.setAttribute("aria-selected",active?"true":"false");
     item.tabIndex=active?0:-1;
     document.getElementById(item.getAttribute("aria-controls")).hidden=!active;
   }
+  if (changed) changed(tab);
+}
+
+function setupTabChanged(tab) {
   document.querySelector("#setup-submit").hidden=tab.id==="tab-shade";
   document.dispatchEvent(new CustomEvent("wattmorgen-tab-change",{detail:tab.id}));
 }
 
-for (const tab of setupTabs) {
-  tab.addEventListener("click",()=>openSetupTab(tab));
-  tab.addEventListener("keydown",event=>{
-    const index=setupTabs.indexOf(tab);
-    const last=setupTabs.length-1;
-    const target={ArrowLeft:(index+last)%(last+1),ArrowRight:(index+1)%(last+1),Home:0,End:last}[event.key];
-    if (target===undefined) return;
-    event.preventDefault();
-    openSetupTab(setupTabs[target]);
-    setupTabs[target].focus();
-  });
+function bindTabs(tabs, changed) {
+  for (const [index,tab] of tabs.entries()) {
+    tab.addEventListener("click",()=>openTab(tab,tabs,changed));
+    tab.addEventListener("keydown",event=>{
+      const last=tabs.length-1;
+      const target={ArrowLeft:(index+last)%(last+1),ArrowRight:(index+1)%(last+1),Home:0,End:last}[event.key];
+      if (target===undefined) return;
+      event.preventDefault();
+      openTab(tabs[target],tabs,changed);
+      tabs[target].focus();
+    });
+  }
 }
+
+bindTabs(setupTabs,setupTabChanged);
+bindTabs(mqttTabs);
 
 let reportingInvalidField=false;
 form.addEventListener("invalid",event=>{
@@ -442,7 +488,7 @@ form.addEventListener("invalid",event=>{
   queueMicrotask(()=>reportingInvalidField=false);
   const panel=event.target.closest("[role=tabpanel]");
   const tab=setupTabs.find(item=>item.getAttribute("aria-controls")===panel?.id);
-  if (tab) openSetupTab(tab);
+  if (tab) openTab(tab,setupTabs,setupTabChanged);
   for (let details=event.target.closest("details");details;details=details.parentElement.closest("details")) {
     details.open=true;
   }
@@ -830,7 +876,11 @@ function mqttPayload() {
   return {enabled:form.elements.mqtt_enabled.checked, url:input("mqtt_url"), user:input("mqtt_user"),
           password:input("mqtt_password"), prefix:input("mqtt_prefix") || "wattmorgen",
           home_assistant:form.elements.mqtt_home_assistant.checked,
-          discovery_prefix:input("mqtt_discovery_prefix") || "homeassistant"};
+          discovery_prefix:input("mqtt_discovery_prefix") || "homeassistant",
+          interval_minutes:Number(input("mqtt_interval_minutes")),
+          disabled_topics:[...document.querySelectorAll("#mqtt-panel-normal input:not(:checked)")].map(box=>box.value),
+          enabled_live_topics:[...document.querySelectorAll("#mqtt-panel-live input:checked")].map(box=>box.value),
+          disabled_scopes:[...document.querySelectorAll("#mqtt-scopes input:not(:checked)")].map(box=>box.value)};
 }
 
 function mqttMode() {
@@ -840,27 +890,95 @@ function mqttMode() {
   form.elements.mqtt_discovery_prefix.disabled = !form.elements.mqtt_home_assistant.checked;
 }
 
-function loadMqtt(config={}) {
+const mqttLabel = label => () => label[setupLanguage==="de" ? 0 : 1];
+const mqttTabsHelp = [
+  ["Die Prognose beruht auf Wetterdaten und dem Anlagenmodell. Für die spätere Prüfung der Prognosegüte kannst du sie mit der gemessenen Leistung vergleichen.",
+   "This forecast uses weather data and the PV system model. Compare it with later measurements to evaluate forecast accuracy."],
+  ["Diese Topics verwenden aktuelle Wechselrichtermesswerte für die nächste Stunde. Nahe Werte enthalten damit bereits Ist-Daten. Für eine unabhängige Prüfung der Prognosegüte nutze die normale Prognose.",
+   "These topics use recent inverter readings to adjust the next hour. Near-term values already incorporate measurements. Use the standard forecast to evaluate the forecast independently."]
+];
+for (const [index,tab] of mqttTabs.entries()) {
+  tab.parentElement.append(settingHelpButton({text:mqttTabsHelp[index]}, () => tab.textContent.trim()));
+}
+document.querySelector("#mqtt-topics-heading").append(settingHelpButton({text:[
+  "Wähle die MQTT-Nachrichten, die Wattmorgen für deine Anlage sendet. Beide Reiter werden gemeinsam gespeichert.",
+  "Choose the MQTT messages Wattmorgen sends for your system. Selections in both tabs are saved together."
+]}, () => uiText("MQTT-Topics")));
+
+function mqttCheckbox(value, label, checked, help) {
+  const wrap=document.createElement("div");
+  wrap.className="setting-with-help setting-checkbox";
+  const row=document.createElement("label");
+  row.className="check";
+  const toggle=document.createElement("input"), caption=document.createElement("span");
+  toggle.type="checkbox";
+  toggle.value=value;
+  toggle.checked=checked;
+  uiMessage(caption, mqttLabel(label));
+  row.append(toggle,caption);
+  wrap.append(row,settingHelpButton({text:help},mqttLabel(label)));
+  return wrap;
+}
+
+function mqttTopicGroup(group, selected) {
+  const details=document.createElement("details"), title=document.createElement("summary");
+  const caption=document.createElement("span"), choices=document.createElement("div");
+  details.className="mqtt-topic-group";
+  choices.className="mqtt-options";
+  uiMessage(caption,mqttLabel(group.label));
+  title.append(caption,settingHelpButton({text:group.help},mqttLabel(group.label)));
+  choices.replaceChildren(...group.topics.map(topic=>mqttCheckbox(topic.id,topic.label,selected(topic.id),topic.help)));
+  details.append(title,choices);
+  return details;
+}
+
+function loadMqtt(config={}, topics=[], strings=[]) {
   for (const [field, value] of Object.entries({url:"",user:"",prefix:"wattmorgen",discovery_prefix:"homeassistant"})) {
     form.elements["mqtt_"+field].value=config[field] || value;
   }
   form.elements.mqtt_enabled.checked=Boolean(config.enabled);
   form.elements.mqtt_home_assistant.checked=Boolean(config.home_assistant);
+  form.elements.mqtt_interval_minutes.value=String(config.interval_minutes || 5);
+  const disabledScopes=new Set(config.disabled_scopes);
+  const disabledTopics=new Set(config.disabled_topics);
+  const enabledLive=new Set(config.enabled_live_topics);
+  const scopes=[["gesamt",["Gesamtanlage","Whole system"]], ...strings.map(row=>[row.id,[row.name,row.name]])];
+  document.querySelector("#mqtt-scopes").replaceChildren(...scopes.map(([id,label])=>
+    mqttCheckbox(id,label,!disabledScopes.has(id),id==="gesamt" ? [
+      "Sendet die ausgewählten Topics für die Gesamtanlage unter der ID gesamt.",
+      "Publishes selected topics for the whole system under the ID gesamt."
+    ] : [
+      "Sendet die ausgewählten Topics für diesen PV-String zusätzlich unter seiner eigenen ID.",
+      "Publishes selected topics for this array under its own ID."
+    ])));
+  document.querySelector("#mqtt-panel-normal").replaceChildren(...topics.filter(group=>!group.live)
+    .map(group=>mqttTopicGroup(group,id=>!disabledTopics.has(id))));
+  document.querySelector("#mqtt-panel-live").replaceChildren(...topics.filter(group=>group.live)
+    .map(group=>mqttTopicGroup(group,id=>enabledLive.has(id))));
   form.elements.mqtt_password.value="";
   uiAttribute(form.elements.mqtt_password,"placeholder",config.password_set?"Bereits gespeichert":"Optional");
   mqttMode();
 }
 
 for (const name of ["mqtt_enabled","mqtt_home_assistant"]) form.elements[name].addEventListener("change",mqttMode);
+for (const [id, checked] of [["mqtt-topic-all",true],["mqtt-topic-none",false]]) {
+  document.querySelector("#"+id).addEventListener("click",()=>{
+    document.querySelectorAll(".mqtt-topic-panel:not([hidden]) input").forEach(box=>box.checked=checked);
+  });
+}
 document.querySelector("#mqtt-check").addEventListener("click", async event => {
   const button=event.currentTarget, feedback=document.querySelector("#mqtt-feedback");
   if (!form.elements.mqtt_url.reportValidity()) return;
   button.disabled=true;
+  feedback.dataset.state="";
   uiMessage(feedback, () => uiText("Prüft die MQTT-Verbindung …"));
   try {
     await api("mqtt-test",mqttPayload());
     uiMessage(feedback, () => uiText("MQTT-Broker erreichbar. Anmeldung erfolgreich."));
-  } catch (error) { uiMessage(feedback, () => uiText(error.message)); }
+  } catch (error) {
+    feedback.dataset.state="error";
+    uiMessage(feedback, () => uiText(error.message));
+  }
   finally { button.disabled=false; }
 });
 
@@ -1339,7 +1457,7 @@ async function submit(path) {
       loadConnection("",saved.influx);
       loadConnection("output_",saved.output_influx||{});
       loadConnection("export_",saved.export.separate?saved.export.influx||{}:{});
-      loadMqtt(saved.mqtt);
+      loadMqtt(saved.mqtt,mqttCatalog,saved.strings);
       if (!shadeDirty) initializeShade(saved);
     }
   } catch(error) { message(error.message,true); }
@@ -1707,7 +1825,10 @@ async function status() {
   }
 }
 async function initialize() {
-  const [data,configSchema,catalog]=await Promise.all([api("config"),api("schema"),api("weather-models")]);
+  const [data,configSchema,catalog,topicCatalog]=await Promise.all([
+    api("config"),api("schema"),api("weather-models"),api("mqtt-topics")
+  ]);
+  mqttCatalog=topicCatalog;
   savedWeatherKey=catalog.configured?weatherKey(data):null;
   schema=configSchema;
   weatherCatalog=catalog;
@@ -1719,7 +1840,7 @@ async function initialize() {
   loadConnection("",data.influx);
   renderWeatherModels();
   loadOutput(data);
-  loadMqtt(data.mqtt);
+  loadMqtt(data.mqtt,mqttCatalog,data.strings);
   if (automaticWeatherChoice) renderWeatherModels();
   else updateWeatherChain();
   const grid=data.forecast_weather_grid;

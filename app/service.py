@@ -17,7 +17,9 @@
 
 """Issue and score PV predictions against the five SMA strings."""
 from concurrent.futures import ThreadPoolExecutor
+import json
 import logging
+import os
 import time
 from urllib.request import urlopen
 from xml.etree import ElementTree
@@ -26,9 +28,9 @@ import numpy as np
 import pandas as pd
 
 from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, actual, frame, line, live_weather, time_filter, write
-from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
+from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
                            FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
-                           WEATHER, WEATHER_LIVE)
+                           OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
 from pv_model import STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
 from shade_settings import pending_training, profile_needs_training
 import forecast_audit as audit
@@ -260,6 +262,76 @@ def power_curve(data, measurement, model, field, slots, scopes):
     return data.pivot(columns="scope", values=field).reindex(index=slots, columns=scopes)
 
 
+def overview_metrics(curve, step, now, today, tomorrow, end):
+    """Reduce forecasts on their published grid, prorating partial intervals."""
+    hour = now.tz_convert(TZ)
+    hour = hour.floor("h", ambiguous=bool(hour.dst())).tz_convert("UTC")
+    one_hour = pd.Timedelta(hours=1)
+
+    def energy(left, right):
+        selected = curve.loc[(curve.index < right) & (curve.index + step > left)]
+        if selected.empty:
+            return pd.Series(np.nan, index=curve.columns)
+        starts = selected.index.where(selected.index >= left, left)
+        ends = (selected.index + step).where(selected.index + step <= right, right)
+        durations = (ends - starts).total_seconds().to_numpy() / 3600
+        covered = np.isclose(durations.sum(), (right - left).total_seconds() / 3600)
+        return selected.mul(durations, axis=0).sum(min_count=len(selected)).where(
+            pd.Series(covered, index=curve.columns)) / 1000
+
+    def peak(left, right):
+        selected = curve.loc[(curve.index < right) & (curve.index + step > left)]
+        result = {}
+        for scope, power in selected.items():
+            if not power.empty and power.notna().all() and power.max() > 0:
+                result[scope] = int(max(power.idxmax(), left).timestamp() * 1000)
+        return pd.Series(result, dtype="Int64")
+
+    fields = {
+        "today_kwh": energy(today, tomorrow),
+        "remaining_today_kwh": energy(now, tomorrow),
+        "tomorrow_kwh": energy(tomorrow, end),
+        "current_hour_kwh": energy(hour, hour + one_hour),
+        "next_hour_kwh": energy(hour + one_hour, hour + 2 * one_hour),
+        "peak_today_ms": peak(today, tomorrow),
+        "peak_tomorrow_ms": peak(tomorrow, end),
+    }
+    for label, hours in (("now", 0), ("1h", 1), ("12h", 12), ("24h", 24)):
+        target = now + hours * one_hour
+        fields[f"power_{label}_w"] = curve.reindex([target], method="pad", tolerance=step -
+                                                  pd.Timedelta(nanoseconds=1)).iloc[0]
+    return pd.DataFrame(fields, index=curve.columns)
+
+
+def publish_overview(now):
+    today, tomorrow = day_boundaries(now, 0)
+    end = day_boundaries(now, 1)[1]
+    scopes = [*STRING_IDS, "gesamt"]
+    history = {measurement: published_curve_rows(measurement, today.floor("h"), end)
+               for measurement in {definition[0] for definition in OVERVIEW_CURVES.values()}}
+    points = []
+    for kind, (measurement, model, field, _) in OVERVIEW_CURVES.items():
+        clear = kind == "klar"
+        minutes = FORECAST["clear_step" if clear else "weather_step"]
+        step = pd.Timedelta(minutes=minutes)
+        additional_days = FORECAST["clear_days" if clear else "weather_days"]
+        limit = end if additional_days else tomorrow
+        slots = pd.date_range(today if clear else today.floor(step), limit, freq=step, inclusive="left")
+        curve = power_curve(history[measurement], measurement, model, field, slots, scopes)
+        dark = sun_data(slots + step / 2)["elevation"].lt(-6).to_numpy()
+        # A known night is zero, including on an otherwise incomplete day.
+        # Keep entirely missing percentile series unavailable.
+        available = curve.notna().any()
+        curve.loc[dark, available] = curve.loc[dark, available].fillna(0.0)
+        metrics = overview_metrics(curve, step, now, today, tomorrow, end)
+        for scope, values in metrics.iterrows():
+            fields = {"issued_s": int(now.timestamp())}
+            fields.update({key: int(value) if key.endswith("_ms") else float(value)
+                           for key, value in values.dropna().items()})
+            points.append(line(FORECAST_OVERVIEW, {"scope": scope, "model": kind}, fields, now))
+    write(points, POLICY)
+
+
 def daily_curve_points(now, first, new_rows):
     """Integrate the published power curves by local calendar day."""
     minutes = FORECAST["weather_step"]
@@ -407,8 +479,31 @@ def daily_errors(day):
                 {"error_kwh": error, "abs_error_kwh": abs(error)}, day)])
 
 
-def supervise():
-    import os
+def report_mqtt_status(publisher, now, weather, last_published, training_pending, live, failed):
+    if not publisher.selected("status"):
+        return
+    status = "queued" if training_pending else "ready"
+    percent = None if training_pending else 100
+    try:
+        progress = json.loads((STATE / "training-progress.json").read_text(encoding="utf-8"))
+        if progress.get("pid") == os.getpid():
+            status, percent = progress["status"], progress["percent"]
+    except (OSError, ValueError, KeyError):
+        pass
+    received = weather[2] if weather is not None else None
+    if failed:
+        forecast_status = "error"
+    elif received is not None and now - received > pd.Timedelta(hours=3):
+        forecast_status = "stale"
+    else:
+        forecast_status = "ready" if last_published is not None else "waiting"
+    publisher.update_status(forecast_status=forecast_status,
+                            forecast_published_at=last_published.isoformat() if last_published is not None else None,
+                            weather_received_at=received.isoformat() if received is not None else None,
+                            training_status=status, training_percent=percent, live_measurement=live)
+
+
+def supervise(publisher=None):
     local_audit = None
     if os.getenv("PV_LOCAL_AUDIT"):
         from importlib import import_module
@@ -423,6 +518,8 @@ def supervise():
     tasks, next_check = {}, {}
     weather, last_issue = None, None
     last_extended_issue = None
+    last_overview = None
+    last_published = None
     weather_written = {}
     bands = None
     needs_full_publish = False
@@ -516,6 +613,8 @@ def supervise():
                     scored_minutes.update(pending.index)
             except Exception:
                 logging.exception("PV-Messwerte konnten nicht verarbeitet werden")
+                fresh = pd.DataFrame()
+            failed = False
             try:
                 minute = now.floor("min")
                 has_live_sample = not fresh.empty
@@ -525,18 +624,26 @@ def supervise():
                 if (weather is not None and now - weather[2] <= pd.Timedelta(hours=3)
                         and (needs_full_publish or record_run or record_extended or has_live_sample != last_had_live_sample)):
                     publish_forecast(now, weather, fresh, profile, needs_full_publish, record_run, record_extended, bands, weather_written)
+                    last_published = now
                     if record_extended:
                         last_extended_issue = weather_slot
                     needs_full_publish = False
                     last_had_live_sample = has_live_sample
                     if record_run:
                         last_issue = minute
+                if last_overview != minute and (weather is not None or last_clear is not None):
+                    publish_overview(now)
+                    last_overview = minute
             except Exception as error:
+                failed = True
                 logging.exception("SMA-Kurzfristprognose fehlgeschlagen")
                 try:
                     audit.problem("forecast", error, now)
                 except Exception:
                     logging.exception("Archivstatus konnte nicht gespeichert werden")
+            if publisher is not None:
+                report_mqtt_status(publisher, now, weather, last_published, requested_training is not None or
+                                   (last_training is None and bool(MEASURED)), not fresh.empty, failed)
             time.sleep(12)
 
 
@@ -548,10 +655,11 @@ if __name__ == "__main__":
     if mqtt_settings["enabled"]:
         from mqtt_output import MqttOutput
         publisher = MqttOutput(mqtt_settings, STRINGS, TZ)
-        publisher.start()
+        publisher.start(read=lambda statement:data_sources.query(DB, statement),
+                        weather_days=FORECAST["weather_days"], clear_days=FORECAST["clear_days"])
         data_sources.MQTT_OUTPUT = publisher
     try:
-        supervise()
+        supervise(publisher)
     finally:
         if publisher is not None:
             publisher.close()
