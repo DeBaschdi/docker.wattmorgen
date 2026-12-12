@@ -20,7 +20,9 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
+import signal
 import sqlite3
+from threading import Event
 import time
 from urllib.request import urlopen
 from xml.etree import ElementTree
@@ -28,14 +30,15 @@ from xml.etree import ElementTree
 import numpy as np
 import pandas as pd
 
-from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation
+from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation, private_identifiers
 from settings import ROOT
-from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, frame, line, live_weather, time_filter, write
+from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, flush_custom_export, frame, line, live_weather, time_filter, write
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
                            FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
                            OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
 from pv_model import STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
-from shade_settings import pending_training, profile_needs_training
+from shade_settings import compatible_training_entries, pending_training, profile_needs_training
+from start_profile import limit_inverter_power
 import forecast_audit as audit
 import forecast_band
 import weather_benchmark
@@ -46,6 +49,7 @@ WEATHER_ONLY_MINUTES = 60
 MEASURED_IDS = [spec["id"] for spec in MEASURED]
 SATELLITE = "https://view.eumetsat.int/geoserver/msg_rss/wms?service=WMS&version=1.3.0&request=GetCapabilities"
 APPLIED_WEATHER = {}
+STOP = Event()
 
 
 def with_total(data):
@@ -81,13 +85,21 @@ def for_day(data, start, end):
     return data.loc[(data.index >= start) & (data.index < end)]
 
 
+def interval_energy(data, start, end, step):
+    """Integrate complete intervals and prorate the portions inside the window."""
+    selected = data.loc[(data.index < end) & (data.index + step > start)].sort_index()
+    if selected.empty:
+        return pd.Series(np.nan, index=data.columns)
+    left = selected.index.where(selected.index >= start, start)
+    right = (selected.index + step).where(selected.index + step <= end, end)
+    if left[0] != start or right[-1] != end or not left[1:].equals(right[:-1]):
+        return pd.Series(np.nan, index=data.columns)
+    hours = (right - left).total_seconds().to_numpy() / 3600
+    return selected.mul(hours, axis=0).sum(min_count=len(selected)) / 1000
+
+
 def daily_energy(data, day, end, minutes):
-    selected = for_day(data, day, end)
-    required = int((end - day).total_seconds() / (60 * minutes))
-    if len(selected) != required:
-        return None
-    valid = selected.count() == required
-    total = (selected.sum(min_count=1) * (minutes / 60) / 1000).where(valid)
+    total = interval_energy(data, day, end, pd.Timedelta(minutes=minutes))
     return total.to_frame().T.set_axis([day])
 
 
@@ -97,8 +109,7 @@ def save_daily(model, data, day, end, minutes, issued=None):
     if not found.empty:
         return
     total = daily_energy(data, day, end, minutes)
-    if total is not None:
-        write(plot_points("daily", total, model, "kwh", issued))
+    write(plot_points("daily", total, model, "kwh", issued))
 
 
 def publish_clear(now, profile):
@@ -173,10 +184,11 @@ def refresh_dwd(profile, comparison=False):
     if comparison:
         APPLIED_WEATHER[source] = version
         return None
+    intervals = baseline.set_axis(baseline.index - pd.Timedelta(minutes=7.5))
     for offset in range(FORECAST["weather_days"]+1):
         day,end = day_boundaries(now,offset)
-        total = daily_energy(baseline,day,end,15)
-        if total is None or total.isna().all(axis=None):
+        total = daily_energy(intervals,day,end,15)
+        if total.isna().all(axis=None):
             continue
         band = for_day(weather,day,end)
         meta = {day:{"weather_model":",".join(pd.unique(band.weather_model)),
@@ -189,7 +201,7 @@ def refresh_dwd(profile, comparison=False):
             if found.empty:
                 write(plot_points(FORECAST_DAY_AHEAD,total,WEATHER,"kwh",now,metadata=meta,lead=lead),POLICY)
             if offset==1:
-                save_daily(REFERENCE_MODEL,baseline,day,end,15,now)
+                save_daily(REFERENCE_MODEL, intervals, day, end, 15, now)
     APPLIED_WEATHER[source] = version
     return weather, baseline, now, weather_id, profile_id
 
@@ -197,7 +209,9 @@ def refresh_dwd(profile, comparison=False):
 def archive_scores(profile):
     stamp = pd.Timestamp(profile["published"])
     points = []
-    for scope, info in profile["strings"].items():
+    for scope, info in compatible_training_entries(profile, CFG).items():
+        if "power_w" not in info.get("tiles", {}):
+            continue
         points.append(line("training", {"scope": scope},
                            {"training_periods": info["training_periods"],
                             "training_minutes": info["training_minutes"],
@@ -256,7 +270,8 @@ def apply_live_power(now, targets, weather, base, latest, profile):
                       (WEATHER_ONLY_MINUTES - LIVE_ONLY_MINUTES), 0, 1)
     correction = (measured_sky - forecast.loc[near]).mul(weights, axis=0)
     forecast.loc[near] = (forecast.loc[near] + correction.fillna(0)).clip(lower=0)
-    return with_total(forecast)
+    roofs = {spec["id"]:spec["geometry"] for spec in STRINGS}
+    return with_total(limit_inverter_power(forecast, roofs))
 
 
 def point_basis(targets, profile):
@@ -286,15 +301,7 @@ def overview_metrics(curve, step, now, today, tomorrow, end):
     one_hour = pd.Timedelta(hours=1)
 
     def energy(left, right):
-        selected = curve.loc[(curve.index < right) & (curve.index + step > left)]
-        if selected.empty:
-            return pd.Series(np.nan, index=curve.columns)
-        starts = selected.index.where(selected.index >= left, left)
-        ends = (selected.index + step).where(selected.index + step <= right, right)
-        durations = (ends - starts).total_seconds().to_numpy() / 3600
-        covered = np.isclose(durations.sum(), (right - left).total_seconds() / 3600)
-        return selected.mul(durations, axis=0).sum(min_count=len(selected)).where(
-            pd.Series(covered, index=curve.columns)) / 1000
+        return interval_energy(curve, left, right, step)
 
     def peak(left, right):
         selected = curve.loc[(curve.index < right) & (curve.index + step > left)]
@@ -355,7 +362,7 @@ def daily_curve_points(now, first, new_rows):
     start = day_boundaries(now, 0)[0]
     stop = day_boundaries(now, FORECAST["weather_days"])[1]
     step = f"{minutes}min"
-    slots = pd.date_range(start.ceil(step), stop, freq=step, inclusive="left")
+    slots = pd.date_range(start.floor(step), stop, freq=step, inclusive="left")
     dark = sun_data(slots + pd.Timedelta(minutes=minutes / 2))["elevation"].lt(-6).to_numpy()
     scopes = [*STRING_IDS, "gesamt"]
     by_measurement = {}
@@ -368,7 +375,7 @@ def daily_curve_points(now, first, new_rows):
     history = {}
     for measurement, _, _, _ in DAILY_CURVES.values():
         if measurement not in history:
-            history[measurement] = pd.concat([published_curve_rows(measurement, start, first),
+            history[measurement] = pd.concat([published_curve_rows(measurement, slots[0], first),
                                               by_measurement.get(measurement, pd.DataFrame())])
     curves = {}
     gaps = {}
@@ -399,6 +406,32 @@ def daily_curve_points(now, first, new_rows):
     return result
 
 
+def stale_bound_points(now, horizon, bounds, bands):
+    """Invalidate obsolete future bounds, including rows from a longer saved horizon."""
+    issued = int(now.timestamp())
+    survivors = {(point.timestamp, point.tags["scope"], point.tags["model"])
+                 for point in bounds if point.measurement == FORECAST_BOUNDS}
+    covered = {}
+    for band in forecast_band.active_bands(bands, now).values():
+        covered.setdefault(band.model, set()).update(band.lower.index)
+    cutoff = day_boundaries(now, 6)[1]
+    stale = frame(DB, f'SELECT "weather_model","scope","model" FROM "{POLICY}"."{FORECAST_BOUNDS}" '
+                      f'WHERE time > {issued}s AND time < {int(cutoff.timestamp())}s AND "ensemble_members" > 0')
+    step = pd.Timedelta(minutes=FORECAST["weather_step"])
+    invalid = []
+    for stamp, record in stale.iterrows():
+        if stamp <= now or record.model not in (WEATHER, WEATHER_LIVE):
+            continue
+        key = (int(stamp.timestamp()), record.scope, record.model)
+        if key in survivors:
+            continue
+        if stamp < horizon and stamp.floor(step) == stamp and stamp in covered.get(record.weather_model, ()):
+            continue
+        invalid.append(line(FORECAST_BOUNDS, {"scope": record.scope, "model": record.model},
+                            {"issued_s": issued, "ensemble_members": 0}, stamp))
+    return invalid
+
+
 def publish_forecast(now, dwd, latest, profile, full, record_run, record_extended, bands, weather_written):
     weather, baseline, source_issue, weather_id, profile_id = dwd
     issue = now.floor("min")
@@ -426,20 +459,22 @@ def publish_forecast(now, dwd, latest, profile, full, record_run, record_extende
     weather_power = with_total(on_weather_grid(baseline[STRING_IDS], plot_times, weather["weather_model"]))
     live_rows = plot_points(FORECAST_LIVE, published, WEATHER_LIVE, "w", now, metadata=metadata, basis=basis)
     live_delta = published - weather_power
-    if bands is not None:
-        live_rows.extend(forecast_band.points(weather_power, now, bands, models, live_delta=live_delta))
+    live_rows.extend(forecast_band.points(weather_power, now, bands or {}, models, live_delta=live_delta))
     live_rows.extend(forecast_band.mean_points(plot_times, now, bands or {}, deterministic=weather_power,
                                               weather_models=models, live_delta=live_delta))
-    write(live_rows, POLICY)
     if full:
         rows = plot_points(FORECAST_POWER, weather_power, WEATHER, "w", now,
                            metadata=metadata, basis=basis)
-        if bands is not None:
-            rows.extend(forecast_band.points(weather_power, now, bands, models))
+        rows.extend(forecast_band.points(weather_power, now, bands or {}, models))
         rows.extend(forecast_band.mean_points(plot_times, now, bands or {}, deterministic=weather_power,
                                               weather_models=models))
+        for point in stale_bound_points(now, weather_end, live_rows + rows, bands or {}):
+            (live_rows if point.tags["model"] == WEATHER_LIVE else rows).append(point)
         publish_weather_changes(rows, now, weather_written)
+        write(live_rows, POLICY)
         write(daily_curve_points(now, first, live_rows + rows), POLICY)
+    else:
+        write(live_rows, POLICY)
     if not leads:
         return
     points = []
@@ -538,7 +573,7 @@ def supervise(publisher=None):
     last_overview = None
     last_published = None
     weather_written = {}
-    bands = None
+    bands = {}
     needs_full_publish = False
     last_had_live_sample = None
     last_clear = None
@@ -546,7 +581,7 @@ def supervise(publisher=None):
     last_training = None if needs_training else pd.Timestamp(profile["published"]).tz_convert(TZ).date()
     requested_training = None
     with ThreadPoolExecutor(max_workers=6) as executor:
-        while True:
+        while not STOP.is_set():
             now, clock = pd.Timestamp.now(tz="UTC"), time.monotonic()
             local_now = now.tz_convert(TZ)
             methods = {"dwd": (60, refresh_dwd, (profile,)),
@@ -554,6 +589,8 @@ def supervise(publisher=None):
                        "satellite_radiation": (10 * 60, audit.audit_satellite_radiation, (now,)),
                        "station_weather": (15 * 60, audit.audit_station, (now,)),
                        "archive_maintenance": (24 * 60 * 60, audit.prune, (now,))}
+            if SETTINGS["export"]["mode"] == "custom":
+                methods["influx_custom_export"] = (15, flush_custom_export, ())
             if FORECAST.get("weather_benchmark"):
                 methods["weather_benchmark"] = (60, weather_benchmark.refresh, (profile,))
             if weather is not None:
@@ -582,8 +619,8 @@ def supervise(publisher=None):
                     if name == "dwd" and result is not None:
                         weather = result
                         needs_full_publish = True
-                    elif name == "weather_ensemble" and result:
-                        bands = (bands or {}) | result
+                    elif name == "weather_ensemble" and any(bands.get(key) is not value for key, value in result.items()):
+                        bands.update(result)
                         needs_full_publish = True
                     elif name == "clear":
                         last_clear = result
@@ -644,6 +681,10 @@ def supervise(publisher=None):
                 record_run = has_live_sample and last_issue != minute and fresh.index[-1] == minute - pd.Timedelta(minutes=1)
                 weather_slot = now.floor(f'{FORECAST["weather_step"]}min')
                 record_extended = last_extended_issue != weather_slot
+                active_bands = forecast_band.active_bands(bands, now)
+                if active_bands.keys() != bands.keys():
+                    bands = active_bands
+                    needs_full_publish = True
                 if (weather is not None and now < weather[0].index.max() + pd.Timedelta(minutes=7.5)
                         and (needs_full_publish or record_run or record_extended or has_live_sample != last_had_live_sample)):
                     log_operation("publish_forecast", publish_forecast, now, weather, fresh, profile,
@@ -668,14 +709,23 @@ def supervise(publisher=None):
             if publisher is not None:
                 report_mqtt_status(publisher, now, weather, last_published, requested_training is not None or
                                    (last_training is None and bool(MEASURED)), not fresh.empty, failed)
-            time.sleep(12)
+            atomic_json(STATE / "forecast-status.json", {"pid": os.getpid(), "heartbeat": time.time(),
+                        "last_forecast": last_published.timestamp() if last_published is not None else None,
+                        "weather_through": (weather[0].index.max() + pd.Timedelta(minutes=7.5)).timestamp()
+                        if weather is not None else None})
+            STOP.wait(12)
+        if publisher is not None:
+            publisher.close()
+        EVENTS.info("Prognosedienst wird beendet", extra={"operation":"service"})
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     import data_sources
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGINT, lambda *_: STOP.set())
     try:
-        configure_debug(ROOT / "debug-log.sqlite3", credentials(SETTINGS))
+        configure_debug(ROOT / "debug-log.sqlite3", credentials(SETTINGS), identifiers=private_identifiers(SETTINGS))
     except (OSError, sqlite3.Error):
         logging.exception("Debug-Protokoll konnte nicht geöffnet werden")
     EVENTS.info("Prognosedienst bereit", extra={"operation":"service"})
@@ -693,6 +743,6 @@ if __name__ == "__main__":
         EVENTS.exception("Prognosedienst unerwartet beendet", extra={"operation":"service"})
         raise
     finally:
-        if publisher is not None:
+        if publisher is not None and not publisher.closed.is_set():
             publisher.close()
         EVENTS.info("Prognosedienst beendet", extra={"operation":"service"})

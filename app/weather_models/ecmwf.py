@@ -21,6 +21,7 @@ import requests
 from .model import EnsembleSource, VARS, WeatherModel
 
 IFS_API = "https://api.open-meteo.com/v1/ecmwf"
+IFS_GLOBAL_EPS = EnsembleSource("ecmwf_ifs025_ensemble", 60, 51, update_hours=6)
 
 
 def fetch_ifs025(params, timeout):
@@ -39,10 +40,12 @@ def fetch_ifs025(params, timeout):
 
 MODELS = (
     WeatherModel("ifs", "ECMWF IFS HRES", "ecmwf_ifs", 60, 10, 9, 240, 6,
-                 EnsembleSource("ecmwf_ifs_europe_ensemble", 60, 51, update_hours=12, run_hours=(0, 6))),
+                 EnsembleSource("ecmwf_ifs_europe_ensemble", 60, 51, update_hours=12, run_hours=(0, 6)),
+                 availability=("Globales IFS-Ensemble, wenn das Europa-Ensemble einen Zeitpunkt nicht abdeckt.",
+                               "The global IFS ensemble fills times outside the European ensemble coverage."),
+                 ensemble_fallbacks=(IFS_GLOBAL_EPS,)),
     WeatherModel("ifs025", "ECMWF IFS 0.25°", "ecmwf_ifs025", 60, 10, 25, 240, 6,
-                 EnsembleSource("ecmwf_ifs025_ensemble", 60, 51, update_hours=6),
-                 endpoint=IFS_API, fetch=fetch_ifs025),
+                 IFS_GLOBAL_EPS, endpoint=IFS_API, fetch=fetch_ifs025),
     WeatherModel("aifs", "ECMWF AIFS Single", "ecmwf_aifs025_single", 60, 15, 25, 360, 6,
                  EnsembleSource("ecmwf_aifs025_ensemble", 60, 51, update_hours=6)),
 )

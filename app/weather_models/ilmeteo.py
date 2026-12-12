@@ -32,6 +32,7 @@ from .radiation import hourly_response
 ROOT = "https://meteo3-aws.ilmeteo.it/IRIE/"
 WRF = ROOT + "latest/meteo4-wrf-ecmwf/data_WRF/"
 HORIZON = 36
+PUBLICATION_DELAY_HOURS = 6
 HOUR = timedelta(hours=1)
 
 
@@ -164,7 +165,15 @@ def fetch(model, params, timeout):
         selected = forecast_from_jobs(model, runs, targets, lat, lon, (3, min(timeout[1] if probe else timeout, 12)), pool)
     return hourly_response([row for row, _ in selected.values()], lat, lon,
                            elevation=params.get("elevation"),
-                           runs=sorted({run.isoformat() for _, run in selected.values()}))
+                           runs=sorted({run.isoformat() for _, run in selected.values()}),
+                           **({"retry_at": 0} if not probe and incomplete_run(now, targets, selected) else {}))
+
+
+def incomplete_run(now, targets, selected):
+    publication_base = now - PUBLICATION_DELAY_HOURS * HOUR
+    expected = publication_base.replace(hour=(publication_base.hour // 12) * 12)
+    return any(expected < stamp <= expected + HORIZON * HOUR
+               and (stamp not in selected or selected[stamp][1] < expected) for stamp in targets)
 
 
 def model(key, label, resolution):

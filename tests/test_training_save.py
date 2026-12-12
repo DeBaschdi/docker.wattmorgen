@@ -178,6 +178,22 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertIn("PV-Messreihe", json.load(response.exception)["error"])
         self.assertIsNone(shade_settings.pending_training(self.profile_path(config).parent))
 
+    def test_output_check_reports_primary_failure_and_custom_success(self):
+        config = deepcopy(self.base)
+        config["export"] = {"mode":"custom","database":"audit_test","retention":"pv_audit",
+                            "series":{"actual":{}}}
+        self.provision.return_value = None
+        with patch.object(setup_server, "write_points", side_effect=[OSError("primary down"),None]) as write:
+            reply = self.request("output-test", config)
+        self.assertEqual(self.provision.call_count, 2)
+        self.assertEqual(write.call_count, 2)
+        primary, custom = reply["targets"]
+        self.assertFalse(primary["custom"])
+        self.assertEqual(primary["error"], "primary down")
+        self.assertTrue(custom["custom"])
+        self.assertEqual(custom["database"], "audit_test")
+        self.assertNotIn("error", custom)
+
     def test_saving_changed_weather_chain_reuses_the_existing_profile(self):
         config = deepcopy(self.base)
         config["forecast"]["weather_model"] = "d2"

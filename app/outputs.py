@@ -104,6 +104,8 @@ def map_output(points, settings):
                 or (settings["scope"]=="total" and scope not in ("gesamt",None))):
             continue
         tags = {settings["tags"].get(key,key):value for key,value in point.tags.items()}
+        if len(tags) != len(point.tags):
+            raise ValueError(f"{point.measurement}: kollidierende Export-Tags")
         fields = {}
         for key,destination in config["fields"].items():
             if key not in point.fields:
@@ -175,7 +177,9 @@ GRAFANA_RANGES = (
 
 
 def add_benchmark_tables(output, custom, datasource, panels, queries):
-    fields = {"rank": "Rang", "forecast_kwh": "Aktuelle Prognose", "measured_kwh": "Istwert", "error_pct": "Abweichung (%)"}
+    fields = {"rank": "Rang", "forecast_kwh": "Aktuelle Prognose", "measured_kwh": "Istwert",
+              "error_pct": "Abweichung (%)", "forecast_coverage_pct": "Prognoseabdeckung (%)",
+              "paired_intervals": "Vergleichsintervalle"}
     mapping = output["series"][WEATHER_BENCHMARK_OVERVIEW] if custom else {
         "measurement": WEATHER_BENCHMARK_OVERVIEW, "fields": {field: field for field in fields}}
     selected = qualified(output["retention"] if custom else SERIES[WEATHER_BENCHMARK_OVERVIEW][1], mapping["measurement"])
@@ -199,6 +203,7 @@ def add_benchmark_tables(output, custom, datasource, panels, queries):
         override(fields["forecast_kwh"], energy),
         override(fields["measured_kwh"], energy, unavailable_below(-0.00001)),
         override(fields["error_pct"], "percent", unavailable_below(-1e20)),
+        override(fields["forecast_coverage_pct"], "percent"),
     ]
     y = max((panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in panels), default=0)
     for period, label, retention in (("day", "Tag", "31d"), ("week", "Woche", "90d"),
@@ -209,15 +214,16 @@ def add_benchmark_tables(output, custom, datasource, panels, queries):
         panels.append({
             "id": len(panels) + 1, "type": "table", "title": title, "datasource": datasource,
             "gridPos": {"x": 0, "y": y, "w": 24, "h": 9},
-            "description": ("Die aktuelle Prognose summiert alle verfügbaren Intervalle im Zeitraum. "
-                            "Istwert und Abweichung beziehen sich auf dieselben gemessenen Tageslichtviertelstunden. "
+            "description": ("Die aktuelle Prognose summiert die verfügbaren Tageslichtintervalle. Unter 100 % Abdeckung ist es eine Teilsumme. "
+                            "Istwert und Abweichung verwenden dieselben Vergleichsintervalle. "
                             "Rang 1 hat die kleinste absolute prozentuale Abweichung."),
             "targets": [{"refId": "A", "datasource": datasource, "query": query,
                          "rawQuery": True, "resultFormat": "table"}],
             "transformations": [{"id": "organize", "options": {
                 "renameByName": {"Time": "Zeitraum"},
                 "indexByName": {"Time": 0, "Rang": 1, "Wettermodell": 2, "Aktuelle Prognose": 3,
-                                "Istwert": 4, "Abweichung (%)": 5}}}],
+                                "Istwert": 4, "Abweichung (%)": 5, "Prognoseabdeckung (%)": 6,
+                                "Vergleichsintervalle": 7}}}],
             "fieldConfig": {"defaults": {"noValue": "—", "decimals": 2, "custom": {"minWidth": 85}},
                             "overrides": overrides},
             "options": {"showHeader": True, "enablePagination": True, "cellHeight": "sm",

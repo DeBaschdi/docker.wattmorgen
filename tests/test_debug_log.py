@@ -22,7 +22,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import unittest
-from unittest.mock import patch
 
 from debug_log import DebugHandler, DebugLog, LOGGER, log_operation, remember_credentials
 
@@ -54,15 +53,16 @@ class DebugLogTest(unittest.TestCase):
         logger = logging.getLogger("wattmorgen")
         logger.addHandler(handler)
         self.addCleanup(logger.removeHandler, handler)
-        with patch.object(logger, "level", logging.INFO):
-            for name in ("weather", "ensemble", "benchmark", "training", "PV", "InfluxDB", "MQTT", "Grafana"):
-                log_operation(name, lambda: True)
+        self.addCleanup(logger.setLevel, logger.level)
+        logger.setLevel(logging.INFO)
+        for name in ("weather", "ensemble", "benchmark", "training", "PV", "InfluxDB", "MQTT", "Grafana"):
+            log_operation(name, lambda: True)
 
-            def fail():
-                raise ValueError("Host http://user:pass@192.0.2.17/ · Team roof · harmless-secret")
-            with self.assertRaises(ValueError):
-                log_operation("weather", fail)
-            LOGGER.warning("Erneuter Versuch", extra={"operation":"weather"})
+        def fail():
+            raise ValueError("Host http://user:pass@192.0.2.17/ · Team roof · harmless-secret")
+        with self.assertRaises(ValueError):
+            log_operation("weather", fail)
+        LOGGER.warning("Erneuter Versuch", extra={"operation":"weather"})
         original = [json.loads(row) for row in self.log.export()]
         anonymous = [json.loads(row) for row in self.log.export(True, {"Team roof"})]
         self.assertEqual(len(original), 19)

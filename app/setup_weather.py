@@ -18,15 +18,18 @@
 """Preflight checks for the weather grid used by a PV installation."""
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import logging
 import math
 import time
 
+from debug_log import redact_credentials
 from weather_models import MODELS, VARS, WEATHER_MODES, weather_choices
 from weather_models.kachelmann import KachelmannAccess
 from weather_models.model import OutsideModelGrid
 from settings import numeric
 
 EARTH_RADIUS_KM = 6371
+LOG = logging.getLogger("wattmorgen.weather.setup")
 
 
 def coordinates(data):
@@ -56,19 +59,28 @@ def probe_model(choice, latitude, longitude, elevation, api_key=""):
         data = (model.forecast(params, timeout=(3, 5), api_key=api_key) if model.paid
                 else model.forecast(params, timeout=(3, 5)))
         block = data[resolution]
-    except KachelmannAccess as error:
-        return {"model": choice, "status": error.status}
-    except OutsideModelGrid:
+        if not isinstance(block, dict):
+            raise ValueError(f"Wetterdatenblock {resolution} hat ein ungültiges Format")
+        fields = VARS.split(",")
+        count = sum(all(isinstance(value, (int, float)) and math.isfinite(value) for value in row)
+                    for row in zip(*(block.get(field, []) for field in fields)))
+        minimum = 4 if model.step == 15 else 1
+        if count < minimum:
+            missing = ", ".join(field for field in fields if not block.get(field))
+            LOG.warning("%s · %s von %s benötigten vollständigen Wetterintervallen%s",
+                        choice, count, minimum, f" · fehlende Felder: {missing}" if missing else "")
+            return {"model": choice, "status": "missing"}
+        return {"model": choice, "status": "available", "latitude": data["latitude"],
+                "longitude": data["longitude"], "elevation_m": data.get("elevation"),
+                **{name: data[name] for name in ("station_name", "station_distance_km") if name in data}}
+    except OutsideModelGrid as error:
+        LOG.info("%s · Standort außerhalb des Modellgitters · %s", choice, type(error).__name__)
         return {"model": choice, "status": "outside"}
-    except (OSError, ValueError, KeyError):
-        return {"model": choice, "status": "unknown"}
-    count = sum(all(isinstance(value, (int, float)) and math.isfinite(value) for value in row)
-                for row in zip(*(block.get(field, []) for field in VARS.split(","))))
-    if count < (4 if model.step == 15 else 1):
-        return {"model": choice, "status": "missing"}
-    return {"model": choice, "status": "available", "latitude": data["latitude"],
-            "longitude": data["longitude"], "elevation_m": data.get("elevation"),
-            **{name: data[name] for name in ("station_name", "station_distance_km") if name in data}}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        status = error.status if isinstance(error, KachelmannAccess) else "unknown"
+        detail = redact_credentials(str(error), (api_key,) if api_key else ())
+        LOG.warning("%s · %s · %s: %s", choice, status, type(error).__name__, detail)
+        return {"model": choice, "status": status}
 
 
 def nearby(latitude, longitude, distance):

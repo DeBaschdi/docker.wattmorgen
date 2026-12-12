@@ -23,11 +23,14 @@ import time
 
 import requests
 
+from weather_models.ilmeteo import PUBLICATION_DELAY_HOURS
+
 LOG = logging.getLogger("wattmorgen.weather")
 META = "https://api.open-meteo.com/data"
 RETRIES = (300, 600, 900, 1800)
 META_KEYS = {
-    "gfs_global": "ncep_gfs025", "gfs025": "ncep_gefs025", "gem_global_ensemble": "cmc_gem_geps",
+    "gfs_global": "ncep_gfs025", "gfs025": "ncep_gefs025",
+    "gem_global": "cmc_gem_gdps", "gem_global_ensemble": "cmc_gem_geps",
     "meteofrance_arome_france": "meteofrance_arome_france0025",
     "meteofrance_arpege_world": "meteofrance_arpege_world025",
     "ecmwf_aifs025_single": "ecmwf_aifs025_single",
@@ -39,11 +42,11 @@ DELAYS = {
     "ruc": 45, "d2": 75, "eu": 170, "global": 320, "claef": 120, "ch1": 125, "ch2": 210,
     "arome": 245, "arpege": 250, "arpege_world": 280, "alaro": 280, "harmonie_dmi": 155,
     "harmonie_knmi": 150, "ifs": 365, "ifs025": 415, "aifs": 410, "ukmo": 415,
-    "wrf": 360, "irie": 360, "irie_aifs": 360, "gfs": 330, "gem": 380, "grapes": 420, "mosmix": 235,
+    "gfs": 330, "gem": 380, "grapes": 420, "mosmix": 235,
 }
 ENSEMBLE_DELAYS = {
     "ruc": 50, "d2": 105, "eu": 195, "global": 230, "claef": 120, "ch1": 120, "ch2": 205,
-    "ifs": 300, "ifs025": 475, "aifs": 485, "gfs": 340, "gem": 385, "ukmo": 550,
+    "ifs": 300, "ecmwf_ifs025_ensemble": 475, "aifs": 485, "gfs": 340, "gem": 385, "ukmo": 550,
 }
 
 
@@ -66,11 +69,13 @@ def plan_for(model, source=None):
     if source is not None:
         interval = source.update_hours or model.update_hours or 4
         domain = None if source.read is not None else META_KEYS.get(source.name, source.name)
-        return Plan(interval * 3600, ENSEMBLE_DELAYS.get(model.key, 120) * 60, domain, source.run_hours)
+        delay = ENSEMBLE_DELAYS.get(source.name, ENSEMBLE_DELAYS.get(model.key, 120))
+        return Plan(interval * 3600, delay * 60, domain, source.run_hours)
     interval = model.update_hours or (4 if model.paid else 3)
-    domain = None if model.paid or model.background or model.key in ("mosmix", "open_meteo", "claef", "gem", "aifs") else (
+    domain = None if model.paid or model.background or model.key in ("mosmix", "open_meteo", "claef", "aifs") else (
         META_KEYS.get(model.api_model, model.api_model))
-    return Plan(interval * 3600, DELAYS.get(model.key, 15) * 60, domain)
+    delay = PUBLICATION_DELAY_HOURS * 60 if model.background else DELAYS.get(model.key, 15)
+    return Plan(interval * 3600, delay * 60, domain)
 
 
 def metadata(domain):
@@ -93,6 +98,7 @@ class Entry:
         self.value = None
         self.signature = None
         self.run = None
+        self.partial = False
         self.received = 0
 
 
@@ -114,7 +120,8 @@ class RunCache:
             context = {"operation": label}
             try:
                 run, available, interval = self.available_run(plan, now)
-                if run is not None and cell.run is not None and run <= cell.run:
+                if (run is not None and cell.run is not None and
+                        (run < cell.run or (run == cell.run and not cell.partial))):
                     return self.retry(cell, now, plan, context, "Anbieter meldet noch den bisherigen Lauf")
                 if available and now < available + 600:
                     cell.pending = available + 600
@@ -134,6 +141,7 @@ class RunCache:
                     return None
                 return cell.value
             cell.value, cell.signature, cell.received = value, signature, now
+            cell.partial = retry_at is not None
             if run is not None:
                 cell.run = run
             if retry_at is not None:
@@ -154,8 +162,11 @@ class RunCache:
                 run, available, interval = metadata(plan.metadata)
                 if now - available < 3 * interval:
                     return run, available, interval
-            except (OSError, ValueError, KeyError, TypeError):
-                LOG.info("Laufmetadaten fehlen für %s · Zeitfenster des Anbieters verwenden", plan.metadata)
+                LOG.warning("Laufmetadaten für %s sind %.1f Stunden alt · Anbieterzeitfenster verwenden",
+                            plan.metadata, (now - available) / 3600)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                LOG.warning("Laufmetadaten für %s nicht nutzbar (%s: %s) · Anbieterzeitfenster verwenden",
+                            plan.metadata, type(error).__name__, error)
         return None, None, plan.seconds
 
     @staticmethod

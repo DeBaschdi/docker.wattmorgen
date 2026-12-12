@@ -31,7 +31,8 @@ import pandas as pd
 
 STATE = Path(os.environ.get("PV_STATE", "/state"))
 APP = Path(__file__).parent
-from settings import canonical_influx, load, quoted, tag_filter, influx_query
+from settings import ROOT, canonical_influx, load, quoted, tag_filter, influx_query
+from export_queue import ExportQueue
 from outputs import Point, map_output, write_points
 from weather_models import MODELS, VARS, weather_choices
 from weather_schedule import RUNS, plan_for
@@ -41,6 +42,7 @@ CONNECTION = SETTINGS["influx"]
 DESTINATION = canonical_influx(SETTINGS)
 CFG = {key:value for key,value in SETTINGS.items() if key not in ("influx","export","shade_overrides","shade_periods","output_influx","kachelmann_key")}
 EXPORT = SETTINGS["export"]
+CUSTOM_EXPORT = ExportQueue(ROOT / "influx-export.sqlite3", EXPORT) if EXPORT["mode"] == "custom" else None
 FORECAST = CFG["forecast"]
 INFLUX = (CONNECTION or DESTINATION)["url"]
 DB = CFG["output_db"]
@@ -289,7 +291,7 @@ def archive_params(start, end):
             "models": "era5_seamless"}
 
 
-def training_inputs(progress=lambda *_: None):
+def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
     cache = STATE / "training"
     cache.mkdir(exist_ok=True)
     start = pd.Timestamp(CFG["train_from"], tz="UTC")
@@ -313,10 +315,12 @@ def training_inputs(progress=lambda *_: None):
         cache_id = left.strftime("%Y%m")
         actual_path = cache / f"sma-{cache_id}.pkl"
         weather_path = cache / f"era5-{cache_id}.json"
-        if complete and actual_path.exists():
+        if complete and actual_path.exists() and not refresh_pv:
             pv = pd.read_pickle(actual_path)
         else:
             pv = actual(left, right, "15m", train=True)
+            if complete and pv.empty and refresh_pv:
+                actual_path.unlink(missing_ok=True)
             if complete and not pv.empty:
                 tmp = actual_path.with_suffix(".tmp")
                 pv.to_pickle(tmp)
@@ -371,6 +375,10 @@ def write(points, policy=None):
     if not points:
         return
     write_points(DESTINATION,DB,policy,points)
+    if CUSTOM_EXPORT is not None:
+        mapped = map_output(points,EXPORT)
+        if mapped:
+            CUSTOM_EXPORT.add(mapped)
     logging.getLogger("wattmorgen.influx").info("%s Punkte gespeichert · %s", len(points),
                                               ", ".join(sorted({point.measurement for point in points})))
     if MQTT_OUTPUT is not None:
@@ -378,12 +386,7 @@ def write(points, policy=None):
             MQTT_OUTPUT.record(points)
         except (ValueError, OverflowError) as error:
             logging.warning("MQTT-Ausgabe konnte Werte nicht übernehmen: %s", error)
-    if EXPORT["mode"] == "custom":
-        mapped = map_output(points,EXPORT)
-        if not mapped:
-            return
-        try:
-            write_points(EXPORT["influx"],EXPORT["database"],EXPORT["retention"],mapped,timeout=8)
-            logging.getLogger("wattmorgen.influx").info("Zusatzexport abgeschlossen · %s Punkte", len(mapped))
-        except (OSError,ValueError,RuntimeError) as error:
-            logging.warning("Konfigurierter InfluxDB-Export fehlgeschlagen: %s",error)
+
+def flush_custom_export():
+    if CUSTOM_EXPORT is not None:
+        CUSTOM_EXPORT.flush()

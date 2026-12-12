@@ -119,26 +119,20 @@ UNRANKED = 2 ** 31 - 1
 NO_PERCENT = -1e25
 
 
-def forecast_totals(conn, first, stop, *, daily):
-    if not daily:
-        return dict(conn.execute("SELECT model, sum(watts) / 4000. FROM forecasts "
-                                 "WHERE stamp >= ? AND stamp < ? GROUP BY model",
-                                 (int(first.timestamp()), int(stop.timestamp()))))
-    slots = pd.date_range(first, stop, freq=STEP, inclusive="left")
-    existing = conn.execute("SELECT stamp, model, watts FROM forecasts WHERE stamp >= ? AND stamp < ?",
-                            (int(first.timestamp()), int(stop.timestamp()))).fetchall()
-    if not existing:
+def forecast_totals(conn, first, stop, daylight):
+    bounds = int(first.timestamp()), int(stop.timestamp())
+    expected = daylight[(daylight >= bounds[0]) & (daylight < bounds[1])]
+    if not len(expected):
         return {}
-    daylight = sun_data(slots + STEP / 2)["elevation"].to_numpy() > 0
-    covered_slots = slots[daylight] if daylight.any() else slots
-    available = {int(stamp.timestamp()) for stamp in covered_slots}
+    slots = set(expected)
     totals = {}
-    covered = set()
-    for stamp, model, watts in existing:
-        totals[model] = totals.get(model, 0.) + watts / 4000.
-        if stamp in available:
-            covered.add(model)
-    return {model: total for model, total in totals.items() if model in covered}
+    for stamp, model, watts in conn.execute(
+            "SELECT stamp, model, watts FROM forecasts WHERE stamp >= ? AND stamp < ?", bounds):
+        if stamp not in slots:
+            continue
+        energy, count = totals.get(model, (0., 0))
+        totals[model] = (energy + watts / 4000., count + 1)
+    return {model: (energy, count, 100. * count / len(slots)) for model, (energy, count) in totals.items()}
 
 
 def overview_points(conn, first, stop, finish, keys):
@@ -147,8 +141,13 @@ def overview_points(conn, first, stop, finish, keys):
     days = pd.date_range(local - pd.DateOffset(days=1), stop.tz_convert(TZ), freq="D", inclusive="left")
     windows = dict.fromkeys(window for day in days for window in periods(day))
     result = []
+    begins = min(start for _, start, _ in windows)
+    ends = max(end for _, _, end in windows)
+    slots = pd.date_range(begins.tz_convert(stop.tz), ends.tz_convert(stop.tz), freq=STEP, inclusive="left")
+    sunlit = sun_data(slots + STEP / 2)["elevation"].gt(0).to_numpy()
+    daylight = slots[sunlit].to_numpy(dtype="datetime64[s]").astype("int64")
     for period, start, end in windows:
-        totals = forecast_totals(conn, start, min(end, stop), daily=period == "day")
+        totals = forecast_totals(conn, start, end, daylight)
         if not totals:
             continue
         matched = dict(scores(conn, start, min(end, finish))) if start < finish else {}
@@ -158,7 +157,11 @@ def overview_points(conn, first, stop, finish, keys):
         for key in keys:
             if key not in totals:
                 continue
-            fields = {"forecast_kwh": float(totals[key]), "measured_kwh": matched.get(key, {}).get("measured_kwh", -1.),
+            energy, _, coverage = totals[key]
+            evaluation = matched.get(key, {})
+            fields = {"forecast_kwh": float(energy), "forecast_coverage_pct": coverage,
+                      "paired_intervals": evaluation.get("paired_intervals", 0),
+                      "measured_kwh": evaluation.get("measured_kwh", -1.),
                       "error_pct": errors.get(key, NO_PERCENT), "rank": ranked.get(key, UNRANKED)}
             result.append(line(WEATHER_BENCHMARK_OVERVIEW, {"model": MODELS[key].label, "period": period}, fields, start))
     return result
@@ -177,31 +180,41 @@ def periods(local):
 
 def scores(conn, start, end):
     bounds = int(start.timestamp()), int(end.timestamp())
-    count = conn.execute("SELECT count(*) FROM measurements WHERE stamp >= ? AND stamp < ?", bounds).fetchone()[0]
-    rows = conn.execute("""
-        SELECT f.model, count(*) FROM forecasts f JOIN measurements a USING(stamp)
-        WHERE f.stamp >= ? AND f.stamp < ? GROUP BY f.model
-    """, bounds).fetchall()
-    if not rows:
-        return []
-    common = conn.execute("""
-        WITH matched AS (
-            SELECT f.stamp FROM forecasts f JOIN measurements a USING (stamp)
-            WHERE f.stamp >= ? AND f.stamp < ? GROUP BY f.stamp HAVING count(*) = ?
-        )
-        SELECT f.model, count(*), avg(abs(f.watts - a.watts)), sum(f.watts), sum(a.watts)
-        FROM matched JOIN forecasts f USING(stamp) JOIN measurements a USING(stamp)
-        GROUP BY f.model ORDER BY 3, 1
-    """, (*bounds, len(rows))).fetchall()
-    ranked = {name: (rank, slots, mae, predicted, actual)
-              for rank, (name, slots, mae, predicted, actual) in enumerate(common, 1)}
+    measured = dict(conn.execute("SELECT stamp,watts FROM measurements WHERE stamp >= ? AND stamp < ?", bounds))
+    readings = {}
+    for model, stamp, watts in conn.execute("""SELECT f.model, f.stamp, f.watts
+            FROM forecasts f JOIN measurements a USING (stamp)
+            WHERE f.stamp >= ? AND f.stamp < ?""", bounds):
+        readings.setdefault(model, {})[stamp] = watts
+    minimum = max(4, (3 * len(measured) + 3) // 4)
+    comparable = {model: set(values) for model, values in readings.items() if len(values) >= minimum}
+    common = set.intersection(*comparable.values()) if comparable else set()
+    while len(comparable) > 1 and len(common) < minimum:
+        removed = max(comparable, key=lambda model: (len(set.intersection(*(
+            slots for key, slots in comparable.items() if key != model))), -len(comparable[model]), model))
+        comparable.pop(removed)
+        common = set.intersection(*comparable.values())
+    if len(common) < minimum:
+        comparable.clear()
+        common.clear()
+    matches = sorted(common)
+    count = len(matches)
+    actual = sum(measured[stamp] for stamp in matches)
+    scored = {}
+    for model in comparable:
+        predicted = sum(readings[model][stamp] for stamp in matches)
+        mae = sum(abs(readings[model][stamp] - measured[stamp]) for stamp in matches) / count
+        scored[model] = (mae, predicted)
+    ranks = {model: rank for rank, model in enumerate(sorted(scored, key=lambda key: (scored[key][0], key)), 1)}
     result = []
-    for model, available in rows:
-        rank, slots, mae, predicted, actual = ranked.get(model, (0, 0, None, None, None))
-        fields = {"rank": rank, "paired_intervals": slots, "model_intervals": available, "measured_intervals": count,
-                  "mae_w": mae if slots else -1.0, "forecast_kwh": predicted / 4000 if slots else -1.0,
-                  "measured_kwh": actual / 4000 if slots else -1.0,
-                  "error_kwh": (predicted - actual) / 4000 if slots else -1e25}
+    for model, available in readings.items():
+        rank = ranks.get(model, 0)
+        mae, predicted = scored.get(model, (-1., 0.))
+        fields = {"rank": rank, "paired_intervals": count if rank else 0,
+                  "model_intervals": len(available), "measured_intervals": len(measured),
+                  "mae_w": mae, "forecast_kwh": predicted / 4000 if rank else -1.0,
+                  "measured_kwh": actual / 4000 if rank else -1.0,
+                  "error_kwh": (predicted - actual) / 4000 if rank else -1e25}
         result.append((model, fields))
     return result
 

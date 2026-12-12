@@ -43,6 +43,11 @@ class EnsembleSource:
     run_hours: tuple[int, ...] = ()
 
 
+def minimum_members(count):
+    """Keep up to one fifth missing, with enough samples to describe a range."""
+    return max(2, (4 * count + 4) // 5)
+
+
 @dataclass(frozen=True)
 class WeatherModel:
     key: str
@@ -59,6 +64,11 @@ class WeatherModel:
     fetch: Callable | None = None
     paid: bool = False
     background: bool = False
+    ensemble_fallbacks: tuple[EnsembleSource, ...] = ()
+
+    @property
+    def ensemble_sources(self):
+        return (self.ensemble, *self.ensemble_fallbacks) if self.ensemble is not None else ()
 
     @property
     def resolution(self):

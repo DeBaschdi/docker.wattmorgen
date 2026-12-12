@@ -65,7 +65,7 @@ LEGACY_FORECAST_SERIES = {
 # Names under which the service stores data for its own evaluation.
 SERIES = {
     WEATHER_BENCHMARK_OVERVIEW: ("Wettermodellvergleich · Übersicht", None, "rank", "forecast_kwh",
-                                 "measured_kwh", "error_pct"),
+                                 "measured_kwh", "error_pct", "forecast_coverage_pct", "paired_intervals"),
     WEATHER_BENCHMARK: ("Wettermodellvergleich", None, "rank", "paired_intervals", "model_intervals",
                         "measured_intervals", "mae_w", "forecast_kwh", "measured_kwh", "error_kwh", "updated_s"),
     FORECAST_LIVE: (LIVE_LABEL, "laufzeit", "w", "issued_s", "weather_model", "weather_interval_min", "calculated_pct", "learned_pct", "manual_pct"),
@@ -88,6 +88,7 @@ SERIES = {
                  "measured_calendar_days", "first_training_day", "last_training_day"),
 }
 TAGS = ("scope", "model", "lead")
+EXTRA_TAGS = {WEATHER_BENCHMARK: {"period"}, WEATHER_BENCHMARK_OVERVIEW: {"period"}}
 DAILY_CURVES = {
     WEATHER_LIVE: (FORECAST_LIVE, WEATHER_LIVE, "w", LIVE_LABEL),
     WEATHER: (FORECAST_POWER, WEATHER, "w", WEATHER_LABEL),
@@ -177,7 +178,7 @@ def normalized_export(value, source, sources, canonical_db, *, target=None):
     if scope not in ("all","total","strings") or watt not in ("W","kW") or energy not in ("Wh","kWh"):
         raise ValueError("Ungültige Auswahl für Strings oder Einheiten")
     aliases = {key:name(value.get("tags",{}).get(key,key),"Tag "+key) for key in TAGS}
-    if len(set(aliases.values())) != len(aliases):
+    if len(set(aliases.values())) != len(aliases) or set(aliases.values()) & {"time", "_field", "_measurement"}:
         raise ValueError("Tag-Namen der Ausgabe müssen eindeutig sein")
     selected = value.get("series",{})
     if not isinstance(selected,dict) or set(selected) - SERIES.keys() - LEGACY_FORECAST_SERIES.keys():
@@ -198,7 +199,10 @@ def normalized_export(value, source, sources, canonical_db, *, target=None):
             raise ValueError(f"{measurement}: reservierter Messreihenname")
         aliases_fields={field:name(entry.get("fields",{}).get(field,field),"Feld "+field) for field in fields}
         current=list(aliases_fields.values())
-        if len(set(current)) != len(current) or set(current)&set(aliases.values()):
+        extra_tags = EXTRA_TAGS.get(key, set())
+        if extra_tags & set(aliases.values()):
+            raise ValueError(f"{measurement}: Tag-Alias kollidiert mit period")
+        if len(set(current)) != len(current) or set(current) & (set(aliases.values()) | extra_tags):
             raise ValueError(f"Felder und Tags in {measurement} müssen eindeutig heißen")
         seen=used.setdefault(measurement,set())
         if set(current)&seen:

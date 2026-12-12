@@ -37,5 +37,6 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     USER_ID=10001 GROUP_ID=10001 TIMEZONE=Europe/Berlin
 VOLUME ["/state"]
 EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=5s --start-period=2m CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.getenv('PV_SETUP_PORT', '8090') + '/healthz', timeout=3).close()"]
 ENTRYPOINT ["pv-prognose-entrypoint"]
 CMD ["python","-m","setup_server"]

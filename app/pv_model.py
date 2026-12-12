@@ -34,7 +34,8 @@ from scipy.signal import find_peaks
 from beam_shade import confirmed_transmission, matched_minutes, stable_intervals, transmission_samples
 from data_sources import CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json, training_inputs
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
-from shade_settings import PROFILE_VERSION, profile_needs_training, read_profile, shade_profile_path, training_signature
+from shade_settings import (PROFILE_VERSION, compatible_training_entries, profile_needs_training, read_profile,
+                            shade_profile_path, training_signature, training_source_signatures)
 from start_profile import support_grid, thermal_factor
 import station_weather
 
@@ -198,8 +199,8 @@ def sunny_windows(rows, weather_hourly):
     return confirmed
 
 
-def minute_measurements(start, end, progress=lambda *_: None):
-    """Use immutable completed-month caches, refresh the current partial month."""
+def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=False):
+    """Refresh historical PV readings for a manual training request."""
     cache = STATE / "training-minutes"
     cache.mkdir(exist_ok=True)
     windows = []
@@ -213,9 +214,11 @@ def minute_measurements(start, end, progress=lambda *_: None):
         first, stop = window
         complete = first.day == 1 and stop == first + pd.offsets.MonthBegin(1)
         path = cache / f"sma-{first:%Y%m}.pkl"
-        if complete and path.exists():
+        if complete and path.exists() and not refresh_pv:
             return pd.read_pickle(path)
         data = actual(first, stop, "1m")
+        if complete and data.empty and refresh_pv:
+            path.unlink(missing_ok=True)
         if complete and not data.empty:
             with tempfile.NamedTemporaryFile(dir=cache, prefix=path.stem, suffix=".tmp", delete=False) as tmp:
                 staged = Path(tmp.name)
@@ -634,8 +637,7 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                       "beam_cells_by_basis": {name: len(cells) for name, cells in by_basis.items()}} if factors else {}
         if len(valid) < 500 or eligible[scope].sum() < 20:
             if scope in previous:
-                profile["strings"][scope] = {key: value for key, value in previous[scope].items()
-                                             if key not in ("beam_transmission", "beam_cells_by_basis")}
+                profile["strings"][scope] = previous[scope].copy()
             if beam_model:
                 profile["strings"].setdefault(scope, {}).update(beam_model)
             continue
@@ -668,8 +670,10 @@ def empty_profile():
 def train(force=False):
     started = time.monotonic()
     existing = stored_profile()
-    previous = existing.get("strings", {}) if existing.get("profile_version") in (9, PROFILE_VERSION) else {}
-    first_run = not existing.get("strings")
+    previous = (compatible_training_entries(existing, CFG)
+                if existing.get("profile_version") in (9, PROFILE_VERSION) else {})
+    fallback = {**existing, "strings": previous} if previous else empty_profile()
+    first_run = not previous
     signature = training_signature(CFG)
     percent = 0
 
@@ -686,12 +690,12 @@ def train(force=False):
 
     progress(2, "Quellen für das Schattenprofil prüfen")
     try:
-        rows, met = training_inputs(progress)
+        rows, met = training_inputs(progress, refresh_pv=force)
         if rows.empty:
             message = ("Startprofil aktiv. Warte auf historische PV-Messwerte." if met is None else
                        "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.")
             progress(100, message, "waiting")
-            return existing or empty_profile()
+            return fallback
         progress(30, "Sonnige Messfenster erkennen")
         observations = None
         station = CFG.get("training_station")
@@ -727,20 +731,27 @@ def train(force=False):
         if met is not None:
             snow_free = on_index(met[["snow"]], rows.index)["snow"].fillna(1) <= 0.01
             twilight_valid = twilight_valid.mul(snow_free, axis=0)
-        profile = build_profile(rows,selected,minute_measurements(start,stop,progress),
-                                candidates,progress,twilight_valid=twilight_valid,previous=previous,
-                                weather_hourly=met,observations=observations)
+        months = minute_measurements(start, stop, progress, refresh_pv=force)
+        profile = build_profile(rows, selected, months, candidates, progress, twilight_valid=twilight_valid,
+                                previous=previous, weather_hourly=met, observations=observations)
         if not profile["strings"]:
             progress(100, "Startprofil aktiv. Warte auf geeignete sonnige Messdaten.", "waiting")
-            return existing or empty_profile()
+            return fallback
         progress(99, "Fertiges Schattenprofil speichern")
-        profile.update(training_signature=signature, station_samples=observed_counts)
+        inputs = training_source_signatures(CFG)
+        incomplete = [scope for scope in inputs if "power_w" not in profile["strings"].get(scope, {}).get("tiles", {})]
+        profile.update(training_signature=signature, training_sources=inputs, station_samples=observed_counts)
+        if incomplete:
+            profile["incomplete_strings"] = incomplete
         if satellite:
             profile["satellite_samples"] = satellite_counts
         if met is not None:
             profile["temperature_reference_c"] = 25
         atomic_json(PROFILE,profile)
-        progress(100, "Schattenprofil fertig", "done")
+        if incomplete:
+            progress(100, "Schattenprofil teilweise gelernt. Fehlende Strings verwenden das Startprofil.", "waiting")
+        else:
+            progress(100, "Schattenprofil fertig", "done")
         return profile
     except Exception as error:
         progress(percent, str(error), "error")

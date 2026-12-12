@@ -68,7 +68,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 .mqtt-topic-tabs .setting-help-button{padding:0;inset-inline-end:5px;border-color:var(--line)}
 #mqtt-feedback{margin-bottom:0;color:var(--accent)}
 #mqtt-feedback[data-state=error]{color:var(--danger)}
-#feedback{margin:10px 0 0;color:var(--accent)}#feedback[data-state=error]{color:var(--danger)}#checks{margin:6px 0 0;padding-left:22px;color:var(--dim)}
+#feedback{margin:10px 0 0;color:var(--accent);white-space:pre-line}#feedback[data-state=error]{color:var(--danger)}#checks{margin:6px 0 0;padding-left:22px;color:var(--dim)}
 .shade-fields{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
 #shade-chart-frame{position:relative;margin-top:8px}
 #shade-chart{display:block;width:100%;height:160px;cursor:crosshair}
@@ -982,10 +982,14 @@ async function exportAction(kind) {
     }
     if (kind==="check-output") {
       const result=await api("output-test",payload());
-      message(() => {
-        const duration=result.existing_duration ? " · "+uiText("vorhandene Laufzeit")+" "+result.existing_duration : "";
-        return uiText("Schreibtest erfolgreich")+" · "+result.database+" / "+result.retention+duration;
-      });
+      message(() => result.targets.map(target => {
+        const label = uiText(target.custom ? "Zusatzexport" : "Standardausgabe");
+        const destination = target.database+" / "+target.retention;
+        const duration = target.existing_duration ? " · "+uiText("vorhandene Laufzeit")+" "+target.existing_duration : "";
+        const status = target.error ? uiText("Schreibtest fehlgeschlagen")+" · "+uiText(target.error) :
+          uiText("Schreibtest erfolgreich")+duration;
+        return [label, destination, status].join(" · ");
+      }).join("\n"), result.targets.some(target => target.error));
       return;
     }
     const result=await api("preview",payload());
@@ -2118,7 +2122,8 @@ async function status() {
       uiMessage(shadeTrainingStatus, () => uiText(update.can_train ? "Bereit zum Trainieren." :
         "Zum Trainieren brauchst du eine gespeicherte PV-Messreihe."));
     }
-    if (training?.status==="done" && !queued && (trainingState==="running" || trainingState==="queued") && !shadePanel.hidden) {
+    if (["done","waiting"].includes(training?.status) && !queued &&
+        (trainingState==="running" || trainingState==="queued") && !shadePanel.hidden) {
       requestShade(shadeDirty?"preview":"load");
     }
     trainingState=queued?"queued":training?.status;

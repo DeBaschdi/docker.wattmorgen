@@ -30,11 +30,11 @@ from zoneinfo import ZoneInfo
 
 from paho.mqtt import client as mqtt
 
-from mqtt_topics import DEFAULT_DISABLED_TOPICS, LIVE_TOPIC_KEYS, MODELS, NEXT_VALUE, TIMELINES, TODAY_VALUE, TOPIC_KEYS
+from mqtt_topics import DEFAULT_DISABLED_TOPICS, LIVE_TOPIC_KEYS, LEADS, MODELS, NEXT_VALUE, TIMELINES, TODAY_VALUE, TOPIC_KEYS
 from output_config import (CURVE_LABELS, FORECAST_BOUNDS, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW, OVERVIEW_FIELDS,
                            SERIES, WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW)
 from outputs import Point
-from settings import text
+from settings import quoted, text
 from version import VERSION
 
 
@@ -143,6 +143,87 @@ def packet(point):
     if point.measurement == FORECAST_DAILY_CURVES and not values.get("complete"):
         values.pop("kwh",None)
     return {"time":stamp(point.timestamp), **values}
+
+
+def mqtt_identity(config):
+    if config.get("enabled"):
+        return config["url"], config["prefix"], config["discovery_prefix"]
+    return None
+
+
+def retire_retained(config, scopes, *, values):
+    """Remove retained Wattmorgen messages from one retired connection."""
+    client, host, port = mqtt_client(config)
+    prefix = config["prefix"]
+    discovery_root = config["discovery_prefix"] + "/sensor/wattmorgen_"
+    candidates = set()
+    changed = Event()
+    subscribed = Event()
+    failure = []
+    filters = [(config["discovery_prefix"]+"/sensor/+/config",1)]
+    if values:
+        filters += [(f"{prefix}/{scope}/#",1) for scope in scopes]
+        filters += [(f"{prefix}/{key}",1) for key in ("status", "availability", "metadata")]
+
+    def connect(peer, _, flags, reason, properties):
+        if reason.is_failure:
+            failure.append(str(reason))
+            subscribed.set()
+        else:
+            peer.subscribe(filters)
+
+    def acknowledge(peer, _, mid, reasons, properties):
+        failure.extend(str(reason) for reason in reasons if reason.is_failure)
+        subscribed.set()
+
+    def received(peer, _, message):
+        if not message.retain or not message.payload:
+            return
+        if message.topic.startswith(discovery_root):
+            try:
+                state = json.loads(message.payload)["state_topic"]
+            except (ValueError, KeyError, TypeError):
+                return
+            if not isinstance(state, str) or not state.startswith(prefix + "/"):
+                return
+            fields = {*UNITS, "value"}
+            if not any(message.topic == discovery_root + hashlib.sha256(f"{state}/{field}".encode()).hexdigest()[:20]
+                       + "/config" for field in fields):
+                return
+        elif not values:
+            return
+        else:
+            scope, delimiter, key = message.topic[len(prefix)+1:].partition("/")
+            family = key.rsplit("/", 1)[0] if key.startswith("series/") else key
+            if delimiter and (scope not in scopes or family not in TOPIC_KEYS):
+                return
+            if not delimiter and scope not in ("status", "availability", "metadata"):
+                return
+        candidates.add(message.topic)
+        changed.set()
+
+    client.on_connect = connect
+    client.on_subscribe = acknowledge
+    client.on_message = received
+    client.connect_async(host, port, keepalive=20)
+    client.loop_start()
+    try:
+        if not subscribed.wait(5) or failure:
+            raise OSError("Alter MQTT-Broker hat die Bereinigung nicht bestätigt")
+        until = time.monotonic() + 2
+        while time.monotonic() < until and changed.wait(.45):
+            changed.clear()
+        removed = tuple(candidates)
+        for start in range(0, len(removed), 40):
+            acknowledgements = [client.publish(topic, "", qos=1, retain=True) for topic in removed[start:start+40]]
+            for result in acknowledgements:
+                result.wait_for_publish(3)
+                if not result.is_published():
+                    raise OSError("Alter MQTT-Broker hat das Entfernen nicht bestätigt")
+        return len(removed)
+    finally:
+        client.disconnect()
+        client.loop_stop()
 
 
 class MqttOutput:
@@ -327,42 +408,72 @@ class MqttOutput:
                 if row != previous:
                     self.states[topic] = row
 
-    def seed(self, read, days, clear_days):
-        """Restore published forecasts so MQTT comes up even during a weather service outage."""
-        day = datetime.now(self.zone).date()
-        start = int(datetime.combine(day, datetime.min.time(), self.zone).timestamp())
-        stop = int(datetime.combine(day + timedelta(days=days+1), datetime.min.time(), self.zone).timestamp())
-        clear_stop = int(datetime.combine(day + timedelta(days=clear_days+1), datetime.min.time(), self.zone).timestamp())
+    def seed_queries(self, day, days, clear_days):
+        scopes = sorted(self.scopes.keys() - self.disabled_scopes)
+        if not scopes:
+            return
+
+        def match(tag, values):
+            options = [f'{quoted(tag)} = {quoted(value, chr(39))}' for value in values]
+            return "(" + " OR ".join(options) + ")"
+
+        def midnight(offset):
+            return int(datetime.combine(day + timedelta(days=offset), datetime.min.time(), self.zone).timestamp())
+
+        scoped = match("scope", scopes)
+        total = "gesamt" in scopes
         for measurement in (*MODELS, FORECAST_OVERVIEW):
-            if self.closed.is_set():
-                return
-            special = measurement == "source_status"
-            known_fields = {"age_min", "image_time_s"} if special else set(SERIES[measurement][2:])
-            policy = None if special else SERIES[measurement][1]
-            where = f"WHERE time >= {start}s AND time < {clear_stop if measurement.startswith('clear_') else stop}s"
             if measurement == FORECAST_OVERVIEW:
-                where += ' GROUP BY "scope","model" ORDER BY time DESC LIMIT 1'
-            elif measurement == "training":
-                where = 'GROUP BY "scope" ORDER BY time DESC LIMIT 1'
-            elif special:
-                where = 'GROUP BY "source" ORDER BY time DESC LIMIT 1'
+                models = [curve for curve in CURVE_LABELS
+                          if any(self.selected(f"forecast/{curve}/{field}") for field in OVERVIEW_FIELDS)]
+                if not models:
+                    continue
+                model_filter = match("model", models)
+                tail = f'AND {scoped} AND {model_filter} GROUP BY "scope","model" ORDER BY time DESC LIMIT 1'
+            else:
+                models = [model for model in MODELS[measurement]
+                          if any(self.selected(f"{channel}/{measurement}/{model}/{lead}")
+                                 for channel in ("state", "series") for lead in LEADS.get(measurement, ("default",)))]
+                if not models or measurement in ("source_status", "daily_scores") and not total:
+                    continue
+                if measurement == "training":
+                    yield measurement, f'SELECT * FROM "training" WHERE {scoped} GROUP BY "scope" ORDER BY time DESC LIMIT 1'
+                    continue
+                if measurement == "source_status":
+                    yield measurement, 'SELECT * FROM "source_status" GROUP BY "source" ORDER BY time DESC LIMIT 1'
+                    continue
+                model_filter = match("model", models)
+                tail = f"AND {model_filter}" if measurement == "daily_scores" else f"AND {scoped} AND {model_filter}"
+            policy = SERIES[measurement][1]
             name = (f'"{policy}".' if policy else "") + f'"{measurement}"'
-            try:
-                groups = read(f"SELECT * FROM {name} {where}")
-                for group in groups:
-                    points = []
-                    for values in group.get("values", []):
-                        row = dict(zip(group["columns"], values))
-                        fields = {key:value for key,value in row.items() if key in known_fields and value is not None}
-                        tags = {**group.get("tags",{}),
-                                **{key:row[key] for key in ("scope","model","lead","source") if row.get(key)}}
-                        points.append(Point(measurement,tags,fields,row["time"]))
-                    self.record(points,restore=True)
-            except (OSError,ValueError,RuntimeError,KeyError) as error:
-                logging.warning("Gespeicherte MQTT-Reihe %s konnte nicht geladen werden: %s", measurement, error)
-        self.seeded.set()
-        logging.getLogger("wattmorgen.mqtt").info("Gespeicherte Prognosereihen geladen")
-        self.ready.set()
+            horizon = (clear_days if measurement.startswith("clear_") else days) + 1
+            for offset in range(0, horizon, 7):
+                yield measurement, (f"SELECT * FROM {name} WHERE time >= {midnight(offset)}s "
+                                    f"AND time < {midnight(min(horizon, offset + 7))}s {tail}")
+
+    def seed(self, read, days, clear_days):
+        """Restore only selected topic families and keep long queries bounded."""
+        try:
+            for measurement, statement in self.seed_queries(datetime.now(self.zone).date(), days, clear_days):
+                if self.closed.is_set():
+                    return
+                known_fields = {"age_min", "image_time_s"} if measurement == "source_status" else set(SERIES[measurement][2:])
+                try:
+                    for group in read(statement):
+                        points = []
+                        for values in group.get("values", []):
+                            row = dict(zip(group["columns"], values))
+                            fields = {key:value for key,value in row.items() if key in known_fields and value is not None}
+                            tags = {**group.get("tags",{}),
+                                    **{key:row[key] for key in ("scope","model","lead","source") if row.get(key)}}
+                            points.append(Point(measurement,tags,fields,row["time"]))
+                        self.record(points,restore=True)
+                except (OSError,ValueError,RuntimeError,KeyError) as error:
+                    logging.warning("Gespeicherte MQTT-Reihe %s konnte nicht geladen werden: %s", measurement, error)
+        finally:
+            self.seeded.set()
+            self.ready.set()
+        logging.getLogger("wattmorgen.mqtt").info("Ausgewählte Prognosereihen geladen")
 
     def discover(self, topic, row):
         _, data, scope, measurement, model = row

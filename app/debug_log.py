@@ -39,7 +39,8 @@ CREATE TABLE IF NOT EXISTS entries (
     stamp INTEGER NOT NULL,
     level TEXT NOT NULL,
     operation TEXT NOT NULL,
-    message TEXT NOT NULL
+    message TEXT NOT NULL,
+    anonymous_message TEXT
 );
 CREATE INDEX IF NOT EXISTS entry_time ON entries(stamp);
 """
@@ -53,15 +54,18 @@ class DebugLog:
         with closing(self.connect()) as conn, conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
+            if "anonymous_message" not in {row[1] for row in conn.execute("PRAGMA table_info(entries)")}:
+                conn.execute("ALTER TABLE entries ADD COLUMN anonymous_message TEXT")
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=5)
 
-    def write(self, stamp, level, operation, message):
+    def write(self, stamp, level, operation, message, anonymous_message=None):
         with closing(self.connect()) as conn, conn:
-            conn.execute("""INSERT INTO entries(stamp, level, operation, message)
-                            SELECT ?, ?, ?, ? FROM settings WHERE singleton=1 AND enabled=1""",
-                         (stamp, level, operation, message))
+            conn.execute("""INSERT INTO entries(stamp, level, operation, message, anonymous_message)
+                            SELECT ?, ?, ?, ?, ? FROM settings WHERE singleton=1 AND enabled=1""",
+                         (stamp, level, operation, message, anonymous_message))
 
     def options(self):
         with closing(self.connect()) as conn:
@@ -83,12 +87,13 @@ class DebugLog:
 
     def export(self, anonymize=False, identifiers=()):
         with closing(self.connect()) as conn:
-            rows = conn.execute("""SELECT stamp, level, operation, message FROM entries
+            rows = conn.execute("""SELECT stamp, level, operation, message, anonymous_message FROM entries
                                    WHERE stamp >= ? - 86400 * (SELECT days FROM settings) ORDER BY id""",
                                 (int(time.time()),))
-            for stamp, level, operation, message in rows:
+            for stamp, level, operation, message, private in rows:
                 if anonymize:
-                    message = anonymized(message, identifiers)
+                    operation = anonymized(operation, identifiers)
+                    message = anonymized(private, identifiers) if private is not None else "[legacy detail omitted]"
                 line = {"time": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
                         "level": level, "operation": operation, "message": message}
                 yield json.dumps(line, ensure_ascii=False).encode("utf-8") + b"\n"
@@ -144,32 +149,63 @@ def credentials(config):
 
 
 def private_identifiers(config):
-    values = {str(config.get(key, "")) for key in ("latitude", "longitude", "elevation_m")}
-    grid = config.get("forecast_weather_grid") or {}
-    values.update(str(grid.get(key, "")) for key in ("latitude", "longitude", "elevation_m"))
-    values.update(row[key] for row in config.get("strings", ())
-                  for key in ("id", "name", "db", "measurement", "field", "tag_value") if row.get(key))
-    for connection in (config.get("influx"), config.get("output_influx"), config.get("mqtt"),
-                       (config.get("export") or {}).get("influx")):
+    def collect(mapping, keys):
+        if isinstance(mapping, dict):
+            values.update(str(mapping[key]) for key in keys
+                          if isinstance(mapping.get(key), (int, float, str)))
+
+    values = set()
+    coordinates = ("latitude", "longitude", "elevation_m")
+    for field in (config, config.get("forecast_weather_grid"), config.get("grid")):
+        collect(field, coordinates)
+    strings = config.get("strings")
+    if isinstance(strings, list):
+        for row in strings:
+            collect(row, ("id", "name", "db", "measurement", "field", "tag_value"))
+            if isinstance(row, dict):
+                collect(row.get("geometry"), ("inverter",))
+    export = config.get("export")
+    connections = [config.get(key) for key in ("influx", "output_influx", "mqtt")]
+    if isinstance(export, dict):
+        connections.append(export.get("influx"))
+        collect(export, ("database", "retention"))
+    for connection in connections:
         if not isinstance(connection, dict):
             continue
-        host = urlsplit(connection.get("url", "")).hostname
-        values.update(filter(None, (host, connection.get("user"), connection.get("org"), connection.get("prefix"))))
-    values.update(filter(None, (config.get("output_db"), (config.get("training_station") or {}).get("file"))))
-    return {str(value) for value in values if value is not None and len(str(value)) >= 2}
+        url = connection.get("url", "")
+        if isinstance(url, str):
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                host = None
+            if host:
+                values.add(host)
+        collect(connection, ("user", "org", "prefix"))
+    collect(config, ("output_db",))
+    collect(config.get("training_station"), ("file",))
+    return {value for value in values if len(value) >= 2}
+
+
+def redact_credentials(message, secrets=()):
+    message = USER_INFO.sub(r"\1[redacted]@", AUTH_PARAMETER.sub(r"\1[redacted]", message))
+    for secret in secrets:
+        message = message.replace(secret, "[redacted]")
+    return message
 
 
 class DebugHandler(logging.Handler):
-    def __init__(self, log, secrets=()):
+    def __init__(self, log, secrets=(), identifiers=()):
         super().__init__(logging.INFO)
         self.log = log
         self.secrets = ()
-        self.remember(secrets)
+        self.identifiers = set()
+        self.remember(secrets, identifiers)
 
-    def remember(self, secrets):
+    def remember(self, secrets, identifiers=()):
         with self.lock:
             self.secrets = tuple(sorted(set(self.secrets) | {str(value) for value in secrets if value},
                                         key=len, reverse=True))
+            self.identifiers.update(identifiers)
 
     def emit(self, record):
         try:
@@ -178,24 +214,23 @@ class DebugHandler(logging.Handler):
                 error = record.exc_info[1]
                 if str(error) not in message:
                     message += f" · {type(error).__name__}: {error}"
-            message = USER_INFO.sub(r"\1[redacted]@", AUTH_PARAMETER.sub(r"\1[redacted]", message))
-            for secret in self.secrets:
-                message = message.replace(secret, "[redacted]")
-            self.log.write(int(record.created), record.levelname, getattr(record, "operation", record.name), message[:4000])
+            message = redact_credentials(message, self.secrets)[:4000]
+            self.log.write(int(record.created), record.levelname, getattr(record, "operation", record.name),
+                           message, anonymized(message, self.identifiers))
         except (OSError, sqlite3.Error):
             self.handleError(record)
 
 
-def configure(path, secrets=()):
+def configure(path, secrets=(), *, identifiers=()):
     log = DebugLog(path)
-    logging.getLogger().addHandler(DebugHandler(log, secrets))
+    logging.getLogger().addHandler(DebugHandler(log, secrets, identifiers))
     return log
 
 
 def remember_credentials(config):
     for handler in logging.getLogger().handlers:
         if isinstance(handler, DebugHandler):
-            handler.remember(credentials(config))
+            handler.remember(credentials(config), private_identifiers(config))
 
 
 def log_operation(name, operation, *args):

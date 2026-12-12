@@ -201,10 +201,10 @@ class BenchmarkTest(unittest.TestCase):
             scored = overview_points(conn, day, stop, stamps[2], keys)
         daily = {point.tags["model"]: point.fields for point in scored if point.tags["period"] == "day"}
         self.assertEqual(daily[MODELS["ruc"].label]["forecast_kwh"], 1.5)
-        self.assertEqual(daily[MODELS["ruc"].label]["measured_kwh"], .45)
-        self.assertAlmostEqual(daily[MODELS["ruc"].label]["error_pct"], 100 / 9)
-        self.assertEqual(daily[MODELS["ruc"].label]["rank"], 1)
-        self.assertEqual(daily[MODELS["d2"].label]["rank"], 2)
+        self.assertEqual(daily[MODELS["ruc"].label]["measured_kwh"], -1.)
+        self.assertEqual(daily[MODELS["ruc"].label]["rank"], UNRANKED)
+        self.assertEqual(daily[MODELS["d2"].label]["rank"], UNRANKED)
+        self.assertLess(daily[MODELS["ruc"].label]["forecast_coverage_pct"], 100.)
         self.assertEqual(daily[MODELS["ifs"].label]["forecast_kwh"], 1.)
         self.assertEqual(daily[MODELS["ifs"].label]["rank"], UNRANKED)
 
@@ -216,30 +216,33 @@ class BenchmarkTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             with (patch("weather_benchmark.STATE", Path(folder)), patch("weather_benchmark.forecast_model", return_value=None),
                   patch("weather_benchmark.actual", return_value=observed),
-                  patch("weather_benchmark.sun_data", return_value=sun), patch("weather_benchmark.write")):
+                  patch("weather_benchmark.sun_data", return_value=sun), patch("weather_benchmark.overview_points"),
+                  patch("weather_benchmark.write")):
                 refresh({})
             with sqlite3.connect(Path(folder) / "weather-benchmark.sqlite3") as conn:
                 readings = conn.execute("SELECT stamp, watts FROM measurements").fetchall()
         self.assertEqual(readings, [(int(stamps[1].timestamp()), 1000. * len(STRINGS))])
 
     def test_latest_pre_interval_issues_are_scored_against_same_measurements(self):
-        stamps = pd.date_range("2026-12-12T10:00:00Z", periods=4, freq="15min")
+        stamps = pd.date_range("2026-12-12T10:00:00Z", periods=5, freq="15min")
         with sqlite3.connect(":memory:") as conn:
             conn.executescript(SCHEMA)
             before = stamps[0] - pd.Timedelta(minutes=10)
-            save_predictions(conn, "ruc", pd.Series([300., 200., 100., 50.], index=stamps), before)
-            save_predictions(conn, "ifs", pd.Series([400., 400., 200.], index=stamps[:3]), before)
-            save_predictions(conn, "ruc", pd.Series([900., 500., 200., 100.], index=stamps), stamps[1])
+            save_predictions(conn, "ruc", pd.Series([300., 200., 100., 50., 50.], index=stamps), before)
+            save_predictions(conn, "ifs", pd.Series([400., 400., 200., 200.], index=stamps[:4]), before)
+            save_predictions(conn, "gem", pd.Series([300.], index=stamps[:1]), before)
+            save_predictions(conn, "ruc", pd.Series([900., 500., 200., 100., 100.], index=stamps), stamps[1])
             save_predictions(conn, "ruc", pd.Series([800.], index=stamps[2:3]), before)
             conn.executemany("INSERT INTO measurements VALUES(?,?)",
-                             [(int(stamp.timestamp()), watts) for stamp, watts in zip(stamps, (300., 200., 190., 900.))])
+                             [(int(stamp.timestamp()), watts) for stamp, watts in zip(stamps, (300., 200., 190., 100., 900.))])
             measured = dict(scores(conn, stamps[0], stamps[-1] + pd.Timedelta(minutes=15)))
         self.assertEqual(measured["ruc"]["rank"], 1)
-        self.assertEqual(measured["ruc"]["paired_intervals"], 3)
-        self.assertEqual(measured["ruc"]["model_intervals"], 4)
-        self.assertEqual(measured["ruc"]["forecast_kwh"], (300 + 200 + 200) / 4000)
-        self.assertEqual(measured["ifs"]["measured_kwh"], (300 + 200 + 190) / 4000)
+        self.assertEqual(measured["ruc"]["paired_intervals"], 4)
+        self.assertEqual(measured["ruc"]["model_intervals"], 5)
+        self.assertEqual(measured["ruc"]["forecast_kwh"], (300 + 200 + 200 + 100) / 4000)
+        self.assertEqual(measured["ifs"]["measured_kwh"], (300 + 200 + 190 + 100) / 4000)
         self.assertEqual(measured["ifs"]["rank"], 2)
+        self.assertEqual(measured["gem"]["rank"], 0)
 
     def test_grafana_benchmark_is_optional_and_has_four_calendar_tables(self):
         settings = load()

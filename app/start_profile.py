@@ -61,28 +61,56 @@ def thermal_factor(sun, roof, radiation, ambient, wind):
     return 1 + coefficient(roof) * (cell-25)
 
 
-def physical_components(sun, position, parameters, weather=None):
+def inverter_groups(parameters):
+    groups = {}
+    for scope, roof in parameters.items():
+        if group := roof.get("inverter"):
+            _, scopes = groups.setdefault(group, (roof["ac_limit_w"], []))
+            scopes.append(scope)
+    return groups.values()
+
+
+def limit_inverter_power(power, parameters):
+    """Scale simultaneous string output to its shared AC limit."""
+    result = power.copy()
+    for watts, scopes in inverter_groups(parameters):
+        active = [scope for scope in scopes if scope in result]
+        if not active:
+            continue
+        total = result[active].sum(axis=1, min_count=1)
+        scale = watts / total.clip(lower=watts)
+        result[active] = result[active].mul(scale, axis=0)
+    return result
+
+
+def cap_inverter_quantiles(power, parameters):
+    """Cap each quantile with its own feasible electrical ceiling."""
+    result = power.copy()
+    groups = inverter_groups(parameters)
+    for watts, scopes in groups:
+        active = [scope for scope in scopes if scope in result]
+        result[active] = result[active].clip(upper=watts)
+    if "gesamt" in result and parameters and all(roof.get("inverter") for roof in parameters.values()):
+        result["gesamt"] = result["gesamt"].clip(upper=sum(watts for watts, _ in groups))
+    return result
+
+
+def physical_components(sun, position, parameters, weather=None, *, clip_inverter=True):
     """Return direct and diffuse electrical power, including reflected light."""
     radiation = position.get_clearsky(sun.index, solar_position=sun) if weather is None else weather
     ambient = 20 if weather is None else weather["temp"].fillna(20)
     wind = 1 if weather is None else weather["wind"].fillna(1).clip(lower=0)
     power = {}
     beam_fraction = {}
-    groups = {}
     for scope, roof in parameters.items():
         poa, direct, cell = roof_conditions(sun, roof, radiation, ambient, wind)
         dc = pvsystem.pvwatts_dc(poa, cell, roof["kwp"] * 1000, coefficient(roof))
         power[scope] = (.96 * dc).clip(lower=0).where(sun["elevation"] > 0, 0)
         beam_fraction[scope] = direct.div(
             poa.where(poa > 0)).fillna(0).clip(0, 1)
-        if group := roof.get("inverter"):
-            groups.setdefault(group, []).append(scope)
     result = pd.DataFrame(power, index=sun.index)
-    for scopes in groups.values():
-        watts = parameters[scopes[0]]["ac_limit_w"]
-        total = result[scopes].sum(axis=1, min_count=len(scopes))
-        scale = watts / total.clip(lower=watts)
-        result[scopes] = result[scopes].mul(scale, axis=0)
+    if clip_inverter:
+        result = limit_inverter_power(result, parameters)
     beam = result * pd.DataFrame(beam_fraction, index=sun.index)
     return beam, result - beam
 

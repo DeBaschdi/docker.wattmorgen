@@ -30,6 +30,7 @@ import requests
 from data_sources import FORECAST_GRID
 from pv_model import sun_data
 from weather_models.dwd import RUC_MODEL
+from weather_models.model import minimum_members
 
 BASE = "https://opendata.dwd.de/weather/nwp/v1/m"
 MODEL = "icon-d2-ruc-eps"
@@ -146,20 +147,22 @@ def radiation_members(now, stop, weather, *, grid=None):
     except grib.CodesInternalError as error:
         raise ValueError("ICON-D2-RUC-Gitter konnte nicht gelesen werden") from error
     radiation = load_irradiation(run, leads, daylight, grid_id, cell)
-    complete = np.isfinite(radiation).all(axis=(0, 1))
-    if not complete.any():
-        raise ValueError("Keine vollständigen ICON-D2-RUC-EPS-Stunden")
+    complete = np.isfinite(radiation).all(axis=1)
+    enough = complete.sum(axis=0) >= minimum_members(len(MEMBERS))
+    if not enough.any():
+        raise ValueError("Keine ICON-D2-RUC-EPS-Stunden mit genügend vollständigen Mitgliedern")
 
-    good_hours = hours[complete]
+    good_hours = hours[enough]
     keep = starts.isin(good_hours)
     positions = good_hours.get_indexer(starts[keep])
     cosine = np.cos(np.deg2rad(sun.loc[keep, "zenith"].to_numpy()))
     members = []
-    for direct, diffuse in radiation[:, :, complete]:
+    for direct, diffuse in radiation[:, :, enough]:
         beam = direct[positions]
         dni = np.divide(beam, cosine, out=np.zeros_like(beam), where=cosine > 0.02).clip(0, 1400)
-        members.append(base.loc[keep].assign(ghi=beam + diffuse[positions], dni=dni, dhi=diffuse[positions]))
+        members.append(base.loc[keep].assign(ghi=beam + diffuse[positions], dni=dni, dhi=diffuse[positions]).dropna())
+    archive_values = radiation[:, :, enough]
     raw = {"source": BASE, "grid": grid_id, "cell": cell, "run": run.isoformat(),
            "hour_start": [stamp.isoformat() for stamp in good_hours], "incomplete": not bool(complete.all()),
-           "fields": list(FIELDS), "irradiance_w_m2": radiation[:, :, complete].tolist()}
+           "fields": list(FIELDS), "irradiance_w_m2": np.where(np.isfinite(archive_values), archive_values, None).tolist()}
     return members, raw, run

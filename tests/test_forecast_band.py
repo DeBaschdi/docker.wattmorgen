@@ -97,8 +97,9 @@ class ForecastBandTest(unittest.TestCase):
         fields = data_sources.VARS.split(",")
         block = {"time": [int((now + pd.Timedelta(hours=hour)).timestamp()) for hour in (1, 2)]}
         for field in fields:
-            for index in ("", "_member01"):
-                block[field + index] = [100., 110.]
+            for index in range(51):
+                suffix = f"_member{index:02d}" if index else ""
+                block[field + suffix] = [100., 110.]
         scopes = [*service.STRING_IDS, "gesamt"]
         points = pd.DataFrame(250., index=pd.DatetimeIndex([now]), columns=scopes)
         band = EnsembleBand("ecmwf_ifs025_ensemble", 60, now, 2, lower=points, upper=points, mean=points)
@@ -109,7 +110,7 @@ class ForecastBandTest(unittest.TestCase):
               patch.object(forecast_band, "ensemble_range", return_value=band),
               patch.object(forecast_band.audit, "archive")):
             self.assertEqual(forecast_band.refresh(now, {"published":"test"}), {"ifs025":band})
-            self.assertEqual(forecast_band.refresh(now, {"published":"test"}), {})
+            self.assertIs(forecast_band.refresh(now, {"published":"test"})["ifs025"], band)
         self.assertEqual(fetch.call_count, 1)
         self.assertEqual(fetch.call_args.args[1]["models"], "ecmwf_ifs025_ensemble")
 
@@ -132,6 +133,7 @@ class ForecastBandTest(unittest.TestCase):
         with patch.dict(service.FORECAST, weather_model="auto", weather_step=15):
             with (patch.object(service, "write") as write,
                   patch.object(service, "daily_curve_points", return_value=[]),
+                  patch.object(service, "stale_bound_points", return_value=[]),
                   patch.object(service, "point_basis", return_value=None),
                   patch.object(service.audit, "archive_forecast")):
                 service.publish_forecast(now, (weather, baseline, now, "", ""), pd.DataFrame(), {},
@@ -201,6 +203,7 @@ class ForecastBandTest(unittest.TestCase):
             with (patch.dict(service.FORECAST, weather_model="auto", weather_step=15),
                   patch.object(service, "write", side_effect=capture),
                   patch.object(service, "daily_curve_points", return_value=[]),
+                  patch.object(service, "stale_bound_points", return_value=[]),
                   patch.object(service, "point_basis", return_value=None),
                   patch.object(service.audit, "archive_forecast")):
                 service.publish_forecast(now, (weather, baseline, now, "", ""), pd.DataFrame(), {},
@@ -270,6 +273,7 @@ class ForecastBandTest(unittest.TestCase):
               patch("forecast_band.predict", side_effect=modeled_power),
               patch.object(service, "predict", side_effect=modeled_power),
               patch.object(service, "daily_curve_points", return_value=[]),
+              patch.object(service, "stale_bound_points", return_value=[]),
               patch.object(service, "point_basis", return_value=None),
               patch.object(service.audit, "archive_forecast")):
             band = ensemble_range(members, MODELS["d2"].ensemble.name, 15, now, profile, 10)

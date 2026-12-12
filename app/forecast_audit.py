@@ -24,9 +24,10 @@ import sqlite3
 
 import pandas as pd
 
+from audit_privacy import ARCHIVE_NAME, checkpoint_plant, encoded, migrate_checkpoints
 from data_sources import APP, CFG, STATE, STRINGS, TZ, actual, frame, get_json, time_filter
 
-ARCHIVE = STATE / "prognose-audit.sqlite3"
+ARCHIVE = STATE / ARCHIVE_NAME
 RETENTION_DAYS = 90
 SATELLITE_RADIATION_API = "https://satellite-api.open-meteo.com/v1/archive"
 SATELLITE_RADIATION_MODEL = "dwd_sis_europe_africa_v4"
@@ -76,11 +77,7 @@ def initialize():
                 detail TEXT
             );
         """)
-
-
-def encoded(value):
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
-                      separators=(",", ":")).encode()
+    migrate_checkpoints(ARCHIVE)
 
 
 def archive(kind, key, stamp, document, start=None, end=None, status="ok"):
@@ -123,9 +120,9 @@ def data_table(data):
 def model_checkpoint(shade, stamp):
     files = ("settings.py", "data_sources.py", "pv_model.py",
              "service.py", "forecast_band.py", "outputs.py", "output_config.py", "shade_profile.py", "start_profile.py", "shade_settings.py", "station_weather.py", "satellite_weather.py", "beam_shade.py", "forecast_audit.py", "requirements.lock")
-    files += ("ruc_ensemble.py", "weather_schedule.py", *(path.relative_to(APP).as_posix()
+    files += ("ruc_ensemble.py", "weather_schedule.py", "audit_privacy.py", *(path.relative_to(APP).as_posix()
                for path in sorted((APP / "weather_models").glob("*.py"))))
-    document = {"plant": CFG, "shadow_profile": shade,
+    document = {"plant": checkpoint_plant(CFG), "shadow_profile": shade,
                 "implementation": {file: (APP / file).read_text(encoding="utf-8") for file in files}}
     key = hashlib.sha256(encoded(document)).hexdigest()
     with connection() as conn:
@@ -267,6 +264,7 @@ if __name__ == "__main__":
     parser.add_argument("--date",help="Lokales Abrufdatum im Format JJJJ-MM-TT")
     parser.add_argument("--verify",action="store_true",help="Prüfsummen und Prognoseverweise für den Tag prüfen")
     args = parser.parse_args()
+    migrate_checkpoints(ARCHIVE)
     if args.verify:
         day = pd.Timestamp(args.date,tz=TZ) if args.date else now_utc().tz_convert(TZ).normalize()
         print(json.dumps(verify_archive(day,day+pd.DateOffset(days=1)),ensure_ascii=False,indent=2))

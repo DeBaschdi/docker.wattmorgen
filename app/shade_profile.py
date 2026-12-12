@@ -22,9 +22,9 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import PchipInterpolator
 
-from shade_settings import annual_day
+from shade_settings import annual_day, compatible_training_entries
 from beam_shade import transmission_at
-from start_profile import MINUTES_PER_QUARTER, physical_components, thermal_factor
+from start_profile import MINUTES_PER_QUARTER, limit_inverter_power, physical_components, thermal_factor
 
 MINUTES = 1440
 MONTH_STARTS = np.array([0,31,60,91,121,152,182,213,244,274,305,335])
@@ -141,7 +141,7 @@ def period_points(periods):
 
 
 def model_entries(config, profile):
-    learned = profile.get("strings", {})
+    learned = compatible_training_entries(profile, config)
     return {source["id"]: {**learned.get(source["id"], {}),
                            "geometry": source.get("geometry"),
                            "temperature_normalized": profile.get("temperature_reference_c") == 25}
@@ -198,10 +198,10 @@ def weather_power(value, clear_beam, clear_diffuse, beam, diffuse, *, direct_sur
 def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
-    clear_beam, clear_diffuse = physical_components(sun, position, roofs)
+    clear_beam, clear_diffuse = physical_components(sun, position, roofs, clip_inverter=False)
     calculated = clear_beam + clear_diffuse
     if weather is not None:
-        beam, diffuse = physical_components(sun, position, roofs, weather)
+        beam, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
 
     clear, expected, learned, manual = {}, {}, {}, {}
     for scope, model in models.items():
@@ -220,7 +220,7 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         value = base
         if correction or recurring:
             def at_anchors(anchor_sun):
-                anchor_beam, anchor_diffuse = physical_components(anchor_sun, position, roofs)
+                anchor_beam, anchor_diffuse = physical_components(anchor_sun, position, roofs, clip_inverter=False)
                 watts = (anchor_beam+anchor_diffuse).get(scope)
                 support = learned_fraction(anchor_sun, model, position, timezone)
                 legacy_anchor = baseline(anchor_sun, model, position, timezone, watts, support)
@@ -255,8 +255,12 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                                                 clear_diffuse[scope], beam[scope], diffuse[scope], direct_surplus=True)
                 estimate = estimate.where(~changed, manual_estimate)
             expected[scope] = estimate
-    return tuple(pd.DataFrame(values, index=sun.index) for values in (
-        clear, expected if weather is not None else clear, learned, manual))
+    clear = limit_inverter_power(pd.DataFrame(clear, index=sun.index), roofs)
+    if weather is not None:
+        expected = limit_inverter_power(pd.DataFrame(expected, index=sun.index), roofs)
+    else:
+        expected = clear
+    return clear, expected, pd.DataFrame(learned, index=sun.index), pd.DataFrame(manual, index=sun.index)
 
 
 def preview(profile, config, scope, day, points, periods=None):
@@ -282,9 +286,12 @@ def preview(profile, config, scope, day, points, periods=None):
         night = (anchor_sun["elevation"] <= earliest).to_numpy()
         if any(is_night and point["w"] > 0 for is_night, point in zip(night, points)):
             raise ValueError("Außerhalb der Dämmerung gilt 0 W.")
-    base, _, _, _ = power_curves(sun, models, position, timezone)
-    corrected, _, learned, manual = power_curves(
-        sun, models, position, timezone, {scope: {day.strftime("%m-%d"): points}}, periods={scope: periods or []})
+    other_overrides = {key: value for key, value in config.get("shade_overrides", {}).items() if key != scope}
+    other_periods = {key: value for key, value in config.get("shade_periods", {}).items() if key != scope}
+    base, _, _, _ = power_curves(sun, models, position, timezone, other_overrides, periods=other_periods)
+    overrides = {**other_overrides, scope: {day.strftime("%m-%d"): points}}
+    recurring = {**other_periods, scope: periods or []}
+    corrected, _, learned, manual = power_curves(sun, models, position, timezone, overrides, periods=recurring)
     local_times = times.tz_convert(timezone)
     return [[timestamp.strftime("%H:%M"), round(a, 1), round(b, 1), round(c, 1), round(d, 1)]
             for timestamp, a, b, c, d in zip(

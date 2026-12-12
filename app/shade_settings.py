@@ -34,6 +34,44 @@ def training_signature(config):
     return signature
 
 
+def training_source_signatures(config):
+    """Match learned watts to the site, string geometry and measurements used to fit them."""
+    site = {name: config.get(name) for name in
+            ("latitude", "longitude", "elevation_m", "timezone", "train_from", "training_station")}
+    site["use_training_weather"] = config.get("use_training_weather", True)
+    return {
+        source["id"]: hashlib.sha256(json.dumps(
+            [site, {key: value for key, value in source.items() if key != "name"}],
+            sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        for source in config["strings"] if "db" in source
+    }
+
+
+def compatible_training_entries(profile, config):
+    learned = profile.get("strings", {})
+    if not learned:
+        return {}
+    if "training_sources" in profile:
+        previous_sources = profile["training_sources"]
+        if not isinstance(previous_sources, dict):
+            return {}
+        signatures = training_source_signatures(config)
+        return {scope: entry for scope, entry in learned.items()
+                if scope in signatures and previous_sources.get(scope) == signatures[scope]}
+    # Older profiles use a geometry signature and the site directory identifies
+    # their source and location. The setup service copies only matching sources.
+    previous = profile.get("training_signature")
+    if not isinstance(previous, dict):
+        return learned if "profile_version" not in profile else {}
+    current = training_signature(config)
+    geometry = previous.get("geometry")
+    if (not isinstance(geometry, dict) or previous.get("station") != current["station"]
+            or previous.get("use_training_weather", True) != current.get("use_training_weather", True)):
+        return {}
+    return {scope: entry for scope, entry in learned.items()
+            if scope in current["geometry"] and geometry.get(scope) == current["geometry"][scope]}
+
+
 def read_profile(path):
     try:
         profile = json.loads(path.read_text(encoding="utf-8"))
@@ -44,10 +82,13 @@ def read_profile(path):
 
 
 def profile_needs_training(profile, config):
-    return any("db" in row for row in config["strings"]) and (
-        not profile.get("strings") or profile.get("retrain_after_change")
-        or profile.get("profile_version") != PROFILE_VERSION
-        or profile.get("training_signature") != training_signature(config))
+    if not any("db" in row for row in config["strings"]):
+        return False
+    if (not profile.get("strings") or profile.get("retrain_after_change")
+            or profile.get("profile_version") != PROFILE_VERSION
+            or profile.get("training_signature") != training_signature(config)):
+        return True
+    return "training_sources" in profile and bool(profile["strings"].keys() - compatible_training_entries(profile, config))
 
 
 def site_directory(config, *, include_geometry=False):

@@ -34,9 +34,10 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from audit_privacy import migrate_site_archives
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, private_identifiers, remember_credentials
 from setup_access import SetupAccess, secret
-from mqtt_output import check_connection as check_mqtt_connection, normalize_mqtt
+from mqtt_output import check_connection as check_mqtt_connection, mqtt_identity, normalize_mqtt, retire_retained
 from mqtt_templates import mqtt_template
 from mqtt_topics import mqtt_topics
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
@@ -95,8 +96,49 @@ def save_config(config, path=CONFIG, *, indent=2):
         temporary.unlink(missing_ok=True)
 
 
+CONFIG_CORRUPT = "Gespeicherte Konfiguration ist beschädigt. Prüfe die Einstellungen und speichere sie erneut."
+CONFIG_UNREADABLE = "Gespeicherte Konfiguration konnte nicht gelesen werden."
+
+
+def read_configuration():
+    try:
+        data = json.loads(CONFIG.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        raise ValueError(CONFIG_CORRUPT) from None
+    if not isinstance(data, dict):
+        raise ValueError(CONFIG_CORRUPT)
+    return data
+
+
+def configuration_error():
+    try:
+        read_configuration()
+    except ValueError:
+        return CONFIG_CORRUPT
+    except OSError:
+        return CONFIG_UNREADABLE
+    return None
+
+
 def stored():
-    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
+    try:
+        return read_configuration()
+    except (OSError, ValueError):
+        return {}
+
+
+def preserve_damaged_configuration():
+    backup = CONFIG.with_name(f"{CONFIG.name}.invalid-{uuid4().hex}")
+    with tempfile.NamedTemporaryFile(mode="wb", dir=CONFIG.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        temporary.write_bytes(CONFIG.read_bytes())
+        temporary.replace(backup)
+    finally:
+        temporary.unlink(missing_ok=True)
+    EVENTS.warning("Beschädigte Konfiguration für die Wiederherstellung gesichert.", extra={"operation":"setup"})
 
 
 def reusable_profile(config, previous=None):
@@ -125,12 +167,62 @@ def reusable_profile(config, previous=None):
             "eligible_end": {}, "candidate_end": {}}, True
 
 
+def mqtt_retirements_path():
+    return CONFIG.with_name(".mqtt-retirements.json")
+
+
+def mqtt_retirements():
+    path = mqtt_retirements_path()
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+
+def queue_mqtt_retirement(previous, updated):
+    old = previous["mqtt"] if previous is not None else {}
+    if mqtt_identity(old) is None or mqtt_identity(old) == mqtt_identity(updated["mqtt"]):
+        return
+    jobs = mqtt_retirements()
+    jobs = [job for job in jobs if mqtt_identity(job["mqtt"]) != mqtt_identity(old)]
+    jobs.append({"mqtt":old,"scopes":["gesamt", *[row["id"] for row in previous["strings"]]]})
+    save_config(jobs, mqtt_retirements_path())
+
+
+def retry_mqtt_retirement():
+    # Keep configuration changes and the decision about active topic ownership ordered.
+    with SAVE_LOCK:
+        jobs = mqtt_retirements()
+        if not jobs:
+            return
+        active = mqtt_identity(load()["mqtt"])
+        pending = []
+        for job in jobs:
+            old = mqtt_identity(job["mqtt"])
+            if old == active:
+                continue
+            try:
+                count = retire_retained(job["mqtt"], job["scopes"], values=not active or old[:2] != active[:2])
+            except (OSError, ValueError, RuntimeError) as error:
+                pending.append(job)
+                EVENTS.warning("Alter MQTT-Ausgang bleibt zur Bereinigung vorgemerkt: %s", error,
+                               extra={"operation":"mqtt/retire"})
+            else:
+                EVENTS.info("Alten MQTT-Ausgang bereinigt · %s Nachrichten", count, extra={"operation":"mqtt/retire"})
+        if pending:
+            save_config(pending, mqtt_retirements_path())
+        else:
+            mqtt_retirements_path().unlink(missing_ok=True)
+
+
 def apply_configuration(config):
     global pending_save
     with SAVE_LOCK:
-        old = stored()
+        damaged = False
         try:
-            previous = normalize(old) if CONFIG.is_file() else None
+            old = read_configuration()
+        except ValueError:
+            old = {}
+            damaged = True
+        try:
+            previous = normalize(old) if CONFIG.is_file() and not damaged else None
         except (ValueError, TypeError, KeyError):
             previous = None
         for key in ("shade_overrides", "shade_periods"):
@@ -145,6 +237,9 @@ def apply_configuration(config):
         if migrate:
             save_config(retained, shade_profile_path(site_directory(config), config), indent=None)
         needs_training = profile_needs_training(retained, config)
+        if damaged:
+            preserve_damaged_configuration()
+        queue_mqtt_retirement(previous, config)
         save_config(config, CONFIG)
         pending_save = config if needs_training else None
         return {"changed": True, "training": "queued" if needs_training else
@@ -239,12 +334,31 @@ def training_state():
     return None
 
 
+def forecast_status():
+    current = active_worker
+    if current is None:
+        return {"ready":False, "last_forecast":None}
+    directory, pid, started, _, _ = current
+    try:
+        heartbeat = json.loads((directory / "forecast-status.json").read_text(encoding="utf-8"))
+        fresh = heartbeat.get("pid") == pid and started <= heartbeat["heartbeat"] <= time.time()
+        fresh = fresh and time.time() - heartbeat["heartbeat"] <= 300
+        published = heartbeat.get("last_forecast") if fresh else None
+        weather_through = heartbeat.get("weather_through")
+        has_output = published is not None and weather_through is not None and weather_through > time.time()
+        return {"ready":bool(fresh and has_output), "last_forecast":published}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {"ready":False, "last_forecast":None}
+
+
 def worker():
     global active_worker, pending_save
     previous=None
     process=None
     last_start=0
     last_prune=0
+    last_mqtt_retirement=0
+    retirement=None
     try:
         while not STOP.wait(1):
             if DEBUG is not None and time.monotonic() - last_prune >= 3600:
@@ -263,6 +377,12 @@ def worker():
                                extra={"operation":"service"})
                 process = None
                 active_worker = None
+                state.update(message="Prognosedienst wird neu gestartet", can_train=False)
+            if (config == previous and (retirement is None or not retirement.is_alive())
+                    and time.monotonic() - last_mqtt_retirement >= 30):
+                retirement = threading.Thread(target=retry_mqtt_retirement,daemon=True)
+                retirement.start()
+                last_mqtt_retirement = time.monotonic()
             if config==previous and process is not None and process.poll() is None:
                 continue
             if config==previous and time.monotonic()-last_start<30:
@@ -299,7 +419,7 @@ def worker():
             except (OSError,ValueError) as error:
                 process=None
                 active_worker=None
-                state["message"]="Prognosedienst wartet auf InfluxDB: "+str(error)
+                state.update(message="Prognosedienst wartet auf InfluxDB: "+str(error), can_train=False)
                 EVENTS.warning("%s · erneuter Versuch nach 30 s", state["message"], extra={"operation":"service"})
     finally:
         if process is not None and process.poll() is None:
@@ -351,6 +471,11 @@ class Setup(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if self.path == "/healthz" and self.client_address[0] in ("127.0.0.1", "::1"):
+            configured = CONFIG.is_file()
+            ready = forecast_status()["ready"]
+            self.send(200 if not configured or ready else 503, {"ready":ready,"configured":configured})
+            return
         if not self.authorized():
             return
         if self.path=="/":
@@ -369,7 +494,7 @@ class Setup(BaseHTTPRequestHandler):
         elif self.path=="/api/schema":
             self.send(200,metadata())
         elif self.path=="/api/weather-models":
-            self.send(200,{**catalog(), "configured": CONFIG.is_file()})
+            self.send(200, {**catalog(), "configured": CONFIG.is_file() and configuration_error() is None})
         elif urlsplit(self.path).path in ("/api/debug-log", "/api/debug-log/download"):
             try:
                 self.debug_get()
@@ -378,7 +503,11 @@ class Setup(BaseHTTPRequestHandler):
         elif self.path=="/api/status":
             current = active_worker
             queued = bool(current and pending_training(current[0]))
-            self.send(200,{**state,"version":VERSION,"training":training_state(),"retraining":queued})
+            current_state = dict(state)
+            if error := configuration_error():
+                current_state.update(message=error, can_train=False)
+            self.send(200,{**current_state,"version":VERSION,"training":training_state(),"retraining":queued,
+                           "forecast":forecast_status()})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
 
@@ -571,10 +700,20 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200,{"dashboard":dashboard,"queries":queries,"lines":export_preview(config)})
                 return
             if self.path=="/api/output-test":
-                link,db,retention,_=destination(config)
-                known=prepare_destination(config,custom=True)
-                write_points(link,db,retention,[Point("pv_output_test",{},{"ok":1},int(time.time()))],timeout=8)
-                self.send(200,{"database":db,"retention":retention,"existing_duration":known.get("duration") if known else None})
+                targets = []
+                for custom in ([False, True] if config["export"]["mode"] == "custom" else [False]):
+                    link,db,retention,_ = destination(config,custom=custom)
+                    result = {"database":db,"retention":retention,"custom":custom}
+                    try:
+                        known = prepare_destination(config,custom=custom)
+                        write_points(link,db,retention,[Point("pv_output_test",{},{"ok":1},int(time.time()))],timeout=8)
+                        result["existing_duration"] = known.get("duration") if known else None
+                    except (OSError, ValueError, RuntimeError) as error:
+                        result["error"] = str(error)
+                        EVENTS.warning("Schreibtest %s fehlgeschlagen: %s", "Zusatzexport" if custom else "Standardausgabe",
+                                       error, extra={"operation":"/api/output-test"})
+                    targets.append(result)
+                self.send(200, {**targets[0], "targets":targets})
                 return
             grid = config["forecast_weather_grid"]
             forecast = config["forecast"]
@@ -626,7 +765,9 @@ if __name__=="__main__":
     ROOT.mkdir(parents=True,exist_ok=True)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
-        DEBUG = configure_debug(ROOT / "debug-log.sqlite3", [*credentials(stored()), secret("PV_SETUP_PASSWORD")])
+        current = stored()
+        DEBUG = configure_debug(ROOT / "debug-log.sqlite3", [*credentials(current), secret("PV_SETUP_PASSWORD")],
+                                identifiers=private_identifiers(current))
     except (OSError, sqlite3.Error):
         logging.exception("Debug-Protokoll konnte nicht geöffnet werden")
     EVENTS.info("Wattmorgen %s gestartet", VERSION, extra={"operation":"setup"})
@@ -638,7 +779,14 @@ if __name__=="__main__":
         f"{'=' * 68}\n",
         flush=True,
     )
-    backend=threading.Thread(target=worker,daemon=True)
+    if error := configuration_error():
+        EVENTS.error("%s", error, extra={"operation":"setup"})
+
+    def start_worker():
+        migrate_site_archives(ROOT)
+        worker()
+
+    backend=threading.Thread(target=start_worker,daemon=True)
     backend.start()
     server=ThreadingHTTPServer(("0.0.0.0",PORT),Setup)
     def shutdown(*_):
