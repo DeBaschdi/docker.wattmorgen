@@ -99,6 +99,10 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 #training-stage-progress{accent-color:#6eb7ef}
 #training-stage-detail{margin:10px 0 14px}
 #training-stage-detail p{margin:5px 0}
+.training-queue-days{margin:7px 0 0;padding:0;list-style:none}
+.training-queue-days li{display:flex;flex-wrap:wrap;gap:3px 12px;padding:7px 0}
+.training-queue-days li+li{border-top:1px solid var(--line)}
+.training-queue-days span{min-width:0;overflow-wrap:anywhere}
 #training-box[data-state=error]{color:var(--danger)}
 #shade-status[data-state=error]{color:var(--danger)}#shade-status:not([data-state=error]){color:var(--accent)}
 .brand{margin:0 0 10px}
@@ -361,6 +365,10 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <p class="muted note" id="training-stage-source"></p>
 </div>
 <p id="training-request-feedback" class="muted note" role="status" hidden></p>
+<details id="training-queue" class="advanced" hidden>
+<summary>Ausstehende Trainingsprüfungen</summary>
+<ul id="training-queue-days" class="training-queue-days"></ul>
+</details>
 <p class="muted note">Das Training verwendet die gespeicherten Einstellungen und übernimmt manuelle Schattenkorrekturen.</p>
 <div id="training-source-note">
 <p class="muted note">Ordne mindestens einem PV-String eine Messreihe zu und speichere die Einstellungen, um ein Training zu starten.</p>
@@ -2009,6 +2017,7 @@ async function submit(path) {
       const saved=await api("config");
       previewForecast.setConfig(saved);
       trainingDefaultOffer.hidden=!saved.training_default_offer;
+      trainingQueueTimezone=saved.timezone || "UTC";
       savedWeatherKey=weatherKey(saved);
       loadTerrainHorizon(saved.terrain_horizon);
       document.querySelector("#first-setup").hidden = true;
@@ -2059,6 +2068,36 @@ function showTrainingStage(stage) {
   stageSource.hidden=!stage.source;
   if (stage.source) uiMessage(stageSource,()=>uiText("Daten")+" · "+stage.source.split(" · ").map(uiText).join(" · "));
 }
+const trainingQueue=document.querySelector("#training-queue");
+const trainingQueueDays=document.querySelector("#training-queue-days");
+let trainingQueueSnapshot, trainingQueueTimezone="UTC";
+
+function showTrainingQueue(records) {
+  trainingQueue.hidden=!records?.length;
+  const snapshot=JSON.stringify([trainingQueueTimezone, records || []]);
+  if (snapshot===trainingQueueSnapshot) return;
+  trainingQueueSnapshot=snapshot;
+  trainingQueueDays.replaceChildren(...(records || []).map(record=>{
+    const row=document.createElement("li"), day=document.createElement("strong"), detail=document.createElement("span");
+    detail.className="muted";
+    uiMessage(day,()=>stationDate(record.day));
+    uiMessage(detail,()=>{
+      const values=[uiText("Wartet auf erneute Prüfung")];
+      if (record.attempts) values.push(uiText("Versuche")+" "+record.attempts.toLocaleString(setupLanguage));
+      if (record.windows===0) values.push(uiText("Keine bestätigten Sonnenfenster"));
+      else if (record.windows) values.push(uiText("Bestätigte Viertelstunden")+" "+record.windows.toLocaleString(setupLanguage));
+      if (record.retry_at) {
+        const next=new Date(record.retry_at).toLocaleString(setupLanguage==="de"?"de-DE":"en-GB",
+          {timeZone:trainingQueueTimezone,dateStyle:"short",timeStyle:"short"});
+        values.push(uiText("Nächste Prüfung")+" "+next);
+      }
+      return values.join(" · ");
+    });
+    row.append(day,detail);
+    return row;
+  }));
+}
+
 const shadeSave=document.querySelector("#shade-save");
 const shadeAdd=document.querySelector("#shade-add");
 const shadePeriods=document.querySelector("#shade-periods");
@@ -2389,6 +2428,7 @@ async function status() {
     shadeTrainingProgress.hidden=!running;
     shadeTrainingProgress.value=training?.percent??0;
     showTrainingStage(running ? training.stage : null);
+    showTrainingQueue(update.queue);
     if (training || queued) {
       box.dataset.state=queued?"queued":training.status;
       const progress=document.querySelector("#training-progress");
@@ -2797,6 +2837,7 @@ async function initialize() {
   savedWeatherKey=catalog.configured?weatherKey(data):null;
   document.querySelector("#first-setup").hidden = catalog.configured;
   trainingDefaultOffer.hidden=!data.training_default_offer;
+  trainingQueueTimezone=data.timezone || "UTC";
   schema=configSchema;
   weatherCatalog=catalog;
   automaticWeatherChoice=!catalog.configured;

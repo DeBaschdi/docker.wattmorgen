@@ -18,9 +18,11 @@
 
 """Exercise solar training evidence without a live weather service."""
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
+import pv_model
 from solar_training_windows import direct_exposure, sunny_intervals
 
 
@@ -41,6 +43,17 @@ class ClearSky:
 
     def get_clearsky(self, index, solar_position=None):
         return pd.DataFrame({"ghi": 600., "dni": 800.}, index=index)
+
+
+def select_readings(rows, position, plans, observations=None, reference=1000.):
+    # Exercise the production selection with a fixed historical reference so
+    # a measurement cannot corroborate the same fixture through the PV envelope.
+    specs = [{"id": name, "geometry": {**roof, "kwp": 5.}} for name, roof in plans.items()]
+    history = pd.DataFrame(reference, index=rows.index, columns=list(plans))
+    with (patch.multiple(pv_model, STRINGS=specs, MEASURED=specs, STRING_IDS=list(plans),
+                         POSITION=position, CFG={}, TZ="UTC"),
+          patch.object(pv_model, "local_reference", return_value=history)):
+        return pv_model.training_selection(rows, None, observations)
 
 
 class SunnyWindowTest(unittest.TestCase):
@@ -118,6 +131,102 @@ class SunnyWindowTest(unittest.TestCase):
         sun = self.position.get_solarposition(pd.DatetimeIndex([when_sunny]))
         exposure = direct_exposure(sun, self.position, {"a": EAST, "b": EAST}, trusted)
         self.assertTrue(exposure.all(axis=None))
+
+    def test_exact_pv_boundaries_accept_contiguous_coverage(self):
+        time = self.morning[12]
+        trusted = sunny_intervals(self.weather(), self.position).iloc[:2]
+        first = time + pd.Timedelta(minutes=2, seconds=30)
+        last = time + pd.Timedelta(minutes=7, seconds=30)
+        second = pd.Timedelta(seconds=1)
+        samples = pd.DatetimeIndex([first-second, first, last, last+second])
+        admitted = direct_exposure(self.position.get_solarposition(samples), self.position,
+                                  self.roofs, trusted, span=pd.Timedelta(minutes=15))
+        self.assertEqual(admitted.east.tolist(), [False, True, True, False])
+
+    def test_sun_after_a_cloud_keeps_only_the_correctly_oriented_roof(self):
+        morning = self.weather()
+        evening = morning.set_axis(morning.index + pd.Timedelta(hours=8))
+        weather = pd.concat([morning, evening])
+        evidence = sunny_intervals(weather, self.position)
+        morning_time, evening_time = morning.index[13], evening.index[13]
+        time = pd.DatetimeIndex([morning_time, evening_time])
+        sun = self.position.get_solarposition(time)
+        sun.loc[evening_time, "azimuth"] = 270
+        admitted = direct_exposure(sun, self.position, self.roofs, evidence, span=pd.Timedelta(minutes=15))
+        self.assertEqual(admitted.east.tolist(), [True, False])
+        self.assertEqual(admitted.west.tolist(), [False, True])
+        self.assertNotIn(morning.index[3], evidence.index)
+        self.assertNotIn(evening.index[3], evidence.index)
+
+    def test_duplicate_weather_rows_cannot_supply_a_sunny_interval_twice(self):
+        source = self.weather()
+        duplicate = source.iloc[[14]].assign(source="second")
+        evidence = sunny_intervals(pd.concat([source, duplicate]), self.position)
+        pd.testing.assert_index_equal(evidence.index, self.morning[[12, 16]])
+
+    def test_low_sun_has_to_clear_the_terrain_in_its_actual_direction(self):
+        horizon = {"points":[[0, 0], [90, 13], [180, 0], [270, 4]]}
+        position = ClearSky(elevation=9)
+        times = self.morning[[12, 13]]
+        sun = position.get_solarposition(times)
+        sun.loc[times[1], "azimuth"] = 270
+        observations = pd.DataFrame({"dni":640., "duration":10}, index=times)
+        clear = direct_exposure(sun, position, self.roofs, observations)
+        masked = direct_exposure(sun, position, self.roofs, observations, terrain_horizon=horizon)
+        self.assertEqual(clear.east.tolist(), [True, False])
+        self.assertEqual(clear.west.tolist(), [False, True])
+        self.assertEqual(masked.east.tolist(), [False, False])
+        self.assertEqual(masked.west.tolist(), [False, True])
+
+    def test_short_independent_window_adds_qualifying_quarters_for_small_arrays(self):
+        # The confirmed sun covers only two PV quarters, below the old
+        # three-quarter requirement, and the readings sit near local shade.
+        weather = self.weather().assign(temp=13., wind=2.)
+        weather.loc[self.morning[16:18], ["ghi", "dhi"]] = (190., 155.)
+        times = pd.date_range("2026-05-19T08:37:30Z", periods=8, freq="15min")
+        configure = (
+            ({"east": EAST}, {"east": (500., 15)}, {"east": [2, 3]}),
+            ({"east": EAST, "east2": {"tilt":54, "azimuth":97}},
+             {"east": (500., 15), "east2": (550., 15)}, {"east": [2, 3], "east2": [2, 3]}),
+            (self.roofs, {"east": (500., 15), "west": (500., 15)}, {"east": [2, 3], "west": []}),
+            (self.roofs, {"east": (500., 15), "west": (float("nan"), 0)}, {"east": [2, 3], "west": []}),
+        )
+        for plans, values, supported in configure:
+            with self.subTest(plans=plans, values=values):
+                columns = {key: power for key,(power,_) in values.items()}
+                columns.update({f"count_{key}": count for key,(_,count) in values.items()})
+                rows = pd.DataFrame(columns,index=times)
+                _, _, selected, candidates, _, _ = select_readings(rows, self.position, plans, weather)
+                for key, positions in supported.items():
+                    pd.testing.assert_index_equal(selected.index[selected[key]], times[positions])
+                    # The verified 15-minute sections enter both training paths.
+                    self.assertTrue(candidates.loc[times[positions], key].all())
+
+    def test_cooriented_moderate_power_cannot_create_two_clear_sky_votes(self):
+        times = pd.date_range("2026-05-19T11:07:30Z", periods=6, freq="15min")
+        rows = pd.DataFrame({"east":900., "sibling":890., "count_east":15, "count_sibling":15}, index=times)
+        position = ClearSky(azimuth=180)
+        _, _, selected, _, _, _ = select_readings(rows, position, {"east":EAST, "sibling":EAST})
+        self.assertFalse(selected.any(axis=None))
+        _, _, selected, _, _, _ = select_readings(rows, position, {"east":EAST, "sibling":WEST})
+        self.assertTrue(selected.all(axis=None))
+
+    def test_history_quarantine_wins_over_independent_sunshine(self):
+        weather_times = pd.date_range("2026-05-19T06:02:30Z", periods=100, freq="5min")
+        weather = pd.DataFrame({"ghi":550., "dhi":80., "temp":13., "wind":2., "duration":5,
+                                "source":"satellite"},index=weather_times)
+        times = pd.date_range("2026-05-19T06:07:30Z", periods=26, freq="15min")
+        power = [400.+95*i for i in range(len(times))]
+        rows = pd.DataFrame({"east":power, "west":power, "count_east":15, "count_west":15},index=times)
+        cleaned, history, selected, candidates, valid, evidence = select_readings(
+            rows, self.position, self.roofs, weather, reference=4000.)
+        self.assertFalse(evidence.empty)
+        self.assertFalse(selected.any(axis=None))
+        self.assertFalse(candidates.any(axis=None))
+        self.assertFalse(valid.any(axis=None))
+        self.assertTrue(cleaned[["east","west"]].isna().all(axis=None))
+        self.assertTrue(rows[["east","west"]].notna().all(axis=None))
+        self.assertEqual(history.events[0]["reason"], "duplicate_power")
 
 
 if __name__ == "__main__":

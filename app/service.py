@@ -17,6 +17,8 @@
 
 """Issue and score PV predictions against the five SMA strings."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from functools import lru_cache
 import json
 import logging
 import os
@@ -36,8 +38,9 @@ from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_js
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
                            FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
                            OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
-from pv_model import STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
-from shade_settings import compatible_training_entries, pending_training, profile_needs_training
+from pv_model import POSITION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
+from shade_schedule import TrainingSchedule, read_training_schedule
+from shade_settings import compatible_training_entries, pending_training, profile_needs_training, training_source_signatures
 from start_profile import limit_inverter_power
 import forecast_audit as audit
 import forecast_band
@@ -555,6 +558,51 @@ def report_mqtt_status(publisher, now, weather, last_published, training_pending
                             training_status=status, training_percent=percent, live_measurement=live)
 
 
+@lru_cache(maxsize=4)
+def training_day_span(day):
+    first, following = (
+        pd.Timestamp(date).tz_localize(TZ, ambiguous=True, nonexistent="shift_forward").tz_convert("UTC")
+        for date in (day, day + timedelta(days=1)))
+    # pvlib determines the calendar day in the location of the input times.
+    noon = pd.Timestamp(f"{day} 12:00", tz=TZ)
+    sunset = POSITION.get_sun_rise_set_transit(pd.DatetimeIndex([noon]))["sunset"].iloc[0]
+    if pd.isna(sunset):
+        return following, (first, following)
+    sunset = sunset.tz_convert("UTC")
+    stop = min(following, sunset.ceil("15min"))
+    return sunset + pd.Timedelta(hours=1), (first, stop)
+
+
+def finished_day(now):
+    day = now.tz_convert(TZ).date()
+    ready, span = training_day_span(day)
+    while now < ready:
+        day -= timedelta(days=1)
+        ready, span = training_day_span(day)
+    return day, span
+
+
+def run_training(job, span):
+    ready = {}
+
+    def report(complete):
+        nonlocal ready
+        ready = complete
+
+    checks = tuple(training_day_span(day)[1] for day in job.days)
+    result = train(job.force, day=span, checks=checks, report=report)
+    return result, {day: ready.get(day, (False, None)) for day in job.days}
+
+
+def save_training_state(path, payload):
+    try:
+        atomic_json(path, payload)
+    except OSError:
+        logging.exception("Trainingsstatus konnte nicht gespeichert werden · %s", path.name)
+        return False
+    return True
+
+
 def supervise(publisher=None):
     local_audit = None
     if os.getenv("PV_LOCAL_AUDIT"):
@@ -578,8 +626,10 @@ def supervise(publisher=None):
     last_had_live_sample = None
     last_clear = None
     scored_minutes = set()
-    last_training = None if needs_training else pd.Timestamp(profile["published"]).tz_convert(TZ).date()
-    requested_training = None
+    schedule_path = STATE / "training-schedule.json"
+    schedule = TrainingSchedule(TZ, read_training_schedule(schedule_path), basis=training_source_signatures(CFG))
+    running_training = None
+    queue_slot = None
     with ThreadPoolExecutor(max_workers=6) as executor:
         while not STOP.is_set():
             now, clock = pd.Timestamp.now(tz="UTC"), time.monotonic()
@@ -605,15 +655,10 @@ def supervise(publisher=None):
                 methods["dwd_comparison"] = (60, refresh_dwd, (profile, True))
             if local_audit:
                 methods.update(local_audit(now))
-            if MEASURED and (last_training is None or (local_now.hour >= 2 and local_now.date() > last_training)):
-                methods["training"] = (60 * 60, train, ())
-            training_id = pending_training(STATE)
-            if training_id and MEASURED:
-                methods["training"] = (60 * 60, train, (True,))
-                next_check["training"] = clock
             for name in list(tasks):
                 if not tasks[name].done():
                     continue
+                training_complete, trained_at = False, None
                 try:
                     result = tasks[name].result()
                     if name == "dwd" and result is not None:
@@ -626,10 +671,12 @@ def supervise(publisher=None):
                         last_clear = result
                         next_check["clear"] = clock
                     elif name == "training":
-                        last_training = local_now.date()
+                        result, training_complete = result
                         if result["strings"] and result["published"] != profile["published"]:
                             profile = {**result, "shade_overrides": SETTINGS["shade_overrides"],
                                        "shade_periods": SETTINGS["shade_periods"]}
+                            trained_at = profile["published"]
+                            needs_training = profile_needs_training(profile, CFG)
                             archive_scores(profile)
                             next_check["dwd"] = clock
                             next_check["weather_ensemble"] = clock
@@ -643,17 +690,28 @@ def supervise(publisher=None):
                     except Exception:
                         logging.exception("Archivstatus konnte nicht gespeichert werden")
                 finally:
-                    if name == "training" and requested_training is not None:
-                        atomic_json(STATE / "training-result.json", {"id": requested_training})
-                        if requested_training == training_id:
-                            methods.pop("training", None)
-                        requested_training = None
+                    if name == "training":
+                        snapshot = schedule.finished(running_training, now, complete=training_complete,
+                                                     trained_at=trained_at)
+                        save_training_state(schedule_path, snapshot)
+                        if running_training.request_id is not None:
+                            save_training_state(STATE / "training-result.json", {"id": running_training.request_id})
+                        running_training = None
                     del tasks[name]
+            if MEASURED and running_training is None:
+                day, span = finished_day(now)
+                queued = schedule.due(now, needs_training=needs_training, request_id=pending_training(STATE),
+                                      completed_day=day)
+                if queued is not None:
+                    if save_training_state(schedule_path, schedule.started(queued, now)):
+                        running_training = queued
+                        tasks["training"] = executor.submit(log_operation, "training", run_training, queued, span)
+                elif queue_slot != day:
+                    save_training_state(schedule_path, schedule.snapshot())
+                queue_slot = day
             for name, (interval, job, args) in methods.items():
                 if name not in tasks and clock >= next_check.get(name, 0):
                     tasks[name] = executor.submit(log_operation, name, job, *args)
-                    if name == "training":
-                        requested_training = training_id
                     next_check[name] = clock + interval
             try:
                 try:
@@ -707,8 +765,8 @@ def supervise(publisher=None):
                 except Exception:
                     logging.exception("Archivstatus konnte nicht gespeichert werden")
             if publisher is not None:
-                report_mqtt_status(publisher, now, weather, last_published, requested_training is not None or
-                                   (last_training is None and bool(MEASURED)), not fresh.empty, failed)
+                report_mqtt_status(publisher, now, weather, last_published, running_training is not None or
+                                   (needs_training and bool(MEASURED)), not fresh.empty, failed)
             atomic_json(STATE / "forecast-status.json", {"pid": os.getpid(), "heartbeat": time.time(),
                         "last_forecast": last_published.timestamp() if last_published is not None else None,
                         "weather_through": (weather[0].index.max() + pd.Timedelta(minutes=7.5)).timestamp()

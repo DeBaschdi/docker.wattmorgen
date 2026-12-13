@@ -17,10 +17,11 @@
 
 
 """Learn per-string clear-sky power from archived SMA measurements."""
-from itertools import combinations, tee
+from itertools import combinations
 import logging
 import os
 from pathlib import Path
+import pickle
 import tempfile
 import time
 
@@ -34,11 +35,12 @@ from scipy.signal import find_peaks
 
 from beam_shade import (calibrated_gain, calibration_samples, confirmed_transmission, matched_minutes,
                         stable_intervals, transmission_samples)
-from data_sources import CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json, training_inputs
+from data_sources import (CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json,
+                          recent_training_weather, training_inputs)
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
 from shade_settings import (PROFILE_VERSION, compatible_training_entries, profile_needs_training, read_profile,
                             shade_profile_path, training_signature, training_source_signatures)
-from solar_training_windows import direct_exposure, sunny_intervals
+from solar_training_windows import covered_spans, direct_exposure, sunny_intervals
 from start_profile import support_grid, thermal_factor
 from terrain_horizon import normalise_horizon
 from training_quality import inspect_history
@@ -233,8 +235,8 @@ def one_solar_view(roofs):
     return not roof_separation(roofs)
 
 
-def training_selection(rows, weather_hourly, observations):
-    history = inspect_history(rows, MEASURED, TZ)
+def training_selection(rows, weather_hourly, observations, *, history=None):
+    history = history or inspect_history(rows, MEASURED, TZ)
     rows = history.quarters(rows)
     selected, candidates = training_windows(rows, weather_hourly, observations)
     valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
@@ -244,15 +246,61 @@ def training_selection(rows, weather_hourly, observations):
     trustworthy = sunny_intervals(observations, POSITION)
     roofs = {spec["id"]:spec["geometry"] for spec in MEASURED}
     if roofs and not trustworthy.empty:
-        # Lack of an independent witness is specific to the roof and the time.
-        # An idle or unavailable second roof contributes no weather evidence.
+        # A local radiation measurement is a separate witness, regardless of
+        # how many roofs face the sun. Minute-level cloud checks still apply.
         exposed = direct_exposure(sun_data(rows.index), POSITION, roofs, trustworthy, span=2 * HALF_QUARTER,
                                   terrain_horizon=CFG.get("terrain_horizon"))
         confirmed = valid & exposed.reindex(columns=valid.columns, fill_value=False)
-        confirmed &= ~independent_witnesses(confirmed, roof_separation(roofs))
         selected |= confirmed
         candidates |= confirmed
     return rows, history, selected, candidates, valid, trustworthy
+
+
+def recent_training_selection(rows, history, observations, thermal, trustworthy):
+    """Only independent, measured sunlight can admit a window newer than ERA5."""
+    rows = history.quarters(rows)
+    roofs = {spec["id"]:spec["geometry"] for spec in MEASURED}
+    valid = pd.DataFrame({spec["id"]:quality(rows, spec) for spec in STRINGS}, index=rows.index)
+    ambient = thermal.reindex(rows.index.floor("h")).set_axis(rows.index)
+    measured = station_weather.aligned(observations, rows.index) if observations is not None else pd.DataFrame(index=rows.index)
+    usable = ambient["temp"].combine_first(measured.get("temp", ambient["temp"])).notna()
+    usable &= ambient["wind"].combine_first(measured.get("wind", ambient["wind"])).notna()
+    usable &= ambient.snow.le(.01)
+    exposed = direct_exposure(sun_data(rows.index), POSITION, roofs, trustworthy, span=2 * HALF_QUARTER,
+                              terrain_horizon=CFG.get("terrain_horizon"))
+    return (valid & exposed.reindex(columns=valid.columns, fill_value=False)).mul(usable, axis=0)
+
+
+def recent_day_ready(first, stop, actuals, observations, thermal=None, *, use_observations=True):
+    """Tell a delayed data delivery apart from a complete, cloudy day."""
+    times = pd.date_range(first.ceil("15min") + HALF_QUARTER, stop, freq="15min", inclusive="left")
+    if times.empty:
+        return True
+    sun = sun_data(times)
+    ideal = POSITION.get_clearsky(times, solar_position=sun)["ghi"]
+    times = times[sun.elevation.ge(8) & ideal.ge(110)]
+    if times.empty:
+        return True
+    counts = [f"count_{spec['id']}" for spec in MEASURED]
+    if not actuals.reindex(index=times, columns=counts).ge(6).all(axis=None):
+        return False
+    if not use_observations:
+        return True
+    if observations is None or observations.empty:
+        return False
+    observed = observations.dropna(subset=["ghi", "dhi"]).sort_index()
+    if "duration" not in observed:
+        # A station typically reports a fixed mean interval. Derive its
+        # cadence from adjacent radiation readings, excluding overnight gaps.
+        steps = observed.index.to_series().diff().dt.total_seconds().div(60)
+        cadence = steps.loc[steps.between(1, 60)].mode()
+        if cadence.empty:
+            return False
+        observed = observed.assign(duration=cadence.iloc[0])
+    observed = observed.loc[observed.duration.between(1, 60)]
+    if not covered_spans(times, observed, 2 * HALF_QUARTER).all():
+        return False
+    return thermal is None or thermal.reindex(times.floor("h")).notna().all(axis=None)
 
 
 def sunny_windows(rows, weather_hourly):
@@ -530,6 +578,23 @@ def eligible_end(eligible):
             for name in STRING_IDS if eligible[name].any()}
 
 
+def recent_window_keys(selected, candidates, since):
+    """Keep enough identity to detect a late window before the latest one."""
+    result = {}
+    for kind, flags in (("confirmed", selected), ("candidate", candidates)):
+        tail = flags.loc[flags.index >= since]
+        result[kind] = {
+            scope: [int(timestamp.timestamp()) for timestamp in tail.index[tail[scope]]]
+            for scope in tail if tail[scope].any()
+        }
+    return result
+
+
+def has_new_windows(current, saved):
+    return any(set(points).difference(saved.get(kind, {}).get(scope, ()))
+               for kind, scopes in current.items() for scope, points in scopes.items())
+
+
 
 def common_cloud_minutes(minutes, roofs=None, *, per_string=False):
     """Exclude short drops shared by several strings around the same minute."""
@@ -584,10 +649,9 @@ def stable_offered_minutes(minutes):
     return stable.reindex(minutes.index,fill_value=False)
 
 
-def twilight_profile(records):
-    if not records:
+def twilight_profile(values):
+    if values.empty:
         return None
-    values = pd.concat(records,ignore_index=True)
     # Keep a bright but robust sample per solar-elevation band and time of year.
     days = values["day"].to_numpy()
     result = np.zeros((CALENDAR_DAYS,2,len(TWILIGHT_EDGES)-1),dtype=np.int32)
@@ -636,12 +700,46 @@ def estimate_calibration(months, valid, fine, roofs, weather_hourly):
             if parts and (result := calibrated_gain(pd.concat(parts, ignore_index=True))) is not None}
 
 
+class TrainingSpool:
+    """Keep exact, chronological training chunks on the state volume."""
+
+    def __init__(self, handle):
+        self.handle = handle
+        self.offsets = {}
+
+    def append(self, key, frame):
+        offset = self.handle.seek(0, os.SEEK_END)
+        pickle.dump(frame, self.handle, protocol=pickle.HIGHEST_PROTOCOL)
+        self.offsets.setdefault(key, []).append(offset)
+
+    def frames(self, key):
+        for offset in self.offsets.get(key, ()):
+            self.handle.seek(offset)
+            yield pickle.load(self.handle)
+
+    def combine(self, key):
+        return pd.concat(self.frames(key), ignore_index=True) if key in self.offsets else pd.DataFrame()
+
+    def snapshot_months(self, months):
+        for minutes in months:
+            self.append("minutes", minutes)
+            yield minutes
+
+
 def build_profile(quarter, eligible, months, candidate_windows=None, progress=lambda *_: None,
                   twilight_valid=None, previous=None, weather_hourly=None, observations=None, trustworthy=None,
                   *, stage_progress=None, month_count=0):
-    samples = {scope:[] for scope in STRING_IDS}
-    proposals = {scope:[] for scope in STRING_IDS}
-    edges = {scope:[] for scope in STRING_IDS}
+    # This file lives only for the run, including failed builds. A second
+    # pass sees the same observations even when InfluxDB changes meanwhile.
+    with tempfile.TemporaryFile(dir=STATE, prefix="training-fit-") as handle:
+        return _build_profile(TrainingSpool(handle), quarter, eligible, months, candidate_windows, progress,
+                              twilight_valid, previous, weather_hourly, observations, trustworthy,
+                              stage_progress=stage_progress, month_count=month_count)
+
+
+def _build_profile(spool, quarter, eligible, months, candidate_windows, progress,
+                   twilight_valid, previous, weather_hourly, observations, trustworthy,
+                   *, stage_progress, month_count):
     training_dates = {scope:set() for scope in STRING_IDS}
     roofs = {spec["id"]: spec["geometry"] for spec in MEASURED}
     beam_intervals = {}
@@ -652,7 +750,6 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
             observed = stable_intervals(observations, POSITION)
             basis = "satellite" if "duration" in observations else "station"
             beam_intervals[basis] = observed.dropna(subset=["temp", "wind"]) if weather_hourly is None else observed
-    beam_samples = {name: {scope: [] for scope in roofs} for name in beam_intervals}
     if trustworthy is None:
         trustworthy = sunny_intervals(observations, POSITION)
     observed = beam_intervals.get("satellite", beam_intervals.get("station"))
@@ -665,9 +762,9 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                 stage_progress("pv_minutes", 0, "Unverschattete Leistung je String kalibrieren")
             else:
                 progress(32, "Unverschattete Leistung je String kalibrieren")
-            calibration_months, months = tee(months)
-            calibration = estimate_calibration(calibration_months, twilight_valid, fine, roofs, weather_hourly)
-            del calibration_months
+            calibration = estimate_calibration(spool.snapshot_months(months), twilight_valid, fine, roofs,
+                                              weather_hourly)
+            months = spool.frames("minutes")
             analysing_cached_months = True
             if stage_progress:
                 stage_progress("pv_minutes", 50, "Minutenprofile und Schattenkanten berechnen")
@@ -697,7 +794,7 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                 fits = transmission_samples(*inputs, gains=gains, trust_observation=trusted, terrain_horizon=terrain)
                 for scope, rows in fits.items():
                     if not rows.empty:
-                        beam_samples[name][scope].append(rows)
+                        spool.append((name, scope), rows)
         if twilight_valid is not None:
             # Collect actual dawn/dusk measurements before applying the daytime filter.
             midpoints = minutes.index + HALF_MINUTE
@@ -715,8 +812,8 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                 matched = twilight_valid[scope].reindex(centers[mask],fill_value=False).to_numpy()
                 ok = matched & np.isfinite(observed) & (observed>=0) & (observed<=1_000_000)
                 if ok.any():
-                    edges[scope].append(pd.DataFrame({"day":shadow_days[ok],"evening":evening[ok],
-                                                     "band":bands[ok],"w":observed[ok]}))
+                    spool.append(("twilight", scope), pd.DataFrame({"day":shadow_days[ok],"evening":evening[ok],
+                                                                   "band":bands[ok],"w":observed[ok]}))
         gates = eligible.reindex(centers,fill_value=False).set_axis(minutes.index)
         possible = gates
         if candidate_windows is not None:
@@ -739,15 +836,17 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
             in_range = minutes[scope].between(0,1_000_000)
             offer = offered[scope] & in_range
             if offer.any():
-                proposals[scope].append(pd.DataFrame({"calendar_day":days[offer],"minute":slots[offer],
-                                                      "watts":minutes[scope][offer].to_numpy()}))
+                spool.append(("candidates", scope), pd.DataFrame({
+                    "calendar_day": days[offer], "minute": slots[offer], "watts": minutes[scope][offer].to_numpy(),
+                }))
             valid = gates[scope] & in_range
             if not valid.any():
                 continue
             dates = sun.index[valid.to_numpy()].tz_convert(TZ).date
             training_dates[scope].update(dates)
-            samples[scope].append(pd.DataFrame({"calendar_day":days[valid],"minute":slots[valid],
-                                               "watts":minutes[scope][valid].to_numpy()}))
+            spool.append(("confirmed", scope), pd.DataFrame({
+                "calendar_day": days[valid], "minute": slots[valid], "watts": minutes[scope][valid].to_numpy(),
+            }))
     profile = {"published":pd.Timestamp.now(tz="UTC").isoformat(),
                "train_from":CFG["train_from"],"trained_until":quarter.index[-1].date().isoformat(),
                "profile_version":PROFILE_VERSION, "eligible_end":eligible_end(eligible),
@@ -763,35 +862,38 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
             stage_progress("fit", 100 * (number-1) // len(MEASURED), message, source=source)
         else:
             progress(85 + int(13 * (number-1) / len(MEASURED)), message)
-        valid = pd.concat(samples[scope]) if samples[scope] else pd.DataFrame()
-        by_basis = {name: dict(confirmed_transmission(pd.concat(parts[scope], ignore_index=True),
+        by_basis = {name: dict(confirmed_transmission(spool.combine((name, scope)),
                       minimum_days=5 if name == "archive" else 3))
-                    for name, parts in beam_samples.items() if parts[scope]}
+                    for name in beam_intervals if (name, scope) in spool.offsets}
         factors = by_basis.get("archive", {}) | by_basis.get("station", {}) | by_basis.get("satellite", {})
         beam_model = {"beam_transmission": sorted(factors.items()),
                       "beam_cells_by_basis": {name: len(cells) for name, cells in by_basis.items()}} if factors else {}
         if scope in calibration:
             beam_model["calibration"] = calibration[scope]
+        valid = spool.combine(("confirmed", scope))
         if len(valid) < 500 or eligible[scope].sum() < 20:
+            del valid
             if scope in previous:
                 profile["strings"][scope] = previous[scope].copy()
             elif beam_model.get("beam_transmission"):
                 profile["strings"][scope] = beam_model
             continue
         dates = training_dates[scope]
-        candidates = pd.concat(proposals[scope]) if proposals[scope] else None
+        candidates = spool.combine(("candidates", scope))
         matrix, measured_days, raised, restored, protected = day_grid(valid,candidates)
+        del candidates
         profile["strings"][scope] = {
             "training_periods": int(eligible[scope].sum()),"training_minutes":len(valid),
             "training_days":len(dates),"first_training_day":str(min(dates)),
             "last_training_day":str(max(dates)),
             "tiles":{"measured_calendar_days":measured_days,"higher_observed_points":raised,
                      "supported_valley_points":restored,"verified_shadow_points":protected,
-                     "power_w":matrix.tolist(),"twilight_w":twilight_profile(edges[scope])}
+                     "power_w":matrix.tolist(),"twilight_w":twilight_profile(spool.combine(("twilight", scope)))}
         }
         profile["strings"][scope]["tiles"]["coverage_pct"] = support_grid(valid).tolist()
         profile["strings"][scope].update(beam_model)
         logging.info("%s: %s sonnige PV-Minuten an %s Tagen",scope,len(valid),len(dates))
+        del valid, matrix
     if stage_progress:
         stage_progress("fit", 100)
     return profile
@@ -827,7 +929,7 @@ def planned_training_stages(config):
     return stages
 
 
-def train(force=False):
+def train(force=False, *, day=None, checks=(), report=lambda outcomes: None):
     started = time.monotonic()
     existing = stored_profile()
     compatible = compatible_training_entries(existing, CFG)
@@ -868,21 +970,32 @@ def train(force=False):
     stage_progress("prepare", 0)
     try:
         stage_progress("prepare", 100)
-        rows, met = training_inputs(refresh_pv=force, stage_progress=stage_progress)
-        if rows.empty:
+        station = CFG.get("training_station")
+        input_options = {"through":day[1]} if day is not None else {}
+        rows, met = training_inputs(refresh_pv=force, stage_progress=stage_progress, **input_options)
+        recent = rows.iloc[:0]
+        archive_end = pd.Timestamp.now(tz="UTC").normalize() - pd.Timedelta(days=6)
+        if day is not None and station and met is not None:
+            recent_first = max(archive_end, pd.Timestamp(CFG["train_from"], tz="UTC"))
+            if recent_first < day[1]:
+                recent = actual(recent_first, day[1], "15m", train=True)
+                recent.index += HALF_QUARTER
+        all_rows = pd.concat([rows, recent]) if not recent.empty else rows
+        if all_rows.empty:
+            report({})
             message = ("Startprofil aktiv. Warte auf historische PV-Messwerte." if met is None else
                        "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.")
             progress(100, message, "waiting")
             return fallback
         references = ["Open-Meteo (ERA5)"] if met is not None and not met.empty else []
         observations = None
-        station = CFG.get("training_station")
         satellite = (station or {}).get("provider") == "satellite"
         if station:
             stage_progress("observations", 0)
             try:
-                observations = station_weather.observations(station, rows.index[0]-HALF_QUARTER,
-                                                             rows.index[-1]+HALF_QUARTER, config=CFG)
+                observation_start = all_rows.index[0]-HALF_QUARTER
+                observation_stop = day[1] if day is not None else all_rows.index[-1]+HALF_QUARTER
+                observations = station_weather.observations(station, observation_start, observation_stop, config=CFG)
             except (OSError, ValueError, KeyError) as error:
                 if satellite:
                     logging.warning("Satellitenstrahlung fürs Training nicht verfügbar: %s", error)
@@ -908,8 +1021,53 @@ def train(force=False):
                                list(station_weather.RANGES)].count().items()})
         satellite_counts = (observations.groupby("source").size().to_dict()
                             if satellite and observations is not None else {})
-        rows, history, selected, candidates, twilight_valid, trustworthy = training_selection(rows, met, observations)
-        stage_progress("windows", 100)
+        thermal = None
+        thermal_failed = False
+        if not recent.empty:
+            history = inspect_history(all_rows, MEASURED, TZ)
+            trustworthy = sunny_intervals(observations, POSITION)
+            new_sun = trustworthy.loc[trustworthy.index >= recent_first]
+            if rows.empty:
+                selected = pd.DataFrame(False, index=recent.index[:0], columns=STRING_IDS)
+                candidates = twilight_valid = selected
+            else:
+                _, _, selected, candidates, twilight_valid, _ = training_selection(
+                    rows, met, observations, history=history)
+            if not new_sun.empty:
+                try:
+                    thermal = recent_training_weather(recent_first, day[1])
+                    confirmed = recent_training_selection(recent, history, observations, thermal, new_sun)
+                except (OSError, ValueError, KeyError) as error:
+                    logging.warning("Aktuelle Temperaturen, Wind oder Schneehöhe fürs Training fehlen: %s", error)
+                    thermal_failed = True
+                else:
+                    selected = pd.concat([selected, confirmed])
+                    candidates = pd.concat([candidates, confirmed])
+                    twilight_valid = pd.concat([twilight_valid, confirmed])
+                    recent_met = thermal.reindex(columns=["ghi", "dni", "dhi", "temp", "wind", "snow", "cloud_cover"])
+                    met = pd.concat([met, recent_met]).sort_index() if not met.empty else recent_met
+                    references.append("Open-Meteo · Temperatur, Wind und Schnee")
+                    logging.info("Bestätigte neue Sonnenfenster nach ERA5 · %s", eligible_end(confirmed))
+        else:
+            _, history, selected, candidates, twilight_valid, trustworthy = training_selection(rows, met, observations)
+        outcomes = {}
+        for first, stop in checks:
+            local_date = first.tz_convert(TZ).date()
+            first = max(first, pd.Timestamp(CFG["train_from"], tz="UTC"))
+            day_thermal = thermal if stop > archive_end else None
+            ready = not (stop > archive_end and (thermal_failed or (met is not None and not station)))
+            ready &= recent_day_ready(first, stop, all_rows, observations, day_thermal,
+                                      use_observations=bool(station))
+            samples = selected.loc[(selected.index >= first) & (selected.index < stop)]
+            windows = int(samples.any(axis=1).sum())
+            outcomes[local_date] = (ready, windows)
+            logging.info("Trainingsprüfung %s · %s geeignete Viertelstunden · %s", local_date, windows,
+                         "vollständig" if ready else "Messdaten ausstehend")
+        report(outcomes)
+        recent_ready = all(ready for ready, _ in outcomes.values())
+        windows = recent_window_keys(selected, candidates, archive_end - pd.Timedelta(days=3))
+        new_window = day is not None and has_new_windows(windows, existing.get("recent_windows", {}))
+        stage_progress("windows", 100, source=" · ".join(["PV-Messwerte", *references]))
         names = {source["id"]:source["name"] for source in MEASURED}
         for event in history.events:
             reason = {"duplicate_power": "fast identische Messreihen",
@@ -919,18 +1077,21 @@ def train(force=False):
                 reason, ", ".join(names[scope] for scope in event["scopes"]),
                 event["from"], event["through"], event["samples"])
         if (not force and not profile_needs_training(existing, CFG)
-                and existing.get("station_samples") == observed_counts
-                and existing.get("satellite_samples", {}) == satellite_counts
+                and not new_window
+                and (day is not None or (existing.get("station_samples") == observed_counts
+                                         and existing.get("satellite_samples", {}) == satellite_counts))
                 and existing.get("eligible_end") == eligible_end(selected)
                 and existing.get("candidate_end") == eligible_end(candidates)):
-            progress(100, "Schattenprofil aktuell. Keine neuen geeigneten Messfenster.", "done")
+            message = ("Schattenprofil aktuell. Keine neuen geeigneten Messfenster." if recent_ready else
+                       "Warte auf vollständige Messdaten für die nächste Trainingsprüfung.")
+            progress(100, message, "done" if recent_ready else "waiting")
             return existing
         start = pd.Timestamp(CFG["train_from"],tz="UTC")
-        stop = rows.index[-1].floor("15min") + pd.Timedelta(minutes=15)
+        stop = all_rows.index[-1].floor("15min") + pd.Timedelta(minutes=15)
         stage_progress("pv_minutes", 0, source=" · ".join(["InfluxDB", *references]))
         monthly_data = minute_measurements(start, stop, refresh_pv=force, stage_progress=stage_progress)
         months = (history.minutes(frame) for frame in monthly_data)
-        profile = build_profile(rows, selected, months, candidates, twilight_valid=twilight_valid,
+        profile = build_profile(all_rows, selected, months, candidates, twilight_valid=twilight_valid,
                                 previous=previous, weather_hourly=met, observations=observations,
                                 trustworthy=trustworthy, stage_progress=stage_progress,
                                 month_count=len(month_windows(start, stop)))
@@ -941,7 +1102,8 @@ def train(force=False):
         stage_progress("save", 0)
         inputs = training_source_signatures(CFG)
         incomplete = [scope for scope in inputs if "power_w" not in profile["strings"].get(scope, {}).get("tiles", {})]
-        profile.update(training_signature=signature, training_sources=inputs, station_samples=observed_counts)
+        profile.update(training_signature=signature, training_sources=inputs, station_samples=observed_counts,
+                       recent_windows=windows)
         if incomplete:
             profile["incomplete_strings"] = incomplete
         if satellite:

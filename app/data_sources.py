@@ -291,7 +291,7 @@ def archive_params(start, end):
             "models": "era5_seamless"}
 
 
-def training_inputs(progress=lambda *_: None, *, refresh_pv=False, stage_progress=None):
+def training_inputs(progress=lambda *_: None, *, refresh_pv=False, stage_progress=None, through=None):
     cache = STATE / "training"
     cache.mkdir(exist_ok=True)
     start = pd.Timestamp(CFG["train_from"], tz="UTC")
@@ -300,8 +300,12 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False, stage_progres
     end = pd.Timestamp.now(tz="UTC").normalize()
     if use_weather:
         end -= pd.Timedelta(days=6)
+    if through is not None:
+        end = min(end, through) if use_weather else through
+    empty_weather = pd.DataFrame(index=pd.DatetimeIndex([], tz="UTC"),
+                                 columns=[*WEATHER_COLUMNS.values(), "snow", "cloud_cover"], dtype=float)
     if end <= start:
-        return pd.DataFrame(), pd.DataFrame() if use_weather else None
+        return pd.DataFrame(), empty_weather if use_weather else None
     periods = []
     cursor = start
     while cursor < end:
@@ -375,12 +379,28 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False, stage_progres
     if stage_progress and weather_periods:
         stage_progress("era5", 100)
     if not pv_parts:
-        return pd.DataFrame(), pd.DataFrame() if use_weather else None
+        return pd.DataFrame(), empty_weather if use_weather else None
     actuals = pd.concat(pv_parts).sort_index()
     actuals.index += pd.Timedelta(minutes=7, seconds=30)
     weather = (pd.concat([as_weather(rows, pd.Timedelta(hours=1)) for rows in weather_parts]).sort_index()
                if use_weather else None)
     return actuals, weather
+
+
+def recent_training_weather(first, stop):
+    """Get thermal inputs for recent measurements awaiting ERA5."""
+    params = {**weather_params(), "start_date": (first - pd.Timedelta(hours=1)).date().isoformat(),
+              "end_date": (stop + pd.Timedelta(hours=1)).date().isoformat(),
+              "hourly": "temperature_2m,wind_speed_10m,snow_depth"}
+    response = get_json("https://api.open-meteo.com/v1/forecast", params)["hourly"]
+    weather = as_weather(response, pd.Timedelta(0)).reindex(columns=["temp", "wind", "snow"])
+    # Keep explicit missing hours. They must never be treated as snow-free.
+    hours = pd.date_range(first.floor("h"), stop.ceil("h"), freq="h")
+    weather = weather.reindex(hours)
+    weather["temp"] = weather.temp.where(weather.temp.between(-70, 65))
+    weather["wind"] = weather.wind.where(weather.wind.between(0, 100))
+    weather["snow"] = weather.snow.where(weather.snow.between(0, 25))
+    return weather
 
 
 def line(measurement, tags, fields, stamp):

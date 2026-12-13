@@ -45,6 +45,7 @@ from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, grafana_package, provision, validate_existing_fields, write_points
 from shade_settings import (correction_periods, correction_points, pending_training, profile_needs_training,
                             read_profile, shade_profile_path, site_directory)
+from shade_schedule import read_training_schedule
 from setup_weather import check_weather
 from version import VERSION
 from station_weather import coverage as station_coverage, nearby as nearby_stations
@@ -547,11 +548,12 @@ class Setup(BaseHTTPRequestHandler):
         elif self.path=="/api/status":
             current = active_worker
             queued = bool(current and pending_training(current[0]))
+            checks = read_training_schedule(current[0] / "training-schedule.json").get("queue", []) if current else []
             current_state = dict(state)
             if error := configuration_error():
                 current_state.update(message=error, can_train=False)
             self.send(200,{**current_state,"version":VERSION,"training":training_state(),"retraining":queued,
-                           "forecast":forecast_status()})
+                           "forecast":forecast_status(),"queue":checks})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
 

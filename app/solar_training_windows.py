@@ -56,11 +56,15 @@ def sunny_intervals(observations, position):
     return rows.assign(dni=dni, duration=duration).loc[fine & stable, columns]
 
 
-def _covered_spans(times, intervals, span):
+def covered_spans(times, intervals, span):
     """Join adjacent observation intervals and reject any gap within a PV window."""
+    if intervals.empty:
+        return np.zeros(len(times), dtype=bool)
     half = pd.to_timedelta(intervals.duration.to_numpy() / 2, unit="min")
     starts = (intervals.index - half).as_unit("ns").asi8
     stops = (intervals.index + half).as_unit("ns").asi8
+    order = np.argsort(starts, kind="stable")
+    starts, stops = starts[order], stops[order]
     blocks = np.r_[0, np.flatnonzero(starts[1:] > np.maximum.accumulate(stops)[:-1]) + 1]
     left = (times - span / 2).as_unit("ns").asi8
     right = (times + span / 2).as_unit("ns").asi8
@@ -80,7 +84,7 @@ def direct_exposure(sun, position, roofs, intervals=None, *, span=None, terrain_
         matches = matched_minutes(times, intervals)
         dni = intervals.dni.reindex(matches).set_axis(times)
         if span is not None:
-            dni = dni.where(_covered_spans(times, intervals, span))
+            dni = dni.where(covered_spans(times, intervals, span))
 
     # Use radiation on the module plane so the threshold works across string sizes.
     daylight = sun.elevation.ge(8)
