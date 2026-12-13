@@ -609,6 +609,8 @@ class Setup(BaseHTTPRequestHandler):
             self.send(200, BRAND_IMAGES[self.path].read_bytes(), "image/png")
         elif self.path=="/api/config":
             self.send(200,public_config())
+        elif self.path == "/api/weather-benchmark-ranking":
+            self.weather_benchmark_ranking()
         elif urlsplit(self.path).path == "/api/forecast-preview":
             self.forecast_chart()
         elif self.path=="/api/mqtt-topics":
@@ -644,6 +646,22 @@ class Setup(BaseHTTPRequestHandler):
                            "clear_reports_pending":bool(revision and not deferred and revision != schedule.get("completed_report"))})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
+
+    def weather_benchmark_ranking(self):
+        from benchmark_ranking import ARCHIVE, ranking_snapshot
+
+        try:
+            config = load()
+        except (OSError, ValueError, TypeError, KeyError):
+            self.send(409, {"code":"setup_invalid", "error":"Prüfe die gespeicherten Einstellungen und speichere sie erneut."})
+            return
+        try:
+            result = ranking_snapshot(site_directory(config) / ARCHIVE, config)
+        except (OSError, sqlite3.Error):
+            EVENTS.warning("Rangliste konnte nicht gelesen werden.", extra={"operation":"weather_benchmark"})
+            self.send(503, {"code":"ranking_unavailable", "error":"Die Rangliste ist vorübergehend nicht verfügbar."})
+        else:
+            self.send(200, result)
 
     def forecast_chart(self):
         from forecast_preview import ForecastPreviewUnavailable, forecast_preview

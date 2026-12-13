@@ -216,13 +216,14 @@ BENCHMARK_LABELS = {
         "window_start_s": "Von", "window_end_s": "Bis", "window_open": "Status",
         "days_comparable": "Vergleichbare Tage", "days_completed": "Abgeschlossene Tage",
         "models_ranked": "Bewertete Modelle", "open": "Läuft noch", "closed": "Abgeschlossen",
-        "date_hint": ("Wähle einen Tag. Bei Woche, Monat oder Jahr zählt der Kalenderzeitraum dieses Tages. "
-                      "Für den gesamten Zeitraum gilt das Datum aus der Übersicht."),
-        "summary_hint": ("Vergleichbare Tage haben sowohl Prognosen als auch PV-Messungen. "
-                         "Laufende Tage zählen erst nach Abschluss. Bei langen Zeiträumen können aufgezeichnete Tage fehlen."),
-        "ranking_hint": ("Für bewertete Modelle zeigen Prognose und Istwert die gleichen Messintervalle. "
-                         "Der Rangfehler mittelt die absoluten Tagesfehler, gewichtet nach Tagesertrag. "
-                         "Ohne Rang zeigt die Prognose den verfügbaren Zwischenstand. Dessen Abdeckung steht in der letzten Spalte."),
+        "date_hint": ("Wähle ein Datum. Je nach Auswahl siehst du den Tag selbst oder die Woche, "
+                      "den Monat oder das Jahr, in dem das Datum liegt. „Gesamter Zeitraum“ zeigt alle aufgezeichneten Tage."),
+        "summary_hint": ("Für die Rangliste zählen abgeschlossene Tage mit genug Vorhersagen und Messwerten. "
+                         "Unter „Vergleichbare Tage“ siehst du, wie viele das im gewählten Zeitraum sind."),
+        "ranking_hint": ("Platz 1 hat das Modell mit dem kleinsten Rangfehler. "
+                         "Dafür zählen sowohl zu hohe als auch zu niedrige Tagesprognosen. "
+                         "Die Abweichung zeigt, ob das Modell insgesamt zu viel (+) oder zu wenig (−) Ertrag erwartet hat. "
+                         "Für heute kann es schon Zwischenwerte geben. Der Rang folgt nach Tagesende, wenn genug Daten vorliegen."),
     },
     "en": {
         "period": "Comparison period", "day": "Day", "week": "Week", "month": "Month", "year": "Year",
@@ -234,13 +235,14 @@ BENCHMARK_LABELS = {
         "window_start_s": "From", "window_end_s": "Through", "window_open": "Status",
         "days_comparable": "Comparable days", "days_completed": "Completed days",
         "models_ranked": "Ranked models", "open": "In progress", "closed": "Completed",
-        "date_hint": ("Pick a date. Week, month and year use the calendar period containing that date. "
-                      "For all time, see the dates in the summary."),
-        "summary_hint": ("Comparable days have both forecasts and PV readings. Days in progress count once complete. "
-                         "Longer periods may include days with missing data."),
-        "ranking_hint": ("For ranked models, forecast and measured yield cover the same intervals. "
-                         "The ranking error averages absolute daily errors weighted by daily yield. "
-                         "For unranked models, the forecast shows the available estimate and its coverage."),
+        "date_hint": ("Pick a date. You can view that day or the week, month or year it falls in. "
+                      "All time shows every recorded day."),
+        "summary_hint": ("Completed days count when they have enough forecasts and readings. "
+                         "Comparable days tells you how many days count towards the ranking in the selected period."),
+        "ranking_hint": ("The model with the smallest ranking error comes first. "
+                         "Forecasts that are too high or too low both count towards that error. "
+                         "Error shows whether the model expected too much (+) or too little (−) yield overall. "
+                         "Today can show early figures. A rank appears after the day ends if there is enough data."),
     },
 }
 

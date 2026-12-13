@@ -54,6 +54,15 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 .setup-start p{margin:6px 0}
 #weather-benchmark-tip{margin:12px 0;padding:12px;border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:8px;background:#131a1f}
 #weather-benchmark-tip p{margin:4px 0 0}
+#weather-benchmark{margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:8px;background:#141c21}
+#weather-benchmark .check{min-height:26px;margin:0}
+#weather-benchmark-ranking{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#weather-benchmark-ranking h3{min-height:30px;margin:0;font-size:16px}
+#weather-benchmark-ranking-status[data-state=error]{color:var(--danger)}
+#weather-benchmark-ranking-table{width:100%;margin-top:8px;border-collapse:collapse;font-size:14px}
+#weather-benchmark-ranking-table :is(th,td){padding:6px;border-bottom:1px solid var(--line);text-align:left}
+#weather-benchmark-ranking-table :is(th,td):last-child{text-align:right;font-variant-numeric:tabular-nums}
+#weather-benchmark-ranking-table td:nth-child(2){overflow-wrap:anywhere}
 #shade-training-status[data-state=error],#training-request-feedback[data-state=error]{color:var(--danger)}
 #setup-tabs{scroll-margin-top:12px}
 .settings-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 18px;flex-wrap:wrap}
@@ -557,11 +566,23 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
 </div>
 </details>
-<div class="advanced">
+<section id="weather-benchmark" aria-label="Wettermodellvergleich">
 <label class="check"><input name="weather_benchmark" type="checkbox"> Wettermodellvergleich aktivieren</label>
-<p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage. Im Grafana-Dashboard wählst du den Zeitraum für die Rangliste.</p>
+<p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage.</p>
 <p class="muted note" id="benchmark-key-note" hidden>Der Vergleich der frei verfügbaren Modelle startet ohne API-Schlüssel. Trage einen Schlüssel ein, wenn Kachelmannwetter teilnehmen soll.</p>
+<section id="weather-benchmark-ranking" aria-labelledby="weather-benchmark-ranking-title" hidden>
+<div class="setting-with-help" id="weather-benchmark-ranking-heading">
+<h3 class="setting-caption" id="weather-benchmark-ranking-title">Top 5 der Gesamtanlage</h3>
 </div>
+<p class="muted">Gesamter Aufzeichnungszeitraum</p>
+<p class="muted note" id="weather-benchmark-ranking-status" role="status"></p>
+<table id="weather-benchmark-ranking-table" aria-labelledby="weather-benchmark-ranking-title" hidden>
+<thead><tr><th scope="col">Rang</th><th scope="col">Wettermodell</th><th scope="col">Rangfehler</th></tr></thead>
+<tbody></tbody>
+</table>
+<p class="muted note">Weitere Auswertungen nach Zeitraum findest du im Grafana-Prognosedashboard.</p>
+</section>
+</section>
 </section>
 <section class="card" role="tabpanel" id="panel-mqtt" aria-labelledby="tab-mqtt" hidden>
 <div class="settings-heading"><h2>MQTT-Ausgabe</h2><a class="doc-link" data-admin="mqtt-output mqtt-ausgabe" target="_blank" rel="noopener">Anleitung</a></div>
@@ -763,6 +784,79 @@ const benchmarkTip=document.querySelector("#weather-benchmark-tip");
 const forecastSettingsTab=document.querySelector("#tab-forecast");
 let forecastSettingsLoaded=false;
 let benchmarkTipRequested=false;
+let benchmarkSaved=false;
+let benchmarkRankingRequest=null;
+const benchmarkRanking=document.querySelector("#weather-benchmark-ranking");
+const benchmarkRankingStatus=document.querySelector("#weather-benchmark-ranking-status");
+const benchmarkRankingTable=document.querySelector("#weather-benchmark-ranking-table");
+const benchmarkRankingHeading=document.querySelector("#weather-benchmark-ranking-heading");
+benchmarkRankingHeading.append(settingHelpButton({text:fieldHelp.weather_benchmark_ranking},()=>uiText("Top 5 der Gesamtanlage")));
+
+function benchmarkRankingNote({state, earliest_day, first_day, last_day, days_comparable}) {
+  const dates=new Intl.DateTimeFormat(setupLanguage==="de" ? "de-DE" : "en-GB",{dateStyle:"medium",timeZone:"UTC"});
+  // The server already supplies site-local calendar dates.
+  const day=value=>new Date(value+"T00:00:00Z");
+  switch (state) {
+    case "ready": {
+      const covered=days_comparable===1 ? uiText("1 vergleichbarer Tag") :
+        uiText("{count} vergleichbare Tage").replace("{count}",days_comparable.toLocaleString(setupLanguage));
+      return first_day && last_day ? dates.formatRange(day(first_day),day(last_day))+" · "+covered : covered;
+    }
+    case "loading":
+      return uiText("Rangliste wird geladen …");
+    case "disabled":
+      return uiText("Wähle „Speichern und starten“, damit Wattmorgen Vergleichsdaten sammelt.");
+    case "error":
+      return uiText("Die Rangliste ist vorübergehend nicht verfügbar.");
+    default: {
+      const requirement=uiText("Für die erste Rangliste braucht Wattmorgen genügend Prognosen und PV-Messwerte für denselben abgeschlossenen Tag.");
+      return earliest_day ? uiText("Eine erste Rangliste ist frühestens am {date} möglich.")
+        .replace("{date}",dates.format(day(earliest_day)))+" "+requirement : requirement;
+    }
+  }
+}
+
+function renderBenchmarkRanking(result) {
+  benchmarkRankingStatus.dataset.state=result.state;
+  uiMessage(benchmarkRankingStatus,()=>benchmarkRankingNote(result));
+  const rows=result.rows || [];
+  benchmarkRankingTable.hidden=rows.length===0;
+  benchmarkRankingTable.tBodies[0].replaceChildren(...rows.slice(0,5).map(row=>{
+    const item=document.createElement("tr");
+    item.insertCell().textContent=row.rank;
+    item.insertCell().textContent=row.model;
+    uiMessage(item.insertCell(),()=>new Intl.NumberFormat(setupLanguage,{style:"percent",maximumFractionDigits:2})
+      .format(row.rank_error_pct/100));
+    return item;
+  }));
+}
+
+async function refreshBenchmarkRanking() {
+  if (benchmarkRanking.hidden || !benchmarkSaved || benchmarkRankingRequest || document.hidden) return;
+  const request=new AbortController();
+  benchmarkRankingRequest=request;
+  try {
+    const result=await api("weather-benchmark-ranking",undefined,request.signal);
+    if (!request.signal.aborted) renderBenchmarkRanking(result);
+  } catch (_) {
+    if (!request.signal.aborted) renderBenchmarkRanking({state:"error"});
+  } finally {
+    if (benchmarkRankingRequest===request) benchmarkRankingRequest=null;
+  }
+}
+
+function updateBenchmarkRanking() {
+  benchmarkRankingRequest?.abort();
+  benchmarkRankingRequest=null;
+  benchmarkRanking.hidden=!forecastSettingsLoaded || !benchmarkControl.checked ||
+    forecastSettingsTab.getAttribute("aria-selected")!=="true";
+  if (benchmarkRanking.hidden) return;
+  renderBenchmarkRanking({state:benchmarkSaved ? "loading" : "disabled"});
+  refreshBenchmarkRanking();
+}
+
+setInterval(refreshBenchmarkRanking,60000);
+document.addEventListener("visibilitychange",refreshBenchmarkRanking);
 
 async function showBenchmarkTip() {
   if (!forecastSettingsLoaded || benchmarkTipRequested || benchmarkControl.checked ||
@@ -780,9 +874,11 @@ async function showBenchmarkTip() {
 document.addEventListener("wattmorgen-tab-change",event=>{
   if (event.detail==="tab-forecast") showBenchmarkTip();
   else benchmarkTip.hidden=true;
+  updateBenchmarkRanking();
 });
 benchmarkControl.addEventListener("change",()=>{
   if (benchmarkControl.checked) benchmarkTip.hidden=true;
+  updateBenchmarkRanking();
 });
 document.querySelector("#weather-benchmark-jump").addEventListener("click",()=>{
   benchmarkTip.hidden=true;
@@ -889,10 +985,10 @@ function message(value, error=false) {
   feedback.dataset.state = error ? "error" : "ok";
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   const request = body === undefined ? {} :
     {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)};
-  const response = await fetch(new URL("api/"+path, location.href), request);
+  const response = await fetch(new URL("api/"+path, location.href), {...request,signal});
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Anfrage fehlgeschlagen");
   return data;
@@ -1234,7 +1330,8 @@ function loadOutput(data) {
     form.elements[key].value=data.forecast[key];
   }
   for (const key of weatherSlots) form.elements["weather_"+key].value=data.forecast.weather_chain[key];
-  form.elements.weather_benchmark.checked=data.forecast.weather_benchmark;
+  benchmarkSaved=Boolean(data.forecast.weather_benchmark);
+  benchmarkControl.checked=benchmarkSaved;
   loadKachelmann(data);
   const config=data.export;
   form.elements.output_separate.checked=Boolean(data.output_influx);
@@ -2124,6 +2221,8 @@ async function submit(path) {
       trainingDefaultOffer.hidden=!saved.training_default_offer;
       trainingQueueTimezone=saved.timezone || "UTC";
       savedWeatherKey=weatherKey(saved);
+      benchmarkSaved=Boolean(saved.forecast.weather_benchmark);
+      updateBenchmarkRanking();
       loadTerrainHorizon(saved.terrain_horizon);
       document.querySelector("#first-setup").hidden = true;
       loadKachelmann(saved);
@@ -3298,6 +3397,7 @@ async function initialize() {
   loadOutput(data);
   forecastSettingsLoaded=true;
   showBenchmarkTip();
+  updateBenchmarkRanking();
   loadMqtt(data.mqtt,mqttCatalog,data.strings);
   if (automaticWeatherChoice) renderWeatherModels();
   else updateWeatherChain();

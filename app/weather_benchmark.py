@@ -20,19 +20,18 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 import logging
-from math import ceil
 import sqlite3
 
 import pandas as pd
 
+from benchmark_ranking import (ARCHIVE, STEP, common_basis, daylight_quarters, enabled_models, minimum_quarters,
+                               ranked_window, read_daily_archive)
 from data_sources import (FORECAST, FORECAST_GRID, SETTINGS, STATE, TZ, actual, line, model_run, weather_params, write)
 from output_config import (BENCHMARK_RANKING_TIME, WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW,
                            WEATHER_BENCHMARK_RANKING)
 from pv_model import POSITION, STRING_IDS, predict, sun_data
 from weather_models import MODELS
 
-STEP = pd.Timedelta(minutes=15)
-MINIMUM_COVERAGE = .90
 LATEST_WINDOW = "-1"
 # Each window is a materialized summary keyed by tags. A fixed timestamp keeps
 # its updates in place, including when a calendar window predates a custom retention period.
@@ -92,11 +91,11 @@ def forecast_model(profile, key, first, stop):
 
 def refresh(profile):
     """Fetch models independently; a late response can only update future intervals."""
-    keys = [key for key, model in MODELS.items() if not model.paid or SETTINGS["kachelmann_key"]]
+    keys = enabled_models(SETTINGS)
     local = pd.Timestamp.now(tz=TZ).normalize()
     first = local.tz_convert("UTC")
     stop = (local + pd.DateOffset(days=FORECAST["weather_days"] + 1)).tz_convert("UTC")
-    with closing(sqlite3.connect(STATE / "weather-benchmark.sqlite3", timeout=20)) as conn:
+    with closing(sqlite3.connect(STATE / ARCHIVE, timeout=20)) as conn:
         conn.executescript(SCHEMA)
         conn.execute("PRAGMA journal_mode=WAL")
         with ThreadPoolExecutor(max_workers=5) as pool:
@@ -197,29 +196,13 @@ def periods(local):
     yield "year", year, year + pd.DateOffset(years=1)
 
 
-def common_basis(values, minimum):
-    """Keep at least two models with the same sufficiently covered observations."""
-    comparable = {key: set(slots) for key, slots in values.items() if len(slots) >= minimum}
-    while len(comparable) >= 2:
-        matched = set.intersection(*comparable.values())
-        if len(matched) >= minimum:
-            return comparable, sorted(matched)
-        discard = max(comparable, key=lambda key: (len(set.intersection(*(
-            slots for other, slots in comparable.items() if other != key))),
-            -len(comparable[key]), key))
-        comparable.pop(discard)
-    return {}, []
-
-
 def expected_daylight(day, end):
-    slots = pd.date_range(day, end, freq=STEP, inclusive="left").tz_convert("UTC")
-    sun = POSITION.get_solarposition(slots + STEP / 2)
-    return slots[sun["elevation"].gt(0).to_numpy()].to_numpy(dtype="datetime64[s]").astype("int64")
+    return daylight_quarters(POSITION, day, end)
 
 
 def measure_daily_basis(conn, day, end, keys):
     expected = set(expected_daylight(day, end))
-    minimum = max(4, ceil(MINIMUM_COVERAGE * len(expected)))
+    minimum = minimum_quarters(expected)
     bounds = int(day.timestamp()), int(end.timestamp())
     actuals = {stamp: value for stamp, value in conn.execute(
         "SELECT stamp, watts FROM measurements WHERE stamp >= ? AND stamp < ?", bounds) if stamp in expected}
@@ -263,35 +246,6 @@ def local_day(stamp):
     return pd.Timestamp(stamp, unit="s", tz="UTC").tz_convert(TZ).normalize()
 
 
-def ranked_window(days, keys):
-    """Use shared completed days and retain each date's original common slice."""
-    candidates = defaultdict(dict)
-    potentially_comparable = 0
-    for day, (actual_kwh, intervals, forecasts) in days.items():
-        present = {key: value for key, value in forecasts.items() if key in keys}
-        if len(present) < 2:
-            continue
-        potentially_comparable += 1
-        for key, value in present.items():
-            candidates[key][day] = value
-    participants, matched = common_basis(candidates, max(1, ceil(MINIMUM_COVERAGE * potentially_comparable)))
-    if not matched:
-        return {}
-    actual_kwh = sum(days[day][0] for day in matched)
-    intervals = sum(days[day][1] for day in matched)
-    metrics = {}
-    for key in participants:
-        forecast_kwh = sum(candidates[key][day] for day in matched)
-        absolute_error = sum(abs(candidates[key][day] - days[day][0]) for day in matched)
-        metrics[key] = {"forecast_kwh": forecast_kwh, "measured_kwh": actual_kwh,
-                        "rank_error_pct": 100 * absolute_error / actual_kwh,
-                        "error_pct": 100 * (forecast_kwh - actual_kwh) / actual_kwh,
-                        "paired_intervals": intervals, "days_comparable": len(matched)}
-    for rank, key in enumerate(sorted(metrics, key=lambda key: (metrics[key]["rank_error_pct"], key)), 1):
-        metrics[key]["rank"] = rank
-    return metrics
-
-
 def provisional_day(conn, day, end, finish, keys):
     """Display same-slot live progress without treating it as a final score."""
     expected = expected_daylight(day, end)
@@ -320,10 +274,7 @@ def provisional_day(conn, day, end, finish, keys):
 
 def ranking_tables(conn, today, keys):
     """Read the compact day archive, then group it by civil calendar periods."""
-    daily = {stamp: (energy, count, {}) for stamp, energy, count in conn.execute(
-        "SELECT stamp, actual_kwh, paired_intervals FROM ranking_days ORDER BY stamp")}
-    for stamp, model, value in conn.execute("SELECT stamp, model, forecast_kwh FROM ranking_daily_forecasts"):
-        daily[stamp][2][model] = value
+    daily = read_daily_archive(conn)
     yesterday = today - pd.DateOffset(days=1)
     first = local_day(next(iter(daily))) if daily else yesterday
     windows = {window: {} for day in (first, yesterday, today) for window in periods(day)}
