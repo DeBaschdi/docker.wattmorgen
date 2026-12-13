@@ -55,6 +55,8 @@ OVERVIEW_FIELDS = {
 
 WEATHER_BENCHMARK = "weather_benchmark"
 WEATHER_BENCHMARK_OVERVIEW = "weather_benchmark_overview"
+WEATHER_BENCHMARK_RANKING = "weather_benchmark_ranking"
+BENCHMARK_RANKING_TIME = "2100-01-01T00:00:00Z"
 
 LEGACY_FORECAST_SERIES = {
     "forecast": FORECAST_LIVE, "weather_power": FORECAST_POWER, "forecast_band": FORECAST_BOUNDS,
@@ -64,6 +66,11 @@ LEGACY_FORECAST_SERIES = {
 
 # Names under which the service stores data for its own evaluation.
 SERIES = {
+    WEATHER_BENCHMARK_RANKING: ("Wettermodellvergleich · Rangliste", None, "rank", "forecast_kwh",
+                                "measured_kwh", "error_pct", "rank_error_pct", "forecast_coverage_pct",
+                                "days_comparable", "days_completed", "paired_intervals",
+                                "window_start_s", "window_end_s", "window_open", "models_ranked", "model_available",
+                                "ranking_anchor"),
     WEATHER_BENCHMARK_OVERVIEW: ("Wettermodellvergleich · Übersicht", None, "rank", "forecast_kwh",
                                  "measured_kwh", "error_pct", "forecast_coverage_pct", "paired_intervals"),
     WEATHER_BENCHMARK: ("Wettermodellvergleich", None, "rank", "paired_intervals", "model_intervals",
@@ -88,7 +95,10 @@ SERIES = {
                  "measured_calendar_days", "first_training_day", "last_training_day"),
 }
 TAGS = ("scope", "model", "lead")
-EXTRA_TAGS = {WEATHER_BENCHMARK: {"period"}, WEATHER_BENCHMARK_OVERVIEW: {"period"}}
+EXTRA_TAGS = {
+    WEATHER_BENCHMARK: {"period"}, WEATHER_BENCHMARK_OVERVIEW: {"period"},
+    WEATHER_BENCHMARK_RANKING: {"period", "ranking_window"},
+}
 DAILY_CURVES = {
     WEATHER_LIVE: (FORECAST_LIVE, WEATHER_LIVE, "w", LIVE_LABEL),
     WEATHER: (FORECAST_POWER, WEATHER, "w", WEATHER_LABEL),
@@ -111,11 +121,12 @@ CURVE_LABELS = {
     "weather_upper": ("Obergrenze · ohne Live", "Upper bound · raw"),
     "klar": ("Schönwetterprofil", "Clear-sky profile"),
 }
-STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day"}
+STRING_FIELDS = {"weather_model", "first_training_day", "last_training_day", "ranking_anchor"}
 INTEGER_FIELDS = {
     "rank", "paired_intervals", "model_intervals", "measured_intervals", "updated_s", "complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
                   "training_minutes", "training_days", "measured_calendar_days",
-                  "peak_today_ms", "peak_tomorrow_ms"}
+                  "peak_today_ms", "peak_tomorrow_ms", "days_comparable", "days_completed",
+                  "window_start_s", "window_end_s", "window_open", "models_ranked", "model_available"}
 
 
 def integer(value, label, low, high):
@@ -200,8 +211,9 @@ def normalized_export(value, source, sources, canonical_db, *, target=None):
         aliases_fields={field:name(entry.get("fields",{}).get(field,field),"Feld "+field) for field in fields}
         current=list(aliases_fields.values())
         extra_tags = EXTRA_TAGS.get(key, set())
-        if extra_tags & set(aliases.values()):
-            raise ValueError(f"{measurement}: Tag-Alias kollidiert mit period")
+        conflicting = extra_tags & set(aliases.values())
+        if conflicting:
+            raise ValueError(f"{measurement}: Tag-Alias kollidiert mit {', '.join(sorted(conflicting))}")
         if len(set(current)) != len(current) or set(current) & (set(aliases.values()) | extra_tags):
             raise ValueError(f"Felder und Tags in {measurement} müssen eindeutig heißen")
         seen=used.setdefault(measurement,set())

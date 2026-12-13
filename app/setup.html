@@ -1164,7 +1164,7 @@ async function exportAction(kind) {
       }).join("\n"), result.targets.some(target => target.error));
       return;
     }
-    const result=await api("preview",payload());
+    const result=await api("preview",{...payload(),language:setupLanguage});
     if (kind==="dashboard-download") {
       downloadFile(new Blob([JSON.stringify(result.dashboard,null,2)],{type:"application/json"}),"pv-prognose-grafana.json");
       return;

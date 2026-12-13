@@ -922,7 +922,10 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200,recommend_training(config))
                 return
             if self.path=="/api/preview":
-                dashboard,queries=grafana_dashboard(config)
+                language = body.get("language", "en")
+                if language not in ("de", "en"):
+                    raise ValueError("Unbekannte Sprache")
+                dashboard,queries=grafana_dashboard(config, language=language)
                 self.send(200,{"dashboard":dashboard,"queries":queries,"lines":export_preview(config)})
                 return
             if self.path=="/api/output-test":

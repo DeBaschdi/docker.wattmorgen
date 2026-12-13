@@ -25,9 +25,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from output_config import (CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
+from output_config import (BENCHMARK_RANKING_TIME, CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
                            FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER, INTEGER_FIELDS, OVERVIEW_FIELDS,
-                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_BENCHMARK_OVERVIEW,
+                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_BENCHMARK_RANKING,
                            WEATHER_LABEL, WEATHER_LIVE)
 from settings import available, influx_headers, influx_query, quoted
 
@@ -176,65 +176,165 @@ GRAFANA_RANGES = (
 )
 
 
-def add_benchmark_tables(output, custom, datasource, panels, queries):
-    fields = {"rank": "Rang", "forecast_kwh": "Aktuelle Prognose", "measured_kwh": "Istwert",
-              "error_pct": "Abweichung (%)", "forecast_coverage_pct": "Prognoseabdeckung (%)",
-              "paired_intervals": "Vergleichsintervalle"}
-    mapping = output["series"][WEATHER_BENCHMARK_OVERVIEW] if custom else {
-        "measurement": WEATHER_BENCHMARK_OVERVIEW, "fields": {field: field for field in fields}}
-    selected = qualified(output["retention"] if custom else SERIES[WEATHER_BENCHMARK_OVERVIEW][1], mapping["measurement"])
-    model = quoted(output.get("tags", {}).get("model", "model"))
-    selector = ", ".join(f"{quoted(actual)} AS {quoted(label)}"
-                         for key, label in fields.items() if (actual := mapping["fields"].get(key)))
-    energy = "watth" if custom and output["energy_unit"] == "Wh" else "kwatth"
+def benchmark_variables(source, datasource, labels, language, date_field):
+    def choice(name, label, options):
+        values = [{"value": value, "text": text, "selected": index == 0}
+                  for index, (value, text) in enumerate(options)]
+        return {"name": name, "label": labels[label], "type": "custom",
+                "query": ", ".join(item["text"] + " : " + item["value"] for item in values),
+                "current": values[0], "options": values}
 
-    def override(field, unit, missing=None):
-        properties = [{"id": "unit", "value": unit}]
-        if missing is not None:
-            properties.append({"id": "mappings", "value": [missing]})
-        return {"matcher": {"id": "byName", "options": field}, "properties": properties}
+    # The optional middle part of the alias contains the second translation.
+    # Dated rows use the same ISO label in both languages.
+    date_regex = {
+        "de": r"/^(?<text>[^|]+)\|(?:[^|]+\|)?(?<value>-?\d+)$/",
+        "en": r"/^(?:[^|]+\|)?(?<text>[^|]+)\|(?<value>-?\d+)$/",
+    }
+    date_query = (f'SELECT DISTINCT({date_field}) AS "value" FROM {source} '
+                  f"""WHERE "period" = 'day' AND time = '{BENCHMARK_RANKING_TIME}'""")
+    return [
+        choice("benchmark_period", "period", [
+            ("day", labels["day"]), ("week", labels["week"]), ("month", labels["month"]),
+            ("year", labels["year"]), ("all", labels["all"]),
+        ]),
+        {"name": "benchmark_date", "label": labels["date"], "type": "query", "datasource": datasource,
+         "query": date_query, "definition": date_query, "regex": date_regex[language],
+         "description": labels["date_hint"], "current": {"value": "-1", "text": labels["yesterday"]},
+         "options": [], "refresh": 1, "sort": 2, "skipUrlSync": True},
+        choice("benchmark_limit", "limit", [("5", "Top 5"), ("2147483647", labels["models"])]),
+    ]
+
+
+BENCHMARK_LABELS = {
+    "de": {
+        "period": "Vergleichszeitraum", "day": "Tag", "week": "Woche", "month": "Monat", "year": "Jahr",
+        "all": "Gesamter Zeitraum", "date": "Stichtag", "yesterday": "Gestern", "limit": "Rangliste",
+        "models": "Alle Modelle", "title": "Wettermodellvergleich",
+        "summary": "Wettermodellvergleich · Zeitraum", "ranking": "Wettermodellvergleich · Rangliste",
+        "rank": "Rang", "model": "Wettermodell", "forecast_kwh": "Prognose", "measured_kwh": "Istwert",
+        "error_pct": "Abweichung", "rank_error_pct": "Rangfehler", "forecast_coverage_pct": "Prognoseabdeckung",
+        "window_start_s": "Von", "window_end_s": "Bis", "window_open": "Status",
+        "days_comparable": "Vergleichbare Tage", "days_completed": "Abgeschlossene Tage",
+        "models_ranked": "Bewertete Modelle", "open": "Läuft noch", "closed": "Abgeschlossen",
+        "date_hint": ("Wähle einen Tag. Bei Woche, Monat oder Jahr zählt der Kalenderzeitraum dieses Tages. "
+                      "Für den gesamten Zeitraum gilt das Datum aus der Übersicht."),
+        "summary_hint": ("Vergleichbare Tage haben sowohl Prognosen als auch PV-Messungen. "
+                         "Laufende Tage zählen erst nach Abschluss. Bei langen Zeiträumen können aufgezeichnete Tage fehlen."),
+        "ranking_hint": ("Für bewertete Modelle zeigen Prognose und Istwert die gleichen Messintervalle. "
+                         "Der Rangfehler mittelt die absoluten Tagesfehler, gewichtet nach Tagesertrag. "
+                         "Ohne Rang zeigt die Prognose den verfügbaren Zwischenstand. Dessen Abdeckung steht in der letzten Spalte."),
+    },
+    "en": {
+        "period": "Comparison period", "day": "Day", "week": "Week", "month": "Month", "year": "Year",
+        "all": "All time", "date": "Reference date", "yesterday": "Yesterday", "limit": "Ranking",
+        "models": "All models", "title": "Weather model comparison",
+        "summary": "Weather model comparison · Period", "ranking": "Weather model comparison · Ranking",
+        "rank": "Rank", "model": "Weather model", "forecast_kwh": "Forecast", "measured_kwh": "Measured",
+        "error_pct": "Error", "rank_error_pct": "Ranking error", "forecast_coverage_pct": "Forecast coverage",
+        "window_start_s": "From", "window_end_s": "Through", "window_open": "Status",
+        "days_comparable": "Comparable days", "days_completed": "Completed days",
+        "models_ranked": "Ranked models", "open": "In progress", "closed": "Completed",
+        "date_hint": ("Pick a date. Week, month and year use the calendar period containing that date. "
+                      "For all time, see the dates in the summary."),
+        "summary_hint": ("Comparable days have both forecasts and PV readings. Days in progress count once complete. "
+                         "Longer periods may include days with missing data."),
+        "ranking_hint": ("For ranked models, forecast and measured yield cover the same intervals. "
+                         "The ranking error averages absolute daily errors weighted by daily yield. "
+                         "For unranked models, the forecast shows the available estimate and its coverage."),
+    },
+}
+
+
+def add_benchmark_ranking(output, custom, datasource, panels, queries, language):
+    labels = BENCHMARK_LABELS[language]
+    definition = SERIES[WEATHER_BENCHMARK_RANKING]
+    mapping = output["series"][WEATHER_BENCHMARK_RANKING] if custom else {
+        "measurement": WEATHER_BENCHMARK_RANKING, "fields": {field: field for field in definition[2:]}}
+    source = qualified(output["retention"] if custom else definition[1], mapping["measurement"])
+    model = quoted(output.get("tags", {}).get("model", "model"))
+    field = {key: quoted(value) for key, value in mapping["fields"].items()}
+    unit = "watth" if custom and output["energy_unit"] == "Wh" else "kwatth"
+
+    # The date stays selected across period changes. Use calendar boundaries from
+    # Wattmorgen to respect site time, including weeks and daylight-saving changes.
+    date_value = "${benchmark_date:raw}"
+    period_value = "${benchmark_period:singlequote}"
+    date_tag_value = "${benchmark_date:singlequote}"
+    where = (f'FROM {source} WHERE "period" = {period_value} AND {field["model_available"]} = 1 AND ('
+             f"""("period" = 'all' AND "ranking_window" = 'all') OR """
+             f"""("period" != 'all' AND ("ranking_window" = {date_tag_value} OR """
+             f"""("ranking_window" != '-1' AND {field["window_start_s"]} <= {date_value} """
+             f"""AND {field["window_end_s"]} >= {date_value}))))""")
+
+    def selection(keys):
+        return ", ".join(f"{field[key]}{' * 1000' if key in ('window_start_s', 'window_end_s') else ''} "
+                         f"AS {quoted(labels[key])}" for key in keys)
+
+    def override(key, **properties):
+        return {"matcher": {"id": "byName", "options": labels[key]},
+                "properties": [{"id": name, "value": value} for name, value in properties.items()]}
 
     def unavailable_below(cutoff):
-        return {"type": "range", "options": {"from": -1e31, "to": cutoff, "result": {"text": "—"}}}
+        return [{"type": "range", "options": {"from": -1e31, "to": cutoff, "result": {"text": "—"}}}]
 
-    overrides = [
-        override("Zeitraum", "time:DD.MM.YYYY"),
-        override("Rang", "none", {"type": "value", "options": {"2147483647": {"text": "—"}}}),
-        override(fields["forecast_kwh"], energy),
-        override(fields["measured_kwh"], energy, unavailable_below(-0.00001)),
-        override(fields["error_pct"], "percent", unavailable_below(-1e20)),
-        override(fields["forecast_coverage_pct"], "percent"),
-    ]
-    y = max((panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in panels), default=0)
-    for period, label, retention in (("day", "Tag", "31d"), ("week", "Woche", "90d"),
-                                     ("month", "Monat", "366d"), ("year", "Jahr", "730d")):
-        title = "Wettermodellvergleich · " + label
-        query = (f'SELECT {model} AS "Wettermodell", {selector} FROM {selected} '
-                 f'WHERE "period" = \'{period}\' AND time >= now() - {retention} ORDER BY time DESC')
+    def append_panel(kind, title, description, query, y, height, **options):
         panels.append({
-            "id": len(panels) + 1, "type": "table", "title": title, "datasource": datasource,
-            "gridPos": {"x": 0, "y": y, "w": 24, "h": 9},
-            "description": ("Die aktuelle Prognose summiert die verfügbaren Tageslichtintervalle. Unter 100 % Abdeckung ist es eine Teilsumme. "
-                            "Istwert und Abweichung verwenden dieselben Vergleichsintervalle. "
-                            "Rang 1 hat die kleinste absolute prozentuale Abweichung."),
+            "id": len(panels) + 1, "type": kind, "title": labels[title], "description": labels[description],
+            "datasource": datasource, "gridPos": {"x": 0, "y": y, "w": 24, "h": height},
             "targets": [{"refId": "A", "datasource": datasource, "query": query,
                          "rawQuery": True, "resultFormat": "table"}],
-            "transformations": [{"id": "organize", "options": {
-                "renameByName": {"Time": "Zeitraum"},
-                "indexByName": {"Time": 0, "Rang": 1, "Wettermodell": 2, "Aktuelle Prognose": 3,
-                                "Istwert": 4, "Abweichung (%)": 5, "Prognoseabdeckung (%)": 6,
-                                "Vergleichsintervalle": 7}}}],
-            "fieldConfig": {"defaults": {"noValue": "—", "decimals": 2, "custom": {"minWidth": 85}},
-                            "overrides": overrides},
-            "options": {"showHeader": True, "enablePagination": True, "cellHeight": "sm",
-                        "sortBy": [{"displayName": "Rang", "desc": False},
-                                   {"displayName": "Zeitraum", "desc": True}]},
+            **options,
         })
-        queries.append({"title": title, "query": query})
-        y += 9
+        queries.append({"title": labels[title], "query": query})
+
+    y = max((panel["gridPos"]["y"] + panel["gridPos"]["h"] for panel in panels), default=0)
+    date_unit = "time:DD.MM.YYYY" if language == "de" else "time:YYYY-MM-DD"
+    context = ("window_start_s", "window_end_s", "days_comparable", "days_completed", "models_ranked", "window_open")
+    append_panel(
+        "stat", "summary", "summary_hint", f"SELECT {selection(context)} {where} LIMIT 1", y, 4,
+        fieldConfig={
+            "defaults": {"noValue": "—", "decimals": 0},
+            "overrides": [
+                override("window_start_s", unit=date_unit), override("window_end_s", unit=date_unit),
+                override("window_open", mappings=[{"type": "value", "options": {
+                    "0": {"text": labels["closed"]}, "1": {"text": labels["open"]}}}]),
+            ],
+        },
+        options={"reduceOptions": {"fields": "/^(?!Time$).+$/", "calcs": ["lastNotNull"]},
+                 "graphMode": "none", "colorMode": "none", "textMode": "value_and_name",
+                 "text": {"titleSize": 12, "valueSize": 17}},
+    )
+
+    columns = ("rank", "model", "forecast_kwh", "measured_kwh", "error_pct", "rank_error_pct", "forecast_coverage_pct")
+    rank = {"field": labels["rank"], "desc": False}
+    sort = [rank, {"field": labels["model"], "desc": False}]
+    query = f'SELECT {model} AS {quoted(labels["model"])}, {selection(key for key in columns if key != "model")} {where}'
+    append_panel(
+        "table", "ranking", "ranking_hint", query, y + 4, 10,
+        transformations=[
+            {"id": "sortBy", "options": {"sort": sort}},
+            {"id": "limit", "options": {"limitField": "${benchmark_limit:raw}"}},
+            {"id": "organize", "options": {"excludeByName": {"Time": True},
+                                          "indexByName": {labels[key]: index for index, key in enumerate(columns)}}},
+        ],
+        fieldConfig={
+            "defaults": {"noValue": "—", "decimals": 2, "custom": {"minWidth": 85}},
+            "overrides": [
+                override("rank", decimals=0, mappings=[{"type": "value", "options": {"2147483647": {"text": "—"}}}]),
+                override("forecast_kwh", unit=unit, mappings=unavailable_below(-0.00001)),
+                override("measured_kwh", unit=unit, mappings=unavailable_below(-0.00001)),
+                override("error_pct", unit="percent", mappings=unavailable_below(-1e20)),
+                override("rank_error_pct", unit="percent", mappings=unavailable_below(-1e20)),
+                override("forecast_coverage_pct", unit="percent", mappings=unavailable_below(-0.00001)),
+            ],
+        },
+        options={"showHeader": True, "enablePagination": True, "cellHeight": "sm",
+                 "sortBy": [{"displayName": labels["rank"], "desc": False}]},
+    )
+    return benchmark_variables(source, datasource, labels, language, field["ranking_anchor"])
 
 
-def grafana_dashboard(cfg, datasource_uid="${DS_PV}"):
+def grafana_dashboard(cfg, datasource_uid="${DS_PV}", *, language="de"):
     output = cfg["export"]
     custom = output["mode"]=="custom"
     ds = {"type":"influxdb","uid":datasource_uid}
@@ -389,8 +489,9 @@ def grafana_dashboard(cfg, datasource_uid="${DS_PV}"):
         for panel in panels:
             panel["gridPos"]["y"] = y
             y += panel["gridPos"]["h"]
-    if cfg["forecast"].get("weather_benchmark") and (not custom or WEATHER_BENCHMARK_OVERVIEW in output["series"]):
-        add_benchmark_tables(output, custom, ds, panels, queries)
+    benchmark = []
+    if cfg["forecast"].get("weather_benchmark") and (not custom or WEATHER_BENCHMARK_RANKING in output["series"]):
+        benchmark = add_benchmark_ranking(output, custom, ds, panels, queries, language)
     scopes_options=[{"text":label,"value":key,"selected":key==active[0]} for key,label in scopes]
     # Custom variable values are string IDs validated by settings.py.
     name_list = ", ".join(label.replace(","," ").replace(" : "," ")+" : "+key for key,label in scopes)
@@ -405,7 +506,7 @@ def grafana_dashboard(cfg, datasource_uid="${DS_PV}"):
             "templating":{"list":[{"name":"scope","type":"custom","label":"Dachfläche","query":name_list,
                                    "current":{"value":active[0],"text":active[1]},"options":scopes_options},
                                   {"name":"curve","type":"custom","label":"Kennzahlen & Ertrag","query":curve_list,
-                                   "current":default_curve,"options":curve_options}]},
+                                   "current":default_curve,"options":curve_options}, *benchmark]},
             "panels":panels}, queries
 
 
@@ -413,7 +514,7 @@ def grafana_package(config, link, database, language):
     """Provision the saved InfluxQL connection alongside a matching dashboard."""
     identifier = sha256(f'{link["url"]}\n{link.get("org", "")}\n{database}'.encode()).hexdigest()[:16]
     uid = f"wattmorgen-{identifier}"
-    dashboard, _ = grafana_dashboard(config, uid)
+    dashboard, _ = grafana_dashboard(config, uid, language=language)
     dashboard.pop("__inputs")
     data = {"name":f"Wattmorgen ({database}, {identifier[:8]})", "uid":uid, "type":"influxdb", "access":"proxy",
             "url":link["url"].replace("$", "$$"), "jsonData":{"dbName":database.replace("$", "$$"), "httpMode":"GET"}}

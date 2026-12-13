@@ -26,13 +26,14 @@ import pandas as pd
 
 import data_sources
 from forecast_band import EnsembleBand, mean_points, points
-from output_config import WEATHER_BENCHMARK_OVERVIEW
+from output_config import WEATHER_BENCHMARK_OVERVIEW, WEATHER_BENCHMARK_RANKING
 from outputs import grafana_dashboard
 import service
 import setup_server
 from settings import load, normalize
 from shade_settings import site_directory, training_signature
-from weather_benchmark import SCHEMA, UNRANKED, overview_points, refresh, save_predictions, scores
+from weather_benchmark import (SCHEMA, UNRANKED, archive_completed_days, expected_daylight, overview_points,
+                               ranking_points, ranking_tables, refresh, save_predictions, scores)
 from data_sources import STRINGS
 from weather_models import MODELS, catalog, weather_choices
 from weather_models import ilmeteo, kachelmann
@@ -244,18 +245,64 @@ class BenchmarkTest(unittest.TestCase):
         self.assertEqual(measured["ifs"]["rank"], 2)
         self.assertEqual(measured["gem"]["rank"], 0)
 
-    def test_grafana_benchmark_is_optional_and_has_four_calendar_tables(self):
+    def test_ranking_archives_shared_completed_days_and_preserves_daily_errors(self):
+        today = pd.Timestamp("2026-12-13", tz=data_sources.TZ)
+        keys = ("ruc", "d2", "ifs")
+        with sqlite3.connect(":memory:") as conn:
+            conn.executescript(SCHEMA)
+            for back, powers in ((2, (600., 800.)), (1, (1400., 1200.)), (0, (2000., 2000.))):
+                day = today - pd.DateOffset(days=back)
+                slots = expected_daylight(day, day + pd.DateOffset(days=1))
+                timestamps = pd.to_datetime(slots, unit="s", utc=True)
+                issued = timestamps[0] - pd.Timedelta(minutes=1)
+                conn.executemany("INSERT INTO measurements VALUES(?, ?)", [(int(slot), 1000.) for slot in slots])
+                for key, power in zip(keys, powers):
+                    save_predictions(conn, key, pd.Series(power, index=timestamps), issued)
+                save_predictions(conn, "ifs", pd.Series(1000., index=timestamps[:4]), issued)
+            archive_completed_days(conn, today + pd.Timedelta(hours=13), keys)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM ranking_days").fetchone()[0], 2)
+            conn.execute("DELETE FROM measurements")
+            conn.execute("DELETE FROM forecasts")
+            points = ranking_points(ranking_tables(conn, today, keys), today, keys)
+        point = lambda period, window, model: next(
+            row for row in points if row.tags["period"] == period and row.tags["ranking_window"] == window
+            and row.tags["model"] == MODELS[model].label)
+        result = point("all", "all", "ruc").fields
+        self.assertEqual(result["days_comparable"], 2)
+        self.assertAlmostEqual(result["error_pct"], 0., delta=1.)
+        self.assertAlmostEqual(result["rank_error_pct"], 40.)
+        self.assertEqual(result["rank"], 2)
+        self.assertEqual(point("all", "all", "d2").fields["rank"], 1)
+        self.assertEqual(point("all", "all", "ifs").fields["rank"], UNRANKED)
+        alias = point("day", "-1", "ruc")
+        self.assertEqual(alias.fields["ranking_anchor"], "Gestern|Yesterday|-1")
+        self.assertEqual(alias.fields["window_start_s"], int((today - pd.DateOffset(days=1)).timestamp()))
+        self.assertEqual(point("day", "2026-12-13", "ruc").fields["rank"], UNRANKED)
+
+    def test_grafana_benchmark_is_optional_and_has_one_filterable_table(self):
         settings = load()
         dashboard, _ = grafana_dashboard(settings)
         self.assertFalse(any("Wettermodellvergleich" in panel["title"] for panel in dashboard["panels"]))
         enabled = {**settings, "forecast": {**settings["forecast"], "weather_benchmark": True}}
-        dashboard, _ = grafana_dashboard(enabled)
-        tables = [panel for panel in dashboard["panels"] if "Wettermodellvergleich" in panel["title"]]
-        self.assertEqual(len(tables), 4)
-        for period, panel in zip(("day", "week", "month", "year"), tables):
-            self.assertEqual(panel["type"], "table")
-            self.assertIn(WEATHER_BENCHMARK_OVERVIEW, panel["targets"][0]["query"])
-            self.assertIn('"error_pct" AS "Abweichung (%)"', panel["targets"][0]["query"])
-            self.assertEqual(panel["options"]["sortBy"][0], {"displayName": "Rang", "desc": False})
-            self.assertIn(f"'{period}'", panel["targets"][0]["query"])
+        dashboard, _ = grafana_dashboard(enabled, datasource_uid="test")
+        summary, table = [panel for panel in dashboard["panels"] if "Wettermodellvergleich" in panel["title"]]
+        self.assertEqual((summary["type"], table["type"]), ("stat", "table"))
+        period, date, limit = dashboard["templating"]["list"][-3:]
+        self.assertEqual([option["value"] for option in period["options"]], ["day", "week", "month", "year", "all"])
+        self.assertEqual([var["current"]["value"] for var in (period, date, limit)], ["day", "-1", "5"])
+        self.assertEqual(date["datasource"]["uid"], "test")
+        self.assertIn("ranking_anchor", date["query"])
+        self.assertNotIn("$benchmark_period", date["query"])
+        for panel in (summary, table):
+            query = panel["targets"][0]["query"]
+            self.assertIn(WEATHER_BENCHMARK_RANKING, query)
+            self.assertIn("${benchmark_period:singlequote}", query)
+            self.assertIn("${benchmark_date:raw}", query)
+            self.assertNotIn("$__timeFilter", query)
+        sort, limit_view, _ = table["transformations"]
+        self.assertEqual(sort["options"]["sort"][0], {"field": "Rang", "desc": False})
+        self.assertEqual(limit_view["options"]["limitField"], "${benchmark_limit:raw}")
+        english, _ = grafana_dashboard(enabled, language="en")
+        self.assertEqual(english["panels"][-1]["title"], "Weather model comparison · Ranking")
+        self.assertEqual(english["templating"]["list"][-2]["current"]["text"], "Yesterday")
 
