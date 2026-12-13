@@ -291,7 +291,7 @@ def archive_params(start, end):
             "models": "era5_seamless"}
 
 
-def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
+def training_inputs(progress=lambda *_: None, *, refresh_pv=False, stage_progress=None):
     cache = STATE / "training"
     cache.mkdir(exist_ok=True)
     start = pd.Timestamp(CFG["train_from"], tz="UTC")
@@ -309,12 +309,14 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
         periods.append((cursor, stop))
         cursor = stop
     pv_parts, weather_parts = [], []
-    missing_cloud = []
+    weather_periods = []
     for number, (left, right) in enumerate(periods, 1):
+        block = f"Block {number} von {len(periods)}"
+        if stage_progress:
+            stage_progress("pv_quarters", 100 * (number-1) // len(periods), f"PV-Viertelstundenwerte laden · {block}")
         complete = right == left + pd.DateOffset(months=3)
         cache_id = left.strftime("%Y%m")
         actual_path = cache / f"sma-{cache_id}.pkl"
-        weather_path = cache / f"era5-{cache_id}.json"
         if complete and actual_path.exists() and not refresh_pv:
             pv = pd.read_pickle(actual_path)
         else:
@@ -329,10 +331,18 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
             continue
         pv_parts.append(pv)
         logging.info("Trainingsdaten %s bis %s · %s PV-Intervalle", left.date(), right.date(), len(pv))
-        phase = "Historische PV- und Wetterdaten" if use_weather else "Historische PV-Messwerte"
-        progress(5 + int(22 * number / len(periods)), f"{phase} · Block {number} von {len(periods)}")
-        if not use_weather:
-            continue
+        if stage_progress is None:
+            phase = "Historische PV- und Wetterdaten" if use_weather else "Historische PV-Messwerte"
+            progress(5 + int(22 * number / len(periods)), f"{phase} · {block}")
+        if use_weather:
+            weather_periods.append((left, right, complete, cache / f"era5-{cache_id}.json"))
+    if stage_progress:
+        stage_progress("pv_quarters", 100)
+    missing_cloud = []
+    for number, (left, right, complete, weather_path) in enumerate(weather_periods, 1):
+        if stage_progress:
+            block = f"Block {number} von {len(weather_periods)}"
+            stage_progress("era5", 90 * (number-1) // len(weather_periods), f"Historisches Wetter laden · {block}")
         if complete and weather_path.exists():
             weather = json.loads(weather_path.read_text())
             if "cloud_cover" not in weather:
@@ -344,7 +354,11 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
                 atomic_json(weather_path, weather)
         weather_parts.append(weather)
     if missing_cloud:
-        progress(28, "Wolkenbedeckung aus dem Wetterarchiv ergänzen")
+        message = "Wolkenbedeckung aus dem Wetterarchiv ergänzen"
+        if stage_progress:
+            stage_progress("era5", 90, message)
+        else:
+            progress(28, message)
         # Fill the additional variable in old cached quarters with one archive request.
         first = min(rows["time"][0] for _, rows in missing_cloud)
         last = max(rows["time"][-1] for _, rows in missing_cloud)
@@ -358,6 +372,8 @@ def training_inputs(progress=lambda *_: None, *, refresh_pv=False):
             if not any(value is not None for value in rows["cloud_cover"]):
                 raise ValueError(f"Wolkenbedeckung im Wetterarchiv fehlt für {path.stem}")
             atomic_json(path, rows)
+    if stage_progress and weather_periods:
+        stage_progress("era5", 100)
     if not pv_parts:
         return pd.DataFrame(), pd.DataFrame() if use_weather else None
     actuals = pd.concat(pv_parts).sort_index()

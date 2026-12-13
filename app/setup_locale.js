@@ -248,6 +248,21 @@ const english = {
   "Wattmorgen einrichten": "Set up Wattmorgen",
   "Lädt den Dienststatus …": "Loading service status…",
   "Fortschritt des Schattenprofiltrainings": "Shade profile training progress",
+  "Fortschritt im aktuellen Trainingsschritt": "Progress within the current training stage",
+  "Schritt": "Stage",
+  "gesamt": "overall",
+  "Daten": "Data",
+  "PV-Viertelstundenwerte laden": "Loading PV quarter-hour readings",
+  "Historisches Wetter laden": "Loading historical weather",
+  "Stationsmessungen laden": "Loading weather station readings",
+  "Gespeicherten Geländehorizont verwenden": "Applying the saved terrain horizon",
+  "PV-Minutenwerte und Kalibrierung": "Loading minute readings and calibrating",
+  "Schattenprofile je String berechnen": "Building the shade profile for each string",
+  "Satellitenarchiv": "Satellite archive",
+  "CSV-Datei": "CSV file",
+  "PV-Messwerte": "PV measurements",
+  "Direkteinstrahlung": "Direct irradiance",
+  "MeteoSchweiz": "MeteoSwiss",
   "Anlagenstandort": "System location",
   "Breitengrad": "Latitude",
   "Längengrad": "Longitude",
@@ -307,6 +322,32 @@ const english = {
   "PV-Strings": "PV strings",
   "String hinzufügen": "Add string",
   "Prognose": "Forecast",
+  "PV-Prognose": "PV forecast",
+  "Prognose-Einstellungen": "Forecast settings",
+  "Aktualisieren": "Refresh",
+  "Heute": "Today",
+  "Morgen": "Tomorrow",
+  "Übermorgen": "Day after tomorrow",
+  "Gesamtanlage": "Whole system",
+  "Kurven": "Curves",
+  "Uhrzeit in der PV-Prognose": "Time in the PV forecast",
+  "Zeige auf die Kurve, tippe darauf oder wähle mit den Pfeiltasten einen Zeitpunkt.": "Point at the chart, tap it or use the arrow keys to select a time.",
+  "Standorteinstellungen öffnen": "Open location settings",
+  "PV-String-Einstellungen öffnen": "Open PV string settings",
+  "Wähle eine gespeicherte Dachfläche und einen verfügbaren Tag.": "Select a saved array and an available day.",
+  "InfluxDB-Einstellungen öffnen": "Open InfluxDB settings",
+  "Prognose-Einstellungen öffnen": "Open forecast settings",
+  "Lädt Prognosedaten …": "Loading forecast data …",
+  "Speichere zuerst den Standort, mindestens eine Dachfläche und das InfluxDB-Ausgabeziel.": "Save the site, at least one array and the InfluxDB output first.",
+  "Prüfe die gespeicherten Einstellungen und speichere sie erneut.": "Check the saved settings and save them again.",
+  "Die Prognosen konnten nicht aus der InfluxDB-Ausgabe gelesen werden. Prüfe die Verbindung unter InfluxDB.": "Could not read forecasts from the InfluxDB output. Check the connection under InfluxDB.",
+  "Prognosedaten konnten nicht geladen werden. Versuche es erneut.": "Could not load forecast data. Try again.",
+  "Für diesen Tag sind noch keine Prognosedaten verfügbar.": "No forecast data is available for this day yet.",
+  "Dieser Tag liegt außerhalb des eingestellten Prognosezeitraums.": "This day is outside the configured forecast horizon.",
+  "Dieser Tag liegt außerhalb des eingestellten Wetterzeitraums.": "This day is outside the configured weather forecast horizon.",
+  "Wähle mindestens eine Kurve aus.": "Select at least one curve.",
+  "Für die ausgewählten Kurven liegen an diesem Tag keine Daten vor.": "The selected curves have no data for this day.",
+  "Für diesen Tag fehlen Daten zu folgenden Kurven": "Curves with no data for this day",
   "Schönwetter · weitere Tage": "Clear sky · days ahead",
   "Schönwetterauflösung": "Clear-sky interval",
   "Wetter · weitere Tage": "Weather · days ahead",
@@ -452,6 +493,7 @@ const english = {
   "Schattenende": "Shade ends",
   "Zeitraum entfernen": "Remove period",
   "Uhrzeit": "Time",
+  "Tag": "Day",
   "Schönwetter": "Clear sky",
   "Neu (W)": "Corrected power (W)",
   "Messpunkt entfernen": "Remove data point",
@@ -675,8 +717,11 @@ function uiText(source="") {
   if (setupLanguage === "de") return source;
   const text = source.trim();
   if (Object.hasOwn(english, text)) return source.replace(text, english[text]);
-  const unit = text.match(/^Minutenmessungen auswerten · Monat (\d+) von (\d+)$/);
-  if (unit) return "Analysing minute readings · month " + unit[1] + " of " + unit[2];
+  const block = text.match(/^(PV-Viertelstundenwerte laden|Historisches Wetter laden) · Block (\d+) von (\d+)$/);
+  if (block) return english[block[1]]+" · block "+block[2]+" of "+block[3];
+  const unit = text.match(/^(Minutenmessungen|Minutenprofile) auswerten · Monat (\d+) von (\d+)$/);
+  if (unit) return (unit[1] === "Minutenprofile" ? "Analysing minute profiles" : "Analysing minute readings")
+    + " · month " + unit[2] + " of " + unit[3];
   const string = text.match(/^Schattenprofil berechnen · String (\d+) von (\d+)$/);
   if (string) return "Building shade profile · string " + string[1] + " of " + string[2];
   const duplicate = text.match(/^Uhrzeit ([0-9:]+) ist doppelt eingetragen\.$/);

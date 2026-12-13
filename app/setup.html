@@ -95,7 +95,10 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 .period-days fieldset{margin:0;border:1px solid var(--line);border-radius:7px;min-width:0}
 .period-days .shade-row{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto}
 #training-box{margin-top:10px;font-size:14px}
-#training-box progress{width:100%;height:8px;display:block;margin:6px 0;accent-color:var(--accent)}
+#training-box progress,#training-stage-progress{width:100%;height:8px;display:block;margin:6px 0;accent-color:var(--accent)}
+#training-stage-progress{accent-color:#6eb7ef}
+#training-stage-detail{margin:10px 0 14px}
+#training-stage-detail p{margin:5px 0}
 #training-box[data-state=error]{color:var(--danger)}
 #shade-status[data-state=error]{color:var(--danger)}#shade-status:not([data-state=error]){color:var(--accent)}
 .brand{margin:0 0 10px}
@@ -146,6 +149,37 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
   .shade-row>button{justify-self:end}
 }
 @media(max-width:360px){#setup-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.forecast-preview-controls{display:grid;grid-template-columns:repeat(2,minmax(0,200px)) auto;gap:8px;align-items:end;justify-content:start;margin-top:12px}
+#forecast-preview-series{display:flex;flex-wrap:wrap;gap:7px 16px;margin:12px 0 0;padding:0;border:0;min-width:0;font-size:14px}
+#forecast-preview-series legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#forecast-preview-series label{display:flex;align-items:center;gap:6px;min-height:32px}
+#forecast-preview-series input{width:auto;min-height:auto;accent-color:var(--forecast-weather)}
+#forecast-preview-series small{color:var(--dim);font-variant-numeric:tabular-nums}
+#panel-pv-forecast{--forecast-clear:#eacf76;--forecast-weather:#92d9bf;--forecast-lower:#82b5f8;--forecast-upper:#e3a9dc}
+#forecast-preview-series label::after{content:"";width:18px;border-top:2px solid var(--series-color)}
+#forecast-preview-series label:has([data-forecast-series=lower])::after,
+#forecast-preview-series label:has([data-forecast-series=upper])::after{border-top-style:dashed}
+#panel-pv-forecast [data-forecast-series=clear],#forecast-preview-series label:has([data-forecast-series=clear]){--series-color:var(--forecast-clear)}
+#panel-pv-forecast [data-forecast-series=weather],#forecast-preview-series label:has([data-forecast-series=weather]){--series-color:var(--forecast-weather)}
+#panel-pv-forecast [data-forecast-series=lower],#forecast-preview-series label:has([data-forecast-series=lower]){--series-color:var(--forecast-lower)}
+#panel-pv-forecast [data-forecast-series=upper],#forecast-preview-series label:has([data-forecast-series=upper]){--series-color:var(--forecast-upper)}
+#forecast-preview-message:empty{display:none}
+#forecast-preview-message[data-state=error]{color:var(--danger)}
+#forecast-preview-date{margin:14px 0 6px;font-size:15px}
+#forecast-preview-chart{position:relative;cursor:crosshair;outline-offset:3px}
+#forecast-preview-chart:focus-visible{outline:2px solid var(--accent)}
+#forecast-preview-chart svg{display:block;width:100%;height:clamp(196px,31vw,303px);background:#141c21;border-radius:7px}
+#forecast-preview-chart text{font-size:12px;fill:var(--dim)}
+#forecast-preview-chart .grid{stroke:var(--line)}
+#forecast-preview-chart .curve{fill:none;stroke:var(--series-color);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#forecast-preview-chart circle{fill:var(--series-color)}
+#forecast-preview-chart .cursor{stroke:var(--dim);stroke-dasharray:3 3}
+#forecast-preview-instructions{font-size:13px}
+#forecast-preview-readings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));gap:7px;margin:10px 0 0;font-size:13px}
+#forecast-preview-readings div{border-top:2px solid var(--series-color,var(--line));padding:5px 6px 0}
+#forecast-preview-readings dt{color:var(--dim)}
+#forecast-preview-readings dd{margin:2px 0 0;font-variant-numeric:tabular-nums}
+@media(max-width:480px){.forecast-preview-controls{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .forecast-fields{align-items:stretch}
 .forecast-fields .field{height:100%;grid-template-rows:1fr auto;align-content:stretch;align-items:end}
 @media(max-width:550px){.wide{grid-column:span 1}}
@@ -187,7 +221,8 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <button type="button" role="tab" id="tab-site" aria-selected="true" aria-controls="panel-site">Standort</button>
 <button type="button" role="tab" id="tab-strings" aria-selected="false" aria-controls="panel-strings" tabindex="-1">PV-Strings</button>
 <button type="button" role="tab" id="tab-influx" aria-selected="false" aria-controls="panel-influx" tabindex="-1">InfluxDB</button>
-<button type="button" role="tab" id="tab-forecast" aria-selected="false" aria-controls="panel-forecast" tabindex="-1">Prognose</button>
+<button type="button" role="tab" id="tab-pv-forecast" aria-selected="false" aria-controls="panel-pv-forecast" tabindex="-1">PV-Prognose</button>
+<button type="button" role="tab" id="tab-forecast" aria-selected="false" aria-controls="panel-forecast" tabindex="-1">Prognose-Einstellungen</button>
 <button type="button" role="tab" id="tab-training" aria-selected="false" aria-controls="panel-training" tabindex="-1">Schattentraining</button>
 <button type="button" role="tab" id="tab-shade" aria-selected="false" aria-controls="shade-panel" tabindex="-1">Schattenkorrektur</button>
 <button type="button" role="tab" id="tab-mqtt" aria-selected="false" aria-controls="panel-mqtt" tabindex="-1">MQTT</button>
@@ -320,6 +355,11 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <div class="actions"><button type="button" id="shade-retrain" disabled>Schattenprofil neu trainieren</button></div>
 <p class="muted note" id="shade-training-status" role="status">Lädt den Trainingsstatus …</p>
 <progress id="shade-training-progress" aria-label="Fortschritt des Schattenprofiltrainings" max="100" hidden></progress>
+<div id="training-stage-detail" hidden>
+<p id="training-stage-label"><strong></strong></p>
+<progress id="training-stage-progress" aria-label="Fortschritt im aktuellen Trainingsschritt" max="100"></progress>
+<p class="muted note" id="training-stage-source"></p>
+</div>
 <p id="training-request-feedback" class="muted note" role="status" hidden></p>
 <p class="muted note">Das Training verwendet die gespeicherten Einstellungen und übernimmt manuelle Schattenkorrekturen.</p>
 <div id="training-source-note">
@@ -403,7 +443,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 </section>
 </div>
 <section class="card" role="tabpanel" id="panel-forecast" aria-labelledby="tab-forecast" hidden>
-<div class="settings-heading"><h2>Prognose</h2><a class="doc-link" data-admin="forecast-horizons zwei-horizonte" target="_blank" rel="noopener">Anleitung</a></div>
+<div class="settings-heading"><h2>Prognose-Einstellungen</h2><a class="doc-link" data-admin="forecast-horizons zwei-horizonte" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Wähle, welche Wetterdaten Wattmorgen für deine PV-Prognose verwendet.</p>
 <div class="fields forecast-fields">
 <label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
@@ -506,6 +546,39 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <button type="submit" class="primary">Speichern und starten</button>
 </div>
 </form>
+<section class="card" role="tabpanel" id="panel-pv-forecast" aria-labelledby="tab-pv-forecast" hidden>
+<div class="settings-heading"><h2>PV-Prognose</h2><a class="doc-link" data-admin="pv-forecast-in-the-web-ui pv-prognose-in-der-webui" target="_blank" rel="noopener">Anleitung</a></div>
+<div class="forecast-preview-controls">
+<label class="field">Dachfläche<select id="forecast-preview-scope"><option value="gesamt">Gesamtanlage</option></select></label>
+<label class="field">Tag<select id="forecast-preview-day">
+<option value="0">Heute</option><option value="1">Morgen</option><option value="2">Übermorgen</option>
+</select></label>
+<button type="button" id="forecast-preview-refresh">Aktualisieren</button>
+</div>
+<fieldset id="forecast-preview-series">
+<legend>Kurven</legend>
+<label><input type="checkbox" data-forecast-series="clear" checked> <span>Schönwetterprofil</span></label>
+<label><input type="checkbox" data-forecast-series="weather" checked> <span>Wetterprognose ohne Livekorrektur</span></label>
+<label><input type="checkbox" data-forecast-series="lower" checked> <span>Untere Prognosegrenze</span><small data-forecast-percentile="lower"></small></label>
+<label><input type="checkbox" data-forecast-series="upper" checked> <span>Obere Prognosegrenze</span><small data-forecast-percentile="upper"></small></label>
+</fieldset>
+<p class="muted note" id="forecast-preview-message" role="status"></p>
+<div class="actions" id="forecast-preview-actions" hidden>
+<button type="button" data-open-tab="tab-site">Standorteinstellungen öffnen</button>
+<button type="button" data-open-tab="tab-strings">PV-String-Einstellungen öffnen</button>
+<button type="button" data-open-tab="tab-influx">InfluxDB-Einstellungen öffnen</button>
+<button type="button" data-open-tab="tab-forecast">Prognose-Einstellungen öffnen</button>
+</div>
+<div id="forecast-preview-result" hidden>
+<h3 id="forecast-preview-date"></h3>
+<div id="forecast-preview-chart" tabindex="0" role="slider" aria-orientation="horizontal"
+     aria-label="Uhrzeit in der PV-Prognose" aria-describedby="forecast-preview-instructions" aria-valuemin="0">
+<svg aria-hidden="true"></svg>
+</div>
+<p class="muted note" id="forecast-preview-instructions">Zeige auf die Kurve, tippe darauf oder wähle mit den Pfeiltasten einen Zeitpunkt.</p>
+<dl id="forecast-preview-readings" hidden></dl>
+</div>
+</section>
 <section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
 <div class="settings-heading"><h2>Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Wähle einen String und einen Tag. Gespeicherte Wattwerte an diesen Uhrzeiten haben Vorrang vor dem berechneten oder gelernten Profil und gelten jedes Jahr.</p>
@@ -623,7 +696,7 @@ function openTab(tab, tabs, changed) {
 }
 
 function setupTabChanged(tab) {
-  document.querySelector("#setup-submit").hidden=["tab-shade","tab-debug"].includes(tab.id);
+  document.querySelector("#setup-submit").hidden=["tab-pv-forecast","tab-shade","tab-debug"].includes(tab.id);
   document.dispatchEvent(new CustomEvent("wattmorgen-tab-change",{detail:tab.id}));
 }
 
@@ -1934,6 +2007,7 @@ async function submit(path) {
       satellitePresetPending=false;
       automaticWeatherChoice = false;
       const saved=await api("config");
+      previewForecast.setConfig(saved);
       trainingDefaultOffer.hidden=!saved.training_default_offer;
       savedWeatherKey=weatherKey(saved);
       loadTerrainHorizon(saved.terrain_horizon);
@@ -1968,6 +2042,23 @@ const shadeRetrain=document.querySelector("#shade-retrain");
 const shadeTrainingStatus=document.querySelector("#shade-training-status");
 const trainingRequestFeedback=document.querySelector("#training-request-feedback");
 const shadeTrainingProgress=document.querySelector("#shade-training-progress");
+const stageDetail=document.querySelector("#training-stage-detail");
+const stageName=stageDetail.querySelector("strong");
+const stageProgress=document.querySelector("#training-stage-progress");
+const stageSource=document.querySelector("#training-stage-source");
+
+function stageHeading(stage) {
+  return uiText("Schritt")+" "+stage.number+"/"+stage.total+" · "+uiText(stage.label);
+}
+
+function showTrainingStage(stage) {
+  stageDetail.hidden=!stage;
+  if (!stage) return;
+  stageProgress.value=stage.percent;
+  uiMessage(stageName,()=>stageHeading(stage)+" · "+stage.percent+" %");
+  stageSource.hidden=!stage.source;
+  if (stage.source) uiMessage(stageSource,()=>uiText("Daten")+" · "+stage.source.split(" · ").map(uiText).join(" · "));
+}
 const shadeSave=document.querySelector("#shade-save");
 const shadeAdd=document.querySelector("#shade-add");
 const shadePeriods=document.querySelector("#shade-periods");
@@ -2297,6 +2388,7 @@ async function status() {
     box.hidden=!(queued || running || training?.status==="error");
     shadeTrainingProgress.hidden=!running;
     shadeTrainingProgress.value=training?.percent??0;
+    showTrainingStage(running ? training.stage : null);
     if (training || queued) {
       box.dataset.state=queued?"queued":training.status;
       const progress=document.querySelector("#training-progress");
@@ -2306,12 +2398,14 @@ async function status() {
       const progressLabel=() => {
         let label=uiText(queued?"Neutraining eingeplant.":training.message);
         if (initial && !queued) label=uiText("Ersttraining")+" · "+label;
-        if (running) label+=" · "+training.percent+" %";
+        if (running) label+=" · "+training.percent+" % "+uiText("gesamt");
         if (!queued && training.status==="done") label+=" · "+Math.floor(training.seconds/60)+" min "+training.seconds%60+" s";
         if (!queued && training.status==="error") label=uiText("Training fehlgeschlagen")+" · "+label;
         return label;
       };
-      uiMessage(document.querySelector("#training-label"), progressLabel);
+      uiMessage(document.querySelector("#training-label"), () => training?.stage && running
+        ? stageHeading(training.stage)+" · "+training.stage.percent+" % · "+training.percent+" % "+uiText("gesamt")
+        : progressLabel());
       uiMessage(shadeTrainingStatus, progressLabel);
     } else {
       uiMessage(shadeTrainingStatus, () => uiText(update.can_train ? "Bereit zum Trainieren." :
@@ -2325,6 +2419,7 @@ async function status() {
   } catch (_) {
     shadeRetrain.disabled=true;
     shadeTrainingProgress.hidden=true;
+    showTrainingStage(null);
     uiMessage(shadeTrainingStatus, () => uiText("Dienststatus vorübergehend nicht verfügbar."));
     uiMessage(document.querySelector("#status"), () => uiText("Dienststatus vorübergehend nicht verfügbar."));
   }
@@ -2415,11 +2510,290 @@ debugForm.addEventListener("submit", async event => {
   finally { button.disabled = false; }
 });
 
+const previewForecast = (() => {
+  const panel=document.querySelector("#panel-pv-forecast");
+  const scope=panel.querySelector("#forecast-preview-scope");
+  const day=panel.querySelector("#forecast-preview-day");
+  const refresh=panel.querySelector("#forecast-preview-refresh");
+  const note=panel.querySelector("#forecast-preview-message");
+  const actions=panel.querySelector("#forecast-preview-actions");
+  const result=panel.querySelector("#forecast-preview-result");
+  const date=panel.querySelector("#forecast-preview-date");
+  const chart=panel.querySelector("#forecast-preview-chart");
+  const svg=chart.querySelector("svg");
+  const readings=panel.querySelector("#forecast-preview-readings");
+  const checkboxes=[...panel.querySelectorAll("input[data-forecast-series]")];
+  const series={
+    clear:"Schönwetterprofil", weather:"Wetterprognose ohne Livekorrektur",
+    lower:"Untere Prognosegrenze", upper:"Obere Prognosegrenze"
+  };
+  const errorNotes={
+    setup_required:["Speichere zuerst den Standort, mindestens eine Dachfläche und das InfluxDB-Ausgabeziel.","tab-site","tab-influx"],
+    setup_invalid:["Prüfe die gespeicherten Einstellungen und speichere sie erneut.","tab-site","tab-influx"],
+    output_unavailable:["Die Prognosen konnten nicht aus der InfluxDB-Ausgabe gelesen werden. Prüfe die Verbindung unter InfluxDB.","tab-influx"],
+    invalid_selection:["Wähle eine gespeicherte Dachfläche und einen verfügbaren Tag.","tab-strings"]
+  };
+  let saved=null, request=null, snapshot=null, inspection=null, activeTimes=[], plot=null;
+  let cursorLayer=null;
+
+  function setNote(value, tabs=[], error=false) {
+    note.dataset.state=error?"error":"";
+    uiMessage(note,typeof value==="function" ? value : ()=>uiText(value));
+    for (const button of actions.querySelectorAll("button")) button.hidden=!tabs.includes(button.dataset.openTab);
+    actions.hidden=tabs.length===0;
+  }
+
+  function setConfig(data) {
+    saved=data;
+    const selection=scope.value;
+    const system=new Option("","gesamt");
+    uiMessage(system,()=>uiText("Gesamtanlage"));
+    scope.replaceChildren(system,...(data.strings||[]).map(row=>sourceOption(row.name,row.id)));
+    scope.value=[...scope.options].some(option=>option.value===selection)?selection:"gesamt";
+    if (!panel.hidden) load();
+  }
+
+  function element(tag, attributes, contents) {
+    const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for (const [name,value] of Object.entries(attributes)) node.setAttribute(name,value);
+    if (contents!=null) node.textContent=contents;
+    return node;
+  }
+
+  const formatter=options=>new Intl.DateTimeFormat(setupLanguage==="de"?"de-DE":"en-GB",options);
+  const number=options=>new Intl.NumberFormat(setupLanguage,options);
+  const showTime=(time,details=false)=>formatter({
+    timeZone:snapshot.timezone,hour:"2-digit",minute:"2-digit",hourCycle:"h23",
+    ...(details?{timeZoneName:"short"}:{})
+  }).format(time);
+
+  function name(key) {
+    const percentile=Number(snapshot?.percentile ?? saved?.forecast?.band_percentile);
+    const bound=key==="lower"?percentile:key==="upper"?100-percentile:0;
+    return uiText(series[key])+(bound>0&&bound<100?" (P"+bound+")":"");
+  }
+
+  function updatePercentiles() {
+    const percentile=Number(snapshot?.percentile ?? saved?.forecast?.band_percentile);
+    for (const badge of panel.querySelectorAll("[data-forecast-percentile]")) {
+      const bound=badge.dataset.forecastPercentile==="lower"?percentile:100-percentile;
+      badge.textContent=bound>0&&bound<100?"P"+bound:"";
+    }
+  }
+
+  function inspect(time) {
+    if (!plot || !cursorLayer || !activeTimes.length) return;
+    let low=0,high=activeTimes.length-1;
+    while (low<high) {
+      const middle=Math.floor((high+low)/2);
+      if (activeTimes[middle]<time) low=middle+1;
+      else high=middle;
+    }
+    const selected=low>0&&time-activeTimes[low-1]<=activeTimes[low]-time?low-1:low;
+    inspection=activeTimes[selected];
+    const x=plot.x(inspection);
+    cursorLayer.replaceChildren(element("line",{x1:x,x2:x,y1:plot.top,y2:plot.bottom,class:"cursor"}));
+    const clock=showTime(inspection,true);
+    const inspected=[[uiText("Uhrzeit"),clock]];
+    for (const key of plot.keys) {
+      const watts=snapshot.series[key].get(inspection);
+      if (watts!=null) cursorLayer.append(element("circle",{cx:x,cy:plot.y(watts),r:3.5,"data-forecast-series":key}));
+      inspected.push([name(key),watts==null?"—":number({maximumFractionDigits:0}).format(watts)+" W",key]);
+    }
+    readings.replaceChildren(...inspected.map(([title,value,key])=>{
+      const group=document.createElement("div"), label=document.createElement("dt"), valueNode=document.createElement("dd");
+      label.textContent=title;
+      valueNode.textContent=value;
+      if (key) group.dataset.forecastSeries=key;
+      group.append(label,valueNode);
+      return group;
+    }));
+    readings.hidden=false;
+    chart.setAttribute("aria-valuemax",String(activeTimes.length-1));
+    chart.setAttribute("aria-valuenow",String(selected));
+    chart.setAttribute("aria-valuetext",inspected.map(([label,value])=>label+" "+value).join(", "));
+  }
+
+  function dayTicks(width) {
+    const spacing=width<420?6:3;
+    const ticks=[[snapshot.start,showTime(snapshot.start)]];
+    const seen=new Set(ticks.map(([,label])=>label));
+    for (let time=snapshot.start+3600000;time<snapshot.end;time+=1800000) {
+      const label=showTime(time);
+      if (label.endsWith(":00") && Number(label.slice(0,2))%spacing===0 && !seen.has(label)) {
+        ticks.push([time,label]);
+        seen.add(label);
+      }
+    }
+    return [...ticks,[snapshot.end,"24:00"]];
+  }
+
+  function curvePath(points, plot, step) {
+    let path="", previous=-Infinity;
+    for (const [time,watts] of points) {
+      const start=time-previous>step*1.1;
+      path+=(start?"M":"L")+plot.x(time).toFixed(2)+" "+plot.y(watts).toFixed(2);
+      if (start) path+="h0";
+      previous=time;
+    }
+    return path;
+  }
+
+  function render() {
+    updatePercentiles();
+    if (!snapshot) return;
+    const visible=checkboxes.filter(box=>box.checked).map(box=>box.dataset.forecastSeries);
+    const counts=Object.fromEntries(Object.keys(series).map(key=>[key,snapshot.series[key].size]));
+    const all=Object.values(counts).some(Boolean);
+    const keys=visible.filter(key=>counts[key]);
+    const weatherBeyond=snapshot.day>Number(snapshot.horizons?.weather ?? saved.forecast?.weather_days);
+    const clearBeyond=snapshot.day>Number(snapshot.horizons?.clear ?? saved.forecast?.clear_days);
+    let status="", links=[];
+    if (!all) {
+      status=weatherBeyond&&clearBeyond
+        ?"Dieser Tag liegt außerhalb des eingestellten Prognosezeitraums."
+        :"Für diesen Tag sind noch keine Prognosedaten verfügbar.";
+      links=["tab-forecast"];
+    } else if (!visible.length) {
+      status="Wähle mindestens eine Kurve aus.";
+    } else if (!keys.length) {
+      status="Für die ausgewählten Kurven liegen an diesem Tag keine Daten vor.";
+      if (weatherBeyond) links=["tab-forecast"];
+    } else if (weatherBeyond) {
+      status="Dieser Tag liegt außerhalb des eingestellten Wetterzeitraums.";
+      links=["tab-forecast"];
+    } else {
+      const missing=visible.filter(key=>!counts[key]);
+      if (missing.length) status=()=>uiText("Für diesen Tag fehlen Daten zu folgenden Kurven")+
+        " · "+missing.map(name).join(", ");
+    }
+    setNote(status,links);
+    result.hidden=!keys.length;
+    if (!keys.length || panel.hidden) return;
+    date.textContent=formatter({timeZone:"UTC",weekday:"long",year:"numeric",month:"long",day:"numeric"})
+      .format(new Date(snapshot.date+"T12:00:00Z"));
+    const bounds=svg.getBoundingClientRect();
+    const width=Math.round(bounds.width), height=Math.round(bounds.height);
+    if (!width || !height) return;
+    svg.setAttribute("viewBox","0 0 "+width+" "+height);
+    const left=51,right=width-24,top=14,bottom=height-28;
+    const peak=Math.max(0,...keys.flatMap(key=>[...snapshot.series[key].values()]));
+    const interval=peak<=1000?250:10**Math.floor(Math.log10(peak))/2;
+    const maximum=Math.max(interval*4, Math.ceil(peak/interval)*interval);
+    plot={left,right,top,bottom,keys,
+      x:time=>left+(time-snapshot.start)*(right-left)/(snapshot.end-snapshot.start),
+      y:watts=>bottom-watts*(bottom-top)/maximum};
+    const nodes=[];
+    const unit=maximum>=1500?" kW":" W";
+    const scale=unit===" kW"?1000:1;
+    for (let i=0;i<=4;i++) {
+      const watts=maximum*i/4, y=plot.y(watts);
+      nodes.push(
+        element("line",{x1:left,x2:right,y1:y,y2:y,class:"grid"}),
+        element("text",{x:left-6,y:y+4,"text-anchor":"end"},number({maximumFractionDigits:2}).format(watts/scale)+unit));
+    }
+    for (const [time,label] of dayTicks(width)) {
+      const x=plot.x(time);
+      nodes.push(
+        element("line",{x1:x,x2:x,y1:top,y2:bottom,class:"grid"}),
+        element("text",{x,y:height-9,"text-anchor":"middle"},label));
+    }
+    for (const key of keys) {
+      const shapes={
+        class:"curve","data-forecast-series":key,
+        d:curvePath(snapshot.series[key],plot,60000*(key==="clear"?saved.forecast?.clear_step||60:saved.forecast?.weather_step||15))
+      };
+      if (key==="lower"||key==="upper") shapes["stroke-dasharray"]=key==="lower"?"2 5":"7 5";
+      nodes.push(element("path",shapes));
+    }
+    cursorLayer=element("g",{});
+    svg.replaceChildren(...nodes,cursorLayer);
+    activeTimes=[...new Set(keys.flatMap(key=>[...snapshot.series[key].keys()]))].sort((a,b)=>a-b);
+    inspect(inspection ?? (snapshot.start+snapshot.end)/2);
+  }
+
+  function unpack(data) {
+    const start=Date.parse(data.start), end=Date.parse(data.end);
+    if (!Number.isFinite(start)||!Number.isFinite(end)||start>=end) throw Error();
+    const points={};
+    for (const key of Object.keys(series)) {
+      points[key]=new Map((data.series[key]||[]).map(([time,watts])=>[Date.parse(time),watts])
+        .filter(([time,watts])=>time>=start&&time<=end&&Number.isFinite(watts)&&watts>=0)
+        .sort((a,b)=>a[0]-b[0]));
+    }
+    return {...data,start,end,series:points};
+  }
+
+  async function load() {
+    if (!saved||panel.hidden) return;
+    request?.abort();
+    const pending=new AbortController();
+    request=pending;
+    snapshot=null;
+    inspection=null;
+    result.hidden=true;
+    refresh.disabled=true;
+    setNote("Lädt Prognosedaten …");
+    const params=new URLSearchParams({scope:scope.value,day:day.value});
+    const url=new URL("api/forecast-preview?"+params,location.href);
+    try {
+      const response=await fetch(url,{signal:pending.signal});
+      const data=await response.json();
+      if (request!==pending) return;
+      if (!response.ok) {
+        const [message,...tabs]=errorNotes[data.code]||["Prognosedaten konnten nicht geladen werden. Versuche es erneut."];
+        setNote(message,tabs,true);
+        return;
+      }
+      snapshot=unpack(data);
+      render();
+    } catch (error) {
+      if (request===pending) setNote("Prognosedaten konnten nicht geladen werden. Versuche es erneut.",[],true);
+    } finally {
+      if (request===pending) {
+        refresh.disabled=false;
+        request=null;
+      }
+    }
+  }
+
+  for (const control of [scope,day]) control.addEventListener("change",load);
+  refresh.addEventListener("click",load);
+  for (const control of checkboxes) control.addEventListener("change",render);
+  document.addEventListener("wattmorgen-tab-change",event=>{
+    if (event.detail==="tab-pv-forecast") load();
+    else {
+      request?.abort();
+      request=null;
+    }
+  });
+  document.addEventListener("setup-language-change",render);
+  new ResizeObserver(()=>{if (!result.hidden&&!panel.hidden) render();}).observe(svg);
+  function point(event) {
+    if (result.hidden||!plot) return;
+    const x=event.clientX-svg.getBoundingClientRect().left;
+    const ratio=Math.max(0,Math.min(1,(x-plot.left)/(plot.right-plot.left)));
+    inspect(snapshot.start+ratio*(snapshot.end-snapshot.start));
+  }
+  chart.addEventListener("pointermove",event=>{ if (event.pointerType!=="touch") point(event); });
+  chart.addEventListener("pointerdown",point);
+  chart.addEventListener("keydown",event=>{
+    if (!activeTimes.length) return;
+    const index=activeTimes.indexOf(inspection), last=activeTimes.length-1;
+    const next={ArrowLeft:index-1, ArrowRight:index+1,ArrowDown:index-1,ArrowUp:index+1,Home:0,End:last}[event.key];
+    if (next===undefined) return;
+    event.preventDefault();
+    inspect(activeTimes[Math.max(0,Math.min(last,next))]);
+  });
+  return {setConfig};
+})();
+
 async function initialize() {
   const [data,configSchema,catalog,topicCatalog]=await Promise.all([
     api("config"),api("schema"),api("weather-models"),api("mqtt-topics")
   ]);
   mqttCatalog=topicCatalog;
+  previewForecast.setConfig(data);
   savedWeatherKey=catalog.configured?weatherKey(data):null;
   document.querySelector("#first-setup").hidden = catalog.configured;
   trainingDefaultOffer.hidden=!data.training_default_offer;
@@ -2469,7 +2843,10 @@ document.addEventListener("setup-language-change", () => {
   updateLearnedPower();
   drawShade();
 });
-initialize().catch(error=>message(error.message,true));
+initialize().catch(error=>{
+  previewForecast.setConfig({});
+  message(error.message,true);
+});
 setInterval(status,6000);
 </script>
 </body></html>

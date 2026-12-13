@@ -531,6 +531,8 @@ class Setup(BaseHTTPRequestHandler):
             self.send(200, BRAND_IMAGES[self.path].read_bytes(), "image/png")
         elif self.path=="/api/config":
             self.send(200,public_config())
+        elif urlsplit(self.path).path == "/api/forecast-preview":
+            self.forecast_chart()
         elif self.path=="/api/mqtt-topics":
             self.send(200,mqtt_topics())
         elif self.path=="/api/schema":
@@ -552,6 +554,31 @@ class Setup(BaseHTTPRequestHandler):
                            "forecast":forecast_status()})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
+
+    def forecast_chart(self):
+        from forecast_preview import ForecastPreviewUnavailable, forecast_preview
+        try:
+            config = load()
+        except (OSError, ValueError, TypeError, KeyError):
+            if CONFIG.is_file():
+                self.send(409, {"code":"setup_invalid",
+                                "error":"Prüfe die gespeicherten Einstellungen und speichere sie erneut."})
+            else:
+                self.send(409, {"code":"setup_required",
+                                "error":"Speichere zuerst den Standort, mindestens eine Dachfläche und das InfluxDB-Ausgabeziel."})
+            return
+        parameters = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        scope = parameters.get("scope", ["gesamt"])[0]
+        day = parameters.get("day", ["0"])[0]
+        try:
+            result = forecast_preview(config, scope, day)
+        except ForecastPreviewUnavailable:
+            self.send(503, {"code":"output_unavailable",
+                            "error":"Die Prognosen konnten nicht aus der InfluxDB-Ausgabe gelesen werden. Prüfe die Verbindung unter InfluxDB."})
+        except ValueError:
+            self.send(400, {"code":"invalid_selection", "error":"Wähle eine gespeicherte Dachfläche und einen verfügbaren Tag."})
+        else:
+            self.send(200, result)
 
     def debug_get(self):
         if DEBUG is None:

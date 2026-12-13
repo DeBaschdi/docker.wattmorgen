@@ -222,6 +222,23 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertEqual(self.config_path.read_bytes(), saved)
         self.assertFalse(self.request("config")["training_default_offer"])
 
+    def test_forecast_preview_distinguishes_missing_setup_invalid_config_and_influx_failure(self):
+        from forecast_preview import ForecastPreviewUnavailable
+        with patch("forecast_preview.forecast_preview", side_effect=ForecastPreviewUnavailable("private")):
+            with self.assertRaises(HTTPError) as failure:
+                self.request("forecast-preview?scope=gesamt&day=1")
+            self.assertEqual(failure.exception.code,503)
+            self.assertEqual(json.load(failure.exception)["code"],"output_unavailable")
+        self.config_path.write_text("{",encoding="utf-8")
+        with self.assertRaises(HTTPError) as failure:
+            self.request("forecast-preview")
+        self.assertEqual(json.load(failure.exception)["code"],"setup_invalid")
+        self.config_path.unlink()
+        with patch.object(setup_server,"load",side_effect=ValueError("not configured")):
+            with self.assertRaises(HTTPError) as failure:
+                self.request("forecast-preview")
+        self.assertEqual(json.load(failure.exception)["code"],"setup_required")
+
     def test_horizon_lookup_does_not_save_and_reports_provider_failure(self):
         horizon = {"source":"pvgis","latitude":self.base["latitude"],"longitude":self.base["longitude"],
                    "points":[[0,8],[90,20],[180,3],[270,11]]}

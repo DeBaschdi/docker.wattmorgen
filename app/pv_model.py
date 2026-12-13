@@ -40,6 +40,7 @@ from shade_settings import (PROFILE_VERSION, compatible_training_entries, profil
                             shade_profile_path, training_signature, training_source_signatures)
 from solar_training_windows import direct_exposure, sunny_intervals
 from start_profile import support_grid, thermal_factor
+from terrain_horizon import normalise_horizon
 from training_quality import inspect_history
 import station_weather
 
@@ -259,16 +260,21 @@ def sunny_windows(rows, weather_hourly):
     return confirmed
 
 
-def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=False):
-    """Refresh historical PV readings for a manual training request."""
-    cache = STATE / "training-minutes"
-    cache.mkdir(exist_ok=True)
+def month_windows(start, end):
     windows = []
     left = start
     while left < end:
         right = min(left + pd.offsets.MonthBegin(1), end)
         windows.append((left,right))
         left = right
+    return windows
+
+
+def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=False, stage_progress=None):
+    """Refresh historical PV readings for a manual training request."""
+    cache = STATE / "training-minutes"
+    cache.mkdir(exist_ok=True)
+    windows = month_windows(start, end)
 
     def load(window):
         first, stop = window
@@ -290,8 +296,11 @@ def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=Fals
         return data
 
     for number, window in enumerate(windows, 1):
-        progress(32 + int(52 * (number-1) / len(windows)),
-                 f"Minutenmessungen auswerten · Monat {number} von {len(windows)}")
+        message = f"Minutenmessungen auswerten · Monat {number} von {len(windows)}"
+        if stage_progress:
+            stage_progress("pv_minutes", 50 * (number-1) // len(windows), message)
+        else:
+            progress(32 + int(52 * (number-1) / len(windows)), message)
         yield load(window)
 
 
@@ -628,7 +637,8 @@ def estimate_calibration(months, valid, fine, roofs, weather_hourly):
 
 
 def build_profile(quarter, eligible, months, candidate_windows=None, progress=lambda *_: None,
-                  twilight_valid=None, previous=None, weather_hourly=None, observations=None, trustworthy=None):
+                  twilight_valid=None, previous=None, weather_hourly=None, observations=None, trustworthy=None,
+                  *, stage_progress=None, month_count=0):
     samples = {scope:[] for scope in STRING_IDS}
     proposals = {scope:[] for scope in STRING_IDS}
     edges = {scope:[] for scope in STRING_IDS}
@@ -647,21 +657,32 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         trustworthy = sunny_intervals(observations, POSITION)
     observed = beam_intervals.get("satellite", beam_intervals.get("station"))
     calibration = {}
+    analysing_cached_months = False
     if observed is not None:
         fine = observed.loc[observed.index.isin(trustworthy.index)]
         if not fine.empty:
-            progress(32, "Unverschattete Leistung je String kalibrieren")
+            if stage_progress:
+                stage_progress("pv_minutes", 0, "Unverschattete Leistung je String kalibrieren")
+            else:
+                progress(32, "Unverschattete Leistung je String kalibrieren")
             calibration_months, months = tee(months)
             calibration = estimate_calibration(calibration_months, twilight_valid, fine, roofs, weather_hourly)
             del calibration_months
-            progress(84, "Minutenprofile und Schattenkanten berechnen")
+            analysing_cached_months = True
+            if stage_progress:
+                stage_progress("pv_minutes", 50, "Minutenprofile und Schattenkanten berechnen")
+            else:
+                progress(84, "Minutenprofile und Schattenkanten berechnen")
     gains = {scope: stats["gain"] for scope, stats in calibration.items()}
 
     def normalize_at(values, sample_sun):
         weather = on_index(weather_hourly[["ghi","dni","dhi","temp","wind"]], sample_sun.index)
         return normalized_power(values.set_axis(sample_sun.index), sample_sun,
                                 apply_observations(weather, observations, sample_sun)).set_axis(values.index)
-    for minutes in months:
+    for number, minutes in enumerate(months, 1):
+        if stage_progress and analysing_cached_months and month_count:
+            message = f"Minutenprofile auswerten · Monat {number} von {month_count}"
+            stage_progress("pv_minutes", 50 + 50 * (number-1) // month_count, message)
         if minutes.empty:
             continue
         centers = minutes.index.floor("15min") + HALF_QUARTER
@@ -732,10 +753,16 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                "profile_version":PROFILE_VERSION, "eligible_end":eligible_end(eligible),
                "candidate_end":eligible_end(candidate_windows) if candidate_windows is not None else {}, "strings":{}}
     previous = previous or {}
+    if stage_progress:
+        stage_progress("pv_minutes", 100)
     for number, spec in enumerate(MEASURED, 1):
         scope = spec["id"]
-        progress(85 + int(13 * (number-1) / len(MEASURED)),
-                 f"Schattenprofil berechnen · String {number} von {len(STRING_IDS)}")
+        message = f"Schattenprofil berechnen · String {number} von {len(MEASURED)}"
+        if stage_progress:
+            source = "PV-Messwerte · Direkteinstrahlung" if any(not intervals.empty for intervals in beam_intervals.values()) else "PV-Messwerte"
+            stage_progress("fit", 100 * (number-1) // len(MEASURED), message, source=source)
+        else:
+            progress(85 + int(13 * (number-1) / len(MEASURED)), message)
         valid = pd.concat(samples[scope]) if samples[scope] else pd.DataFrame()
         by_basis = {name: dict(confirmed_transmission(pd.concat(parts[scope], ignore_index=True),
                       minimum_days=5 if name == "archive" else 3))
@@ -765,6 +792,8 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
         profile["strings"][scope]["tiles"]["coverage_pct"] = support_grid(valid).tolist()
         profile["strings"][scope].update(beam_model)
         logging.info("%s: %s sonnige PV-Minuten an %s Tagen",scope,len(valid),len(dates))
+    if stage_progress:
+        stage_progress("fit", 100)
     return profile
 
 
@@ -777,6 +806,27 @@ def empty_profile():
             "profile_version": PROFILE_VERSION, "strings": {}}
 
 
+def planned_training_stages(config):
+    stages = {"prepare": ("Quellen für das Schattenprofil prüfen", "", 2),
+              "pv_quarters": ("PV-Viertelstundenwerte laden", "InfluxDB", 15)}
+    if config.get("use_training_weather", True):
+        stages["era5"] = ("Historisches Wetter laden", "Open-Meteo (ERA5)", 12)
+    provider = (config.get("training_station") or {}).get("provider")
+    if provider == "satellite":
+        stages["observations"] = ("Satellitenstrahlung am Anlagenstandort laden", "Satellitenarchiv", 12)
+    elif provider:
+        source = {"dwd": "DWD", "geosphere": "GeoSphere Austria", "meteoswiss": "MeteoSchweiz",
+                  "csv": "CSV-Datei"}[provider]
+        stages["observations"] = ("Stationsmessungen laden", source, 12)
+    if config.get("terrain_horizon"):
+        stages["terrain"] = ("Gespeicherten Geländehorizont verwenden", "PVGIS", 1)
+    stages.update(windows=("Sonnige Messfenster erkennen", "PV-Messwerte", 6),
+                  pv_minutes=("PV-Minutenwerte und Kalibrierung", "InfluxDB", 43),
+                  fit=("Schattenprofile je String berechnen", "PV-Messwerte", 18),
+                  save=("Fertiges Schattenprofil speichern", "", 2))
+    return stages
+
+
 def train(force=False):
     started = time.monotonic()
     existing = stored_profile()
@@ -786,6 +836,10 @@ def train(force=False):
     first_run = not compatible
     signature = training_signature(CFG)
     percent = 0
+    stage = None
+    stages = planned_training_stages(CFG)
+    order = tuple(stages)
+    total_weight = sum(item[2] for item in stages.values())
 
     def progress(step, message, status="running"):
         nonlocal percent
@@ -796,23 +850,36 @@ def train(force=False):
         atomic_json(STATE / "training-progress.json", {
             "pid":os.getpid(), "status":status, "percent":percent, "message":message,
             "initial":first_run, "seconds":int(time.monotonic()-started),
+            "stage":stage,
         })
 
-    progress(2, "Quellen für das Schattenprofil prüfen")
+    def stage_progress(key, complete, message=None, *, source=None):
+        nonlocal stage
+        label, default_source, weight = stages[key]
+        index = order.index(key)
+        if stage and stage["id"] == key:
+            complete = max(complete, stage["percent"])
+            default_source = stage["source"]
+        stage = {"id":key, "number":index+1, "total":len(order), "percent":complete,
+                 "label":label, "source":default_source if source is None else source}
+        finished = sum(stages[earlier][2] for earlier in order[:index])
+        progress((100 * finished + complete * weight) // total_weight, message or label)
+
+    stage_progress("prepare", 0)
     try:
-        rows, met = training_inputs(progress, refresh_pv=force)
+        stage_progress("prepare", 100)
+        rows, met = training_inputs(refresh_pv=force, stage_progress=stage_progress)
         if rows.empty:
             message = ("Startprofil aktiv. Warte auf historische PV-Messwerte." if met is None else
                        "Startprofil aktiv. Warte auf Messdaten im Wetterarchiv.")
             progress(100, message, "waiting")
             return fallback
-        progress(30, "Sonnige Messfenster erkennen")
+        references = ["Open-Meteo (ERA5)"] if met is not None and not met.empty else []
         observations = None
         station = CFG.get("training_station")
         satellite = (station or {}).get("provider") == "satellite"
         if station:
-            if satellite:
-                progress(30, "Satellitenstrahlung am Anlagenstandort laden")
+            stage_progress("observations", 0)
             try:
                 observations = station_weather.observations(station, rows.index[0]-HALF_QUARTER,
                                                              rows.index[-1]+HALF_QUARTER, config=CFG)
@@ -827,13 +894,22 @@ def train(force=False):
                     raise RuntimeError("Stationsdaten fürs Training konnten nicht geladen werden.") from error
                 else:
                     logging.warning("Trainingswetterstation konnte nicht geladen werden: %s", error)
-        progress(31, "Sonnige Messfenster erkennen")
+            if observations is not None and not observations.empty:
+                references.append(stages["observations"][1])
+            stage_progress("observations", 100)
+        if CFG.get("terrain_horizon"):
+            stage_progress("terrain", 0)
+            normalise_horizon(CFG["terrain_horizon"], CFG["latitude"], CFG["longitude"])
+            references.append("PVGIS")
+            stage_progress("terrain", 100)
+        stage_progress("windows", 0, source=" · ".join(["PV-Messwerte", *references]))
         observed_counts = ({} if met is None and not station else {key: int(count) for key, count in
                            (station_weather.empty() if observations is None else observations)[
                                list(station_weather.RANGES)].count().items()})
         satellite_counts = (observations.groupby("source").size().to_dict()
                             if satellite and observations is not None else {})
         rows, history, selected, candidates, twilight_valid, trustworthy = training_selection(rows, met, observations)
+        stage_progress("windows", 100)
         names = {source["id"]:source["name"] for source in MEASURED}
         for event in history.events:
             reason = {"duplicate_power": "fast identische Messreihen",
@@ -851,15 +927,18 @@ def train(force=False):
             return existing
         start = pd.Timestamp(CFG["train_from"],tz="UTC")
         stop = rows.index[-1].floor("15min") + pd.Timedelta(minutes=15)
-        months = (history.minutes(frame) for frame in minute_measurements(start, stop, progress, refresh_pv=force))
-        profile = build_profile(rows, selected, months, candidates, progress, twilight_valid=twilight_valid,
+        stage_progress("pv_minutes", 0, source=" · ".join(["InfluxDB", *references]))
+        monthly_data = minute_measurements(start, stop, refresh_pv=force, stage_progress=stage_progress)
+        months = (history.minutes(frame) for frame in monthly_data)
+        profile = build_profile(rows, selected, months, candidates, twilight_valid=twilight_valid,
                                 previous=previous, weather_hourly=met, observations=observations,
-                                trustworthy=trustworthy)
+                                trustworthy=trustworthy, stage_progress=stage_progress,
+                                month_count=len(month_windows(start, stop)))
         profile["history_quality"] = list(history.events)
         if not profile["strings"]:
             progress(100, "Startprofil aktiv. Warte auf geeignete sonnige Messdaten.", "waiting")
             return fallback
-        progress(99, "Fertiges Schattenprofil speichern")
+        stage_progress("save", 0)
         inputs = training_source_signatures(CFG)
         incomplete = [scope for scope in inputs if "power_w" not in profile["strings"].get(scope, {}).get("tiles", {})]
         profile.update(training_signature=signature, training_sources=inputs, station_samples=observed_counts)
@@ -870,6 +949,7 @@ def train(force=False):
         if met is not None:
             profile["temperature_reference_c"] = 25
         atomic_json(PROFILE,profile)
+        stage_progress("save", 100)
         if incomplete:
             progress(100, "Schattenprofil teilweise gelernt. Fehlende Strings verwenden das Startprofil.", "waiting")
         else:
