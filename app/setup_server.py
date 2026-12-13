@@ -149,8 +149,8 @@ def reusable_profile(config, previous=None):
     if previous is None:
         return {}, False
     keys = ("latitude", "longitude", "elevation_m", "timezone", "train_from", "use_training_weather",
-            "training_station")
-    if any(previous[key] != config[key] for key in keys) or not same_influx(previous["influx"], config["influx"]):
+            "training_station", "terrain_horizon")
+    if any(previous.get(key) != config.get(key) for key in keys) or not same_influx(previous["influx"], config["influx"]):
         return {}, False
     registry = read_profile(shade_profile_path(site_directory(previous), previous))
     def measured(value):
@@ -687,6 +687,21 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200, {"stations": nearby_stations(latitude, longitude, elevation, body.get("train_from"),
                                                            body.get("timezone") or "UTC")})
                 return
+            if self.path == "/api/terrain-horizon":
+                from terrain_horizon import fetch_horizon
+                latitude = numeric(body.get("latitude"), "Breitengrad", -90, 90)
+                longitude = numeric(body.get("longitude"), "Längengrad", -180, 180)
+                try:
+                    horizon = fetch_horizon(latitude, longitude)
+                except (OSError, ValueError) as error:
+                    EVENTS.warning("PVGIS-Geländehorizont nicht verfügbar · %s", error,
+                                   extra={"operation":"terrain"})
+                    self.send(503, {"error":"PVGIS-Geländehorizont derzeit nicht verfügbar."})
+                    return
+                EVENTS.info("PVGIS-Geländehorizont geladen · %s Richtungen", len(horizon["points"]),
+                            extra={"operation":"terrain"})
+                self.send(200, {"terrain_horizon": horizon})
+                return
             if self.path == "/api/training-default-recommendation":
                 self.send(200, resolve_training_default(body.get("action")))
                 return
@@ -737,6 +752,12 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(404,{"error":"Unbekannte Aktion"})
                 return
             new_setup = self.path == "/api/config" and not CONFIG.is_file()
+            if self.path == "/api/config" and "terrain_horizon" not in body and saved.get("terrain_horizon"):
+                # Older clients omit the field. Keep a saved horizon only at the same site.
+                latitude = numeric(body.get("latitude", saved.get("latitude")), "Breitengrad", -90, 90)
+                longitude = numeric(body.get("longitude", saved.get("longitude")), "Längengrad", -180, 180)
+                if (latitude, longitude) == (saved.get("latitude"), saved.get("longitude")):
+                    body["terrain_horizon"] = saved["terrain_horizon"]
             config = normalize(body, default_training_satellite=new_setup)
             if self.path=="/api/training-recommendation":
                 self.send(200,recommend_training(config))

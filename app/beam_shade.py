@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 
 from start_profile import physical_components
+from terrain_horizon import direct_visibility
 
 AZIMUTH_CELLS = 720
 DEGREES = .5
@@ -72,17 +73,19 @@ def angle_cells(sun):
     return el * AZIMUTH_CELLS + az
 
 
-def calibration_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone):
+def calibration_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone,
+                        *, terrain_horizon=None):
     """Compare well-illuminated PV readings and modeled power over whole observed intervals."""
     if not labels.notna().any():
         return {}
     direct, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+    visible = direct_visibility(sun, terrain_horizon) if terrain_horizon else True
     expected = direct + diffuse
     duration = intervals.duration.where(intervals.duration.le(15))
     thermal = weather[["temp", "wind"]].notna().all(axis=1)
     result = {}
     for scope, roof in roofs.items():
-        bright = (sun.elevation.ge(15) & direct[scope].ge(roof["kwp"] * 280)
+        bright = (visible & sun.elevation.ge(15) & direct[scope].ge(roof["kwp"] * 280)
                   & direct[scope].ge(expected[scope] * .65))
         measured = power[scope].where(valid[scope] & bright & thermal)
         ratio = measured.div(expected[scope].where(bright))
@@ -129,9 +132,15 @@ def calibrated_gain(samples):
 
 
 def transmission_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone,
-                         *, gains=None, trust_observation=None):
+                         *, gains=None, trust_observation=None, terrain_horizon=None):
     """Check time-matched interval means and keep the original minute positions."""
     direct, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+    if terrain_horizon:
+        visible = direct_visibility(sun, terrain_horizon)
+        direct = direct.mul(visible, axis=0)
+        # Intervals straddling a terrain edge mix distinct illumination regimes.
+        complete_sun = visible.groupby(labels).transform("all")
+        valid = valid.mul(visible & complete_sun, axis=0)
     if gains:
         scales = pd.Series(gains).reindex(direct.columns, fill_value=1.)
         direct = direct.mul(scales, axis=1)

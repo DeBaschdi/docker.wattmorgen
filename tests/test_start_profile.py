@@ -41,6 +41,46 @@ class StartProfileTest(unittest.TestCase):
         self.times = pd.date_range("2026-06-05", periods=1440, freq="min", tz="UTC")
         self.sun = self.site.get_solarposition(self.times)
 
+    def test_terrain_blocks_direct_light_and_retains_diffuse_light(self):
+        from terrain_horizon import direct_visibility
+        roof = self.east["geometry"]
+        horizon = {"points":[[0,0],[90,42],[180,0],[270,0]]}
+        sun = self.sun
+        weather = self.site.get_clearsky(self.times, solar_position=sun).assign(temp=20., wind=1.)
+        beam, diffuse = physical_components(sun,self.site,{"east":roof},weather,clip_inverter=False)
+        model = {"east":{"geometry":roof}}
+        reference = power_curves(sun,model,self.site,"UTC",weather=weather)
+        affected = power_curves(sun,model,self.site,"UTC",weather=weather,terrain_horizon=horizon)
+        visible = direct_visibility(sun,horizon)
+        self.assertGreater(int((~visible & beam["east"].gt(50)).sum()),30)
+        for dimension in (0,1):
+            np.testing.assert_allclose(affected[dimension].east[~visible],diffuse.east[~visible])
+            np.testing.assert_allclose(affected[dimension].east[visible],reference[dimension].east[visible])
+        overcast = weather.assign(ghi=180.,dhi=180.,dni=0.)
+        flat = power_curves(sun,model,self.site,"UTC",weather=overcast)
+        behind = power_curves(sun,model,self.site,"UTC",weather=overcast,terrain_horizon=horizon)
+        np.testing.assert_allclose(flat[1].east,behind[1].east)
+
+    def test_terrain_and_learned_shade_do_not_remove_diffuse_twice(self):
+        from beam_shade import angle_cells
+        stamp = pd.Timestamp("2026-06-05T07:00Z")
+        sun = self.sun.loc[[stamp]]
+        weather = self.site.get_clearsky(sun.index,solar_position=sun).assign(temp=20.,wind=1.)
+        roof = self.east["geometry"]
+        horizon = {"points":[[0,80],[90,80],[180,80],[270,80]]}
+        cell = int(angle_cells(sun)[0])
+        cells = [[key,300] for key in (cell-721,cell-720,cell-719,cell-1,cell,cell+1,cell+719,cell+720,cell+721)]
+        model = {"east":{"geometry":roof,"beam_transmission":cells,
+                         "tiles":{"power_w":np.full((366,1440),3000)}}}
+        _, diffuse = physical_components(sun,self.site,{"east":roof},weather,clip_inverter=False)
+        curves = power_curves(sun,model,self.site,"UTC",weather=weather,terrain_horizon=horizon)
+        self.assertAlmostEqual(curves[0].east.iat[0],diffuse.east.iat[0])
+        self.assertAlmostEqual(curves[1].east.iat[0],diffuse.east.iat[0])
+        manual = {"east":{"06-05":[{"time":"07:00","w":1100}]}}
+        corrected = power_curves(sun,model,self.site,"UTC",manual,weather,terrain_horizon=horizon)
+        self.assertAlmostEqual(corrected[0].east.iat[0],1100.)
+        self.assertAlmostEqual(corrected[1].east.iat[0],1100.)
+
     def test_new_measured_configuration_presets_satellite_and_respects_opt_out(self):
         plant = {**self.plant, "influx": {"url": "http://measurements:8086"},
                  "train_from": "2023-01-01", "strings": [self.archive]}

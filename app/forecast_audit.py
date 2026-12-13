@@ -119,7 +119,7 @@ def data_table(data):
 
 def model_checkpoint(shade, stamp):
     files = ("settings.py", "data_sources.py", "pv_model.py",
-             "service.py", "forecast_band.py", "outputs.py", "output_config.py", "shade_profile.py", "start_profile.py", "shade_settings.py", "station_weather.py", "satellite_weather.py", "beam_shade.py", "solar_training_windows.py", "training_quality.py", "forecast_audit.py", "requirements.lock")
+             "service.py", "forecast_band.py", "outputs.py", "output_config.py", "shade_profile.py", "start_profile.py", "shade_settings.py", "station_weather.py", "satellite_weather.py", "beam_shade.py", "solar_training_windows.py", "training_quality.py", "terrain_horizon.py", "forecast_audit.py", "requirements.lock")
     files += ("ruc_ensemble.py", "weather_schedule.py", "audit_privacy.py", *(path.relative_to(APP).as_posix()
                for path in sorted((APP / "weather_models").glob("*.py"))))
     document = {"plant": checkpoint_plant(CFG), "shadow_profile": shade,

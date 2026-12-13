@@ -22,6 +22,7 @@ import pandas as pd
 from pvlib.irradiance import aoi_projection
 
 from beam_shade import matched_minutes
+from terrain_horizon import direct_visibility
 
 
 def sunny_intervals(observations, position):
@@ -67,7 +68,7 @@ def _covered_spans(times, intervals, span):
     return (block >= 0) & (right <= np.maximum.reduceat(stops, blocks)[block.clip(min=0)])
 
 
-def direct_exposure(sun, position, roofs, intervals=None, *, span=None):
+def direct_exposure(sun, position, roofs, intervals=None, *, span=None, terrain_horizon=None):
     """Confirm sunlight on each roof, or assess potential exposure under clear sky."""
     times = sun.index
     if not roofs or times.empty or (intervals is not None and intervals.empty):
@@ -83,6 +84,8 @@ def direct_exposure(sun, position, roofs, intervals=None, *, span=None):
 
     # Use radiation on the module plane so the threshold works across string sizes.
     daylight = sun.elevation.ge(8)
+    if terrain_horizon:
+        daylight &= direct_visibility(sun, terrain_horizon)
     return pd.DataFrame({
         scope: daylight & (dni * aoi_projection(roof["tilt"], roof["azimuth"],
                                                 sun.apparent_zenith, sun.azimuth).clip(0, 1)).ge(125)

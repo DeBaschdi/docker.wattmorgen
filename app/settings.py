@@ -245,8 +245,10 @@ def normalize(data, *, default_training_satellite=False):
         raise ValueError("Trainingswetter muss ein- oder ausgeschaltet sein.")
     default_station = {"provider": "satellite"} if mapped and default_training_satellite else None
     station = training_station(data.get("training_station", default_station), bool(mapped))
+    from terrain_horizon import normalise_horizon
+    horizon = normalise_horizon(data.get("terrain_horizon"), latitude, longitude)
     return {"latitude":latitude,"longitude":longitude,"elevation_m":elevation,"timezone":timezone,
-            "training_station":station,"use_training_weather":use_training_weather,
+            "terrain_horizon":horizon,"training_station":station,"use_training_weather":use_training_weather,
             "train_from":train_from.isoformat() if train_from else None,"strings":strings,"output_db":output,
             "forecast_weather_grid":grid,"influx":link,"forecast":forecast,"export":export,"kachelmann_key":kachelmann_key,
             "shade_overrides":shade_overrides,"shade_periods":shade_periods,"output_influx":target,"mqtt":mqtt}

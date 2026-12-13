@@ -24,6 +24,7 @@ from scipy.interpolate import PchipInterpolator
 
 from shade_settings import annual_day, compatible_training_entries
 from beam_shade import transmission_at
+from terrain_horizon import direct_visibility
 from start_profile import MINUTES_PER_QUARTER, limit_inverter_power, physical_components, thermal_factor
 
 MINUTES = 1440
@@ -195,23 +196,33 @@ def weather_power(value, clear_beam, clear_diffuse, beam, diffuse, *, direct_sur
             + surplus * surplus_share.fillna(0))
 
 
-def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None):
+def terrain_baseline(values, diffuse, visible):
+    if diffuse is None or visible is None:
+        return values
+    return np.where(visible.to_numpy(), values, np.minimum(values, diffuse.to_numpy()))
+
+
+def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None, *, terrain_horizon=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
     for scope, roof in roofs.items():
         gain = models[scope].get("calibration", {}).get("gain", 1.)
         if isinstance(gain, (int, float)) and .85 <= gain <= 1.15:
             roofs[scope] = {**roof, "kwp": roof["kwp"] * gain}
-    clear_beam, clear_diffuse = physical_components(sun, position, roofs, clip_inverter=False)
+    direct_clear, clear_diffuse = physical_components(sun, position, roofs, clip_inverter=False)
+    visible = direct_visibility(sun, terrain_horizon) if terrain_horizon else None
+    clear_beam = direct_clear.mul(visible, axis=0) if visible is not None else direct_clear
     calculated = clear_beam + clear_diffuse
     if weather is not None:
-        beam, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+        direct_weather, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+        beam = direct_weather.mul(visible, axis=0) if visible is not None else direct_weather
 
     clear, expected, learned, manual = {}, {}, {}, {}
     for scope, model in models.items():
         weight = learned_fraction(sun, model, position, timezone)
         roof_power = calculated.get(scope)
-        legacy = baseline(sun, model, position, timezone, roof_power, weight)
+        legacy = terrain_baseline(baseline(sun, model, position, timezone, roof_power, weight),
+                                  clear_diffuse.get(scope), visible)
         cells = model.get("beam_transmission") if scope in roofs else None
         transmission, beam_weight = transmission_at(sun, cells)
         base = legacy
@@ -225,9 +236,13 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         if correction or recurring:
             def at_anchors(anchor_sun):
                 anchor_beam, anchor_diffuse = physical_components(anchor_sun, position, roofs, clip_inverter=False)
+                anchor_visible = direct_visibility(anchor_sun, terrain_horizon) if terrain_horizon else None
+                if anchor_visible is not None:
+                    anchor_beam = anchor_beam.mul(anchor_visible, axis=0)
                 watts = (anchor_beam+anchor_diffuse).get(scope)
                 support = learned_fraction(anchor_sun, model, position, timezone)
-                legacy_anchor = baseline(anchor_sun, model, position, timezone, watts, support)
+                legacy_anchor = terrain_baseline(baseline(anchor_sun, model, position, timezone, watts, support),
+                                                 anchor_diffuse.get(scope), anchor_visible)
                 if not cells:
                     return legacy_anchor
                 factor, verified = transmission_at(anchor_sun, cells)
@@ -246,17 +261,18 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         learned[scope] = np.where(changed, 0, (weight + (1-weight)*beam_weight)*100)
         manual[scope] = changed.astype(float)*100
         if weather is not None:
-            fallback = weather_power(pd.Series(value if not cells else legacy, index=sun.index),
+            reference = value if not cells and visible is None else legacy
+            estimate = weather_power(pd.Series(reference, index=sun.index),
                                      clear_beam[scope], clear_diffuse[scope],
                                      beam[scope], diffuse[scope], direct_surplus=True)
-            if not cells:
-                expected[scope] = fallback
-                continue
-            physical = beam[scope]*transmission + diffuse[scope]
-            estimate = fallback*(1-beam_weight) + physical*beam_weight
+            if cells:
+                physical = beam[scope]*transmission + diffuse[scope]
+                estimate = estimate*(1-beam_weight) + physical*beam_weight
             if changed.any():
-                manual_estimate = weather_power(pd.Series(value, index=sun.index), clear_beam[scope],
-                                                clear_diffuse[scope], beam[scope], diffuse[scope], direct_surplus=True)
+                # Explicit watt edits can correct a terrain estimate for an elevated roof.
+                manual_estimate = weather_power(pd.Series(value, index=sun.index), direct_clear[scope],
+                                                clear_diffuse[scope], direct_weather[scope], diffuse[scope],
+                                                direct_surplus=True)
                 estimate = estimate.where(~changed, manual_estimate)
             expected[scope] = estimate
     clear = limit_inverter_power(pd.DataFrame(clear, index=sun.index), roofs)
@@ -292,10 +308,13 @@ def preview(profile, config, scope, day, points, periods=None):
             raise ValueError("Außerhalb der Dämmerung gilt 0 W.")
     other_overrides = {key: value for key, value in config.get("shade_overrides", {}).items() if key != scope}
     other_periods = {key: value for key, value in config.get("shade_periods", {}).items() if key != scope}
-    base, _, _, _ = power_curves(sun, models, position, timezone, other_overrides, periods=other_periods)
+    terrain = config.get("terrain_horizon")
+    base, _, _, _ = power_curves(sun, models, position, timezone, other_overrides, periods=other_periods,
+                                  terrain_horizon=terrain)
     overrides = {**other_overrides, scope: {day.strftime("%m-%d"): points}}
     recurring = {**other_periods, scope: periods or []}
-    corrected, _, learned, manual = power_curves(sun, models, position, timezone, overrides, periods=recurring)
+    corrected, _, learned, manual = power_curves(sun, models, position, timezone, overrides, periods=recurring,
+                                                  terrain_horizon=terrain)
     local_times = times.tz_convert(timezone)
     return [[timestamp.strftime("%H:%M"), round(a, 1), round(b, 1), round(c, 1), round(d, 1)]
             for timestamp, a, b, c, d in zip(

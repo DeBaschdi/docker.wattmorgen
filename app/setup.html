@@ -32,6 +32,12 @@ h1{font-size:clamp(25px,4vw,34px);line-height:1.15;margin:0 0 6px}h2{font-size:1
 header{margin-bottom:20px}.muted{color:var(--dim);margin:2px 0}.card{padding:16px;border:1px solid var(--line);border-radius:11px;background:var(--panel);margin-bottom:12px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;align-items:end}
 .field{display:grid;gap:4px;min-width:0;font-size:14px}.wide{grid-column:span 2}
+.terrain-settings{margin:16px 0;padding-top:12px;border-top:1px solid var(--line)}
+.terrain-settings h3{margin:0;font-size:16px}
+#terrain-horizon-status[data-state=error]{color:var(--danger)}
+.terrain-directions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:7px;margin:9px 0 0;font-size:14px}
+.terrain-directions>div{padding:6px 9px;border:1px solid var(--line);border-radius:7px}
+.terrain-directions dt{color:var(--dim)}.terrain-directions dd{margin:2px 0 0;font-variant-numeric:tabular-nums}
 input,select,button{font:inherit;color:var(--text);min-height:40px;border:1px solid var(--line);border-radius:7px;padding:7px 9px;background:#131a1f}input,select{width:100%;min-width:0}
 input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button{cursor:pointer}button:disabled,select:disabled{opacity:.55}
 .primary{background:var(--accent);color:#152922;border-color:var(--accent);font-weight:650}
@@ -196,6 +202,22 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <label class="field">Längengrad<input name="longitude" type="number" step="any" min="-180" max="180" required></label>
 <label class="field">Höhe (m)<input name="elevation_m" type="number" value="0" required></label>
 <label class="field">Zeitzone<input name="timezone" value="Europe/Berlin" required></label>
+</div>
+<div class="terrain-settings">
+<div class="settings-heading"><h3>Geländehorizont (optional)</h3><a class="doc-link" data-admin="terrain-horizon geländehorizont" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted note">PVGIS liefert den Höhenwinkel des umliegenden Geländes. Wattmorgen berücksichtigt damit, wann Hügel oder Berge direktes Sonnenlicht abschirmen. Für Bäume und Gebäude stehen das Schattentraining und manuelle Korrekturen zur Verfügung.</p>
+<div class="actions">
+<button type="button" id="terrain-horizon-fetch">Horizont von PVGIS abrufen</button>
+<button type="button" id="terrain-horizon-remove" hidden>Horizont entfernen</button>
+</div>
+<p class="muted note" id="terrain-horizon-status" role="status"></p>
+<dl class="terrain-directions" id="terrain-horizon-preview" hidden>
+<div><dt>Norden</dt><dd data-horizon-azimuth="0"></dd></div>
+<div><dt>Osten</dt><dd data-horizon-azimuth="90"></dd></div>
+<div><dt>Süden</dt><dd data-horizon-azimuth="180"></dd></div>
+<div><dt>Westen</dt><dd data-horizon-azimuth="270"></dd></div>
+<div><dt>Höchster Punkt</dt><dd id="terrain-horizon-maximum"></dd></div>
+</dl>
 </div>
 <details><summary>Abweichenden Wetterpunkt verwenden</summary>
 <div class="fields">
@@ -1052,6 +1074,118 @@ function locationInputs() {
   return values;
 }
 
+const terrainHorizonFetch = document.querySelector("#terrain-horizon-fetch");
+const terrainHorizonRemove = document.querySelector("#terrain-horizon-remove");
+const terrainHorizonStatus = document.querySelector("#terrain-horizon-status");
+const terrainHorizonPreview = document.querySelector("#terrain-horizon-preview");
+const terrainCoordinates = ["latitude", "longitude"];
+let terrainHorizon = null;
+let terrainHorizonRequest = null;
+let terrainHorizonNotice = "";
+let terrainHorizonSaved = null;
+let terrainHorizonError = false;
+
+function siteCoordinates() {
+  if (terrainCoordinates.some(key => !form.elements[key].validity.valid)) return null;
+  return Object.fromEntries(terrainCoordinates.map(key => [key,form.elements[key].valueAsNumber]));
+}
+
+function horizonAtSite(horizon=terrainHorizon, coordinates=siteCoordinates()) {
+  return horizon?.source==="pvgis" && coordinates &&
+         terrainCoordinates.every(key => Number(horizon[key])===coordinates[key]);
+}
+
+function horizonHeight(points, azimuth) {
+  const edge = points.findIndex(point => point[0]>=azimuth);
+  const known = points[edge];
+  if (known?.[0]===azimuth) return known[1];
+  const [left,heightLeft] = points[edge<=0 ? points.length-1 : edge-1];
+  const [right,heightRight] = known || points[0];
+  const distance = (right-left+360)%360;
+  return heightLeft + (heightRight-heightLeft)*((azimuth-left+360)%360)/distance;
+}
+
+function renderTerrainHorizon() {
+  const matches = horizonAtSite();
+  const loaded = terrainHorizon===terrainHorizonSaved;
+  const status = terrainHorizonRequest ? "Ruft den Geländehorizont von PVGIS ab …" :
+    terrainHorizon && !matches ? "Die Anlagenkoordinaten wurden geändert. Ohne neuen Abruf wird das Geländeprofil beim Speichern entfernt." :
+    terrainHorizonNotice || (matches ? loaded ? "Das gespeicherte Geländeprofil ist aktiv." :
+      "Geländeprofil abgerufen. Speichere die Einstellungen, um es zu verwenden." : "Die Geländekorrektur ist ausgeschaltet.");
+  terrainHorizonStatus.dataset.state=terrainHorizonError && !terrainHorizonRequest ? "error" : "ok";
+  uiMessage(terrainHorizonStatus,()=>uiText(status));
+  terrainHorizonFetch.disabled=Boolean(terrainHorizonRequest) || savingSettings;
+  terrainHorizonRemove.disabled=savingSettings;
+  terrainHorizonRemove.hidden=!terrainHorizon;
+  terrainHorizonPreview.hidden=!matches;
+  if (!matches) return;
+
+  const points=[...terrainHorizon.points].sort((a,b)=>a[0]-b[0]);
+  const degrees=value=>value.toLocaleString(setupLanguage,{maximumFractionDigits:1})+"°";
+  for (const value of terrainHorizonPreview.querySelectorAll("[data-horizon-azimuth]")) {
+    const height=horizonHeight(points,Number(value.dataset.horizonAzimuth));
+    uiMessage(value,()=>degrees(height));
+  }
+  const maximum=points.reduce((best,point)=>point[1]>best[1] ? point : best);
+  uiMessage(document.querySelector("#terrain-horizon-maximum"),
+            ()=>degrees(maximum[1])+" · "+uiText("Azimut")+" "+degrees(maximum[0]));
+}
+
+function loadTerrainHorizon(horizon) {
+  terrainHorizon = horizon || null;
+  terrainHorizonSaved = terrainHorizon;
+  terrainHorizonNotice = "";
+  terrainHorizonError = false;
+  renderTerrainHorizon();
+}
+
+for (const key of terrainCoordinates) {
+  form.elements[key].addEventListener("input",()=>{
+    terrainHorizonRequest=null;
+    terrainHorizonNotice="";
+    terrainHorizonError=false;
+    renderTerrainHorizon();
+  });
+}
+
+terrainHorizonFetch.addEventListener("click",async()=>{
+  for (const key of terrainCoordinates) {
+    if (!form.elements[key].reportValidity()) return;
+  }
+  const coordinates=siteCoordinates();
+  const request={};
+  terrainHorizonRequest=request;
+  terrainHorizonError=false;
+  renderTerrainHorizon();
+  try {
+    const response=await api("terrain-horizon",coordinates);
+    if (terrainHorizonRequest!==request) return;
+    if (!horizonAtSite(response.terrain_horizon) || !(response.terrain_horizon.points?.length>=2)) {
+      throw new Error("PVGIS hat kein Geländeprofil für diese Koordinaten geliefert.");
+    }
+    terrainHorizon=response.terrain_horizon;
+    terrainHorizonNotice="";
+  } catch (error) {
+    if (terrainHorizonRequest!==request) return;
+    terrainHorizonNotice=error.message;
+    terrainHorizonError=true;
+  } finally {
+    if (terrainHorizonRequest===request) {
+      terrainHorizonRequest=null;
+      renderTerrainHorizon();
+    }
+  }
+});
+
+terrainHorizonRemove.addEventListener("click",()=>{
+  terrainHorizonRequest=null;
+  terrainHorizon=null;
+  terrainHorizonNotice="Geländeprofil entfernt. Speichere die Einstellungen, um die Geländekorrektur auszuschalten.";
+  terrainHorizonError=false;
+  renderTerrainHorizon();
+  terrainHorizonFetch.focus();
+});
+
 function mqttSelection() {
   return {
     disabled_topics:[...document.querySelectorAll("#mqtt-panel-normal input:not(:checked)")].map(box=>box.value),
@@ -1242,6 +1376,7 @@ function payload() {
     if (input("satellite_mode")==="manual") station.sources=satelliteFields.map(input).filter(Boolean);
   }
   return {...values,influx:input("url")?connection():null,output_influx:mainOutput(),strings,forecast,
+          terrain_horizon:horizonAtSite()?terrainHorizon:null,
           training_station:station,use_training_weather:useWeather,export:exportPayload(),mqtt:mqttPayload(), ...kachelmannInput()};
 }
 
@@ -1757,6 +1892,10 @@ for (const button of trainingDefaultButtons) {
 
 async function submit(path) {
   if (savingSettings || retrainSubmitting || !form.reportValidity()) return;
+  if (terrainHorizonRequest) {
+    message("Der Geländehorizont wird noch abgerufen.");
+    return;
+  }
   const data=payload();
   savingSettings=true;
   const buttons=[...form.querySelectorAll("button:not(:disabled)")];
@@ -1797,6 +1936,7 @@ async function submit(path) {
       const saved=await api("config");
       trainingDefaultOffer.hidden=!saved.training_default_offer;
       savedWeatherKey=weatherKey(saved);
+      loadTerrainHorizon(saved.terrain_horizon);
       document.querySelector("#first-setup").hidden = true;
       loadKachelmann(saved);
       loadConnection("",saved.influx);
@@ -1809,6 +1949,7 @@ async function submit(path) {
   finally {
     savingSettings=false;
     buttons.filter(button=>button!==shadeRetrain).forEach(button=>button.disabled=false);
+    renderTerrainHorizon();
     await status();
   }
 }
@@ -2289,6 +2430,7 @@ async function initialize() {
   for (const key of ["latitude","longitude","elevation_m","timezone","train_from","output_db"]) {
     if (data[key]!=null) form.elements[key].value=data[key];
   }
+  loadTerrainHorizon(data.terrain_horizon);
   loadConnection("",data.influx);
   document.querySelector("#influx-input").open=Boolean(input("url"));
   renderWeatherModels();

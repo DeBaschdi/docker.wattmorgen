@@ -31,6 +31,8 @@ def training_signature(config):
                  "geometry":{row["id"]:row["geometry"] for row in config["strings"] if "db" in row}}
     if not config.get("use_training_weather", True):
         signature["use_training_weather"] = False
+    if config.get("terrain_horizon"):
+        signature["terrain_horizon"] = config["terrain_horizon"]["points"]
     return signature
 
 
@@ -39,6 +41,8 @@ def training_source_signatures(config):
     site = {name: config.get(name) for name in
             ("latitude", "longitude", "elevation_m", "timezone", "train_from", "training_station")}
     site["use_training_weather"] = config.get("use_training_weather", True)
+    if config.get("terrain_horizon"):
+        site["terrain_horizon"] = config["terrain_horizon"]["points"]
     return {
         source["id"]: hashlib.sha256(json.dumps(
             [site, {key: value for key, value in source.items() if key != "name"}],
@@ -66,7 +70,8 @@ def compatible_training_entries(profile, config):
     current = training_signature(config)
     geometry = previous.get("geometry")
     if (not isinstance(geometry, dict) or previous.get("station") != current["station"]
-            or previous.get("use_training_weather", True) != current.get("use_training_weather", True)):
+            or previous.get("use_training_weather", True) != current.get("use_training_weather", True)
+            or previous.get("terrain_horizon") != current.get("terrain_horizon")):
         return {}
     return {scope: entry for scope, entry in learned.items()
             if scope in current["geometry"] and geometry.get(scope) == current["geometry"][scope]}
@@ -94,7 +99,7 @@ def profile_needs_training(profile, config):
 def site_directory(config, *, include_geometry=False):
     fingerprint = {key: value for key, value in config.items()
                    if key not in ("forecast", "export", "mqtt", "shade_overrides", "shade_periods", "output_influx",
-                                  "training_station", "use_training_weather", "kachelmann_key")}
+                                  "training_station", "use_training_weather", "kachelmann_key", "terrain_horizon")}
     if not include_geometry:
         fingerprint["strings"] = [{key: value for key, value in source.items() if key != "geometry"}
                                   for source in config["strings"]]
@@ -112,12 +117,15 @@ def shade_profile_path(directory, config):
         if station.get("sources"):
             source_id = hashlib.sha256(json.dumps(station["sources"]).encode()).hexdigest()[:10]
             suffix += f"-{source_id}"
-        return directory / f"schattenprofil-{suffix}.json"
-    if config.get("use_training_weather", True):
-        return directory / "schattenprofil.json"
-    if config.get("training_station"):
-        return directory / "schattenprofil-station.json"
-    return directory / "schattenprofil-pv.json"
+    elif config.get("use_training_weather", True):
+        suffix = ""
+    else:
+        suffix = "station" if station else "pv"
+    if config.get("terrain_horizon"):
+        points = config["terrain_horizon"]["points"]
+        terrain = hashlib.sha256(json.dumps(points, separators=(",",":")).encode()).hexdigest()[:10]
+        suffix = "-".join(part for part in (suffix, f"terrain-{terrain}") if part)
+    return directory / (f"schattenprofil-{suffix}.json" if suffix else "schattenprofil.json")
 
 def pending_training(directory):
     request = directory / "training-request.json"

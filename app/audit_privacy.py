@@ -51,6 +51,9 @@ def checkpoint_plant(config):
         ]
     if "forecast_weather_grid" in config:
         plant["forecast_weather_grid"] = fields(config["forecast_weather_grid"], GRID_FIELDS)
+    if isinstance(config.get("terrain_horizon"), dict):
+        from terrain_horizon import normalise_horizon
+        plant["terrain_horizon"] = normalise_horizon(config["terrain_horizon"], config["latitude"], config["longitude"])
     if "forecast" in config:
         forecast = config["forecast"]
         plant["forecast"] = fields(forecast, FORECAST_FIELDS)

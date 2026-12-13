@@ -222,6 +222,40 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertEqual(self.config_path.read_bytes(), saved)
         self.assertFalse(self.request("config")["training_default_offer"])
 
+    def test_horizon_lookup_does_not_save_and_reports_provider_failure(self):
+        horizon = {"source":"pvgis","latitude":self.base["latitude"],"longitude":self.base["longitude"],
+                   "points":[[0,8],[90,20],[180,3],[270,11]]}
+        coords = {key:horizon[key] for key in ("latitude","longitude")}
+        saved = self.config_path.read_bytes()
+        with patch("terrain_horizon.fetch_horizon", return_value=horizon) as fetch:
+            self.assertEqual(self.request("terrain-horizon",coords)["terrain_horizon"],horizon)
+            fetch.assert_called_once_with(coords["latitude"],coords["longitude"])
+        with patch("terrain_horizon.fetch_horizon", side_effect=TimeoutError("timeout")):
+            with self.assertRaises(HTTPError) as failure:
+                self.request("terrain-horizon",coords)
+            self.assertEqual(failure.exception.code,503)
+        self.assertEqual(self.config_path.read_bytes(),saved)
+
+    def test_saved_terrain_retrains_without_moving_history_or_overwriting_the_old_profile(self):
+        horizon = {"source":"pvgis","latitude":self.base["latitude"],"longitude":self.base["longitude"],
+                   "points":[[0,8],[90,20],[180,3],[270,11]]}
+        before = self.profile_path(self.base)
+        original = before.read_bytes()
+        reply = self.save({**self.base,"terrain_horizon":horizon})
+        self.assertEqual(reply["training"],"queued")
+        self.assertEqual(self.request("config")["terrain_horizon"],horizon)
+        active = settings.load()
+        self.assertEqual(shade_settings.site_directory(active), shade_settings.site_directory(self.base))
+        self.assertNotEqual(self.profile_path(active), before)
+        self.assertEqual(before.read_bytes(),original)
+        legacy = {key:value for key,value in self.base.items() if key != "terrain_horizon"}
+        self.assertFalse(self.save(legacy)["changed"])
+        self.assertEqual(self.request("config")["terrain_horizon"],horizon)
+        disabled = self.save({**self.base,"terrain_horizon":None})
+        self.assertEqual(disabled["training"],"reused")
+        self.assertIsNone(self.request("config")["terrain_horizon"])
+        self.assertEqual(before.read_bytes(),original)
+
     def test_saving_changed_weather_chain_reuses_the_existing_profile(self):
         config = deepcopy(self.base)
         config["forecast"]["weather_model"] = "d2"

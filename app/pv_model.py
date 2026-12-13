@@ -182,7 +182,8 @@ def training_windows(rows, weather_hourly, observations=None):
     pairs = roof_separation(roofs)
     if pairs:
         # Co-oriented strings share weather and do not provide two votes.
-        illuminated = direct_exposure(sun, POSITION, roofs).reindex(columns=strong.columns, fill_value=False)
+        illuminated = direct_exposure(sun, POSITION, roofs, terrain_horizon=CFG.get("terrain_horizon"))
+        illuminated = illuminated.reindex(columns=strong.columns, fill_value=False)
         strong_sun = strong & illuminated
         independent = (strong_sun & independent_witnesses(strong_sun, pairs)).any(axis=1)
     else:
@@ -244,7 +245,8 @@ def training_selection(rows, weather_hourly, observations):
     if roofs and not trustworthy.empty:
         # Lack of an independent witness is specific to the roof and the time.
         # An idle or unavailable second roof contributes no weather evidence.
-        exposed = direct_exposure(sun_data(rows.index), POSITION, roofs, trustworthy, span=2 * HALF_QUARTER)
+        exposed = direct_exposure(sun_data(rows.index), POSITION, roofs, trustworthy, span=2 * HALF_QUARTER,
+                                  terrain_horizon=CFG.get("terrain_horizon"))
         confirmed = valid & exposed.reindex(columns=valid.columns, fill_value=False)
         confirmed &= ~independent_witnesses(confirmed, roof_separation(roofs))
         selected |= confirmed
@@ -550,7 +552,8 @@ def common_cloud_minutes(minutes, roofs=None, *, per_string=False):
     times = timeline[possible]
     affected = pd.DataFrame(False, index=times, columns=power.columns)
     if len(times):
-        potential = (direct_exposure(sun_data(times + HALF_MINUTE), POSITION, roofs)
+        potential = (direct_exposure(sun_data(times + HALF_MINUTE), POSITION, roofs,
+                                     terrain_horizon=CFG.get("terrain_horizon"))
                      .set_axis(times).reindex(columns=power.columns, fill_value=False)) if roofs else True
         for dropped, exposed in comparisons:
             voters = exposed.loc[times] & potential
@@ -617,7 +620,7 @@ def estimate_calibration(months, valid, fine, roofs, weather_hourly):
             continue
         inputs = beam_training_inputs(minutes, valid, fine, roofs, weather_hourly)
         if inputs is not None:
-            for scope, rows in calibration_samples(*inputs).items():
+            for scope, rows in calibration_samples(*inputs, terrain_horizon=CFG.get("terrain_horizon")).items():
                 if not rows.empty:
                     samples[scope].append(rows)
     return {scope: result for scope, parts in samples.items()
@@ -667,8 +670,10 @@ def build_profile(quarter, eligible, months, candidate_windows=None, progress=la
                 inputs = beam_training_inputs(minutes, twilight_valid, intervals, roofs, weather_hourly)
                 if inputs is None:
                     continue
-                trusted = None if name == "archive" else direct_exposure(inputs[2], POSITION, roofs, trustworthy)
-                fits = transmission_samples(*inputs, gains=gains, trust_observation=trusted)
+                terrain = CFG.get("terrain_horizon")
+                trusted = None if name == "archive" else direct_exposure(inputs[2], POSITION, roofs, trustworthy,
+                                                                         terrain_horizon=terrain)
+                fits = transmission_samples(*inputs, gains=gains, trust_observation=trusted, terrain_horizon=terrain)
                 for scope, rows in fits.items():
                     if not rows.empty:
                         beam_samples[name][scope].append(rows)
@@ -877,7 +882,8 @@ def train(force=False):
 
 def prediction_curves(weather, profile, clear=False):
     return power_curves(sun_data(weather.index), model_entries(CFG, profile), POSITION, TZ,
-                        profile.get("shade_overrides"), None if clear else weather, profile.get("shade_periods"))
+                        profile.get("shade_overrides"), None if clear else weather, profile.get("shade_periods"),
+                        terrain_horizon=CFG.get("terrain_horizon"))
 
 
 def predict(weather, profile, clear=False):

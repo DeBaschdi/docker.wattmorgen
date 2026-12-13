@@ -20,6 +20,7 @@
   "latitude": 50.1,
   "longitude": 8.7,
   "elevation_m": 115,
+  "terrain_horizon": null,
   "timezone": "Europe/Berlin",
   "train_from": "2023-07-01",
   "use_training_weather": true,
