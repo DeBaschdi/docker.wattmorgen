@@ -56,13 +56,18 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 #weather-benchmark-tip p{margin:4px 0 0}
 #weather-benchmark{margin-top:16px;padding:12px;border:1px solid var(--line);border-radius:8px;background:#141c21}
 #weather-benchmark .check{min-height:26px;margin:0}
-#weather-benchmark-ranking{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+#weather-benchmark-ranking{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);scroll-margin-top:12px}
 #weather-benchmark-ranking h3{min-height:30px;margin:0;font-size:16px}
 #weather-benchmark-ranking-status[data-state=error]{color:var(--danger)}
 #weather-benchmark-ranking-table{width:100%;margin-top:8px;border-collapse:collapse;font-size:14px}
 #weather-benchmark-ranking-table :is(th,td){padding:6px;border-bottom:1px solid var(--line);text-align:left}
 #weather-benchmark-ranking-table :is(th,td):last-child{text-align:right;font-variant-numeric:tabular-nums}
 #weather-benchmark-ranking-table td:nth-child(2){overflow-wrap:anywhere}
+.forecast-support{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.forecast-support h3{margin:0 0 4px;font-size:16px}
+.support-link{display:inline-flex;align-items:center;min-height:40px;margin-top:8px;padding:7px 12px;border:1px solid #426757;border-radius:7px;color:var(--accent);font-weight:650;text-decoration:none}
+.support-link:hover{background:#263a33}
+.support-link:focus-visible,#weather-benchmark-ranking:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 #shade-training-status[data-state=error],#training-request-feedback[data-state=error]{color:var(--danger)}
 #setup-tabs{scroll-margin-top:12px}
 .settings-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 18px;flex-wrap:wrap}
@@ -570,18 +575,10 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <label class="check"><input name="weather_benchmark" type="checkbox"> Wettermodellvergleich aktivieren</label>
 <p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage.</p>
 <p class="muted note" id="benchmark-key-note" hidden>Der Vergleich der frei verfügbaren Modelle startet ohne API-Schlüssel. Trage einen Schlüssel ein, wenn Kachelmannwetter teilnehmen soll.</p>
-<section id="weather-benchmark-ranking" aria-labelledby="weather-benchmark-ranking-title" hidden>
-<div class="setting-with-help" id="weather-benchmark-ranking-heading">
-<h3 class="setting-caption" id="weather-benchmark-ranking-title">Top 5 der Gesamtanlage</h3>
+<p class="muted note" id="weather-benchmark-save-note" role="status" hidden>Wähle „Speichern und starten“, damit Wattmorgen Vergleichsdaten sammelt.</p>
+<div class="actions" id="weather-benchmark-shortcut" hidden>
+<button type="button" data-open-tab="tab-pv-forecast" data-open-target="weather-benchmark-ranking">Rangliste ansehen</button>
 </div>
-<p class="muted">Gesamter Aufzeichnungszeitraum</p>
-<p class="muted note" id="weather-benchmark-ranking-status" role="status"></p>
-<table id="weather-benchmark-ranking-table" aria-labelledby="weather-benchmark-ranking-title" hidden>
-<thead><tr><th scope="col">Rang</th><th scope="col">Wettermodell</th><th scope="col">Rangfehler</th></tr></thead>
-<tbody></tbody>
-</table>
-<p class="muted note">Weitere Auswertungen nach Zeitraum findest du im Grafana-Prognosedashboard.</p>
-</section>
 </section>
 </section>
 <section class="card" role="tabpanel" id="panel-mqtt" aria-labelledby="tab-mqtt" hidden>
@@ -676,6 +673,23 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <p class="muted note" id="forecast-preview-instructions">Zeige auf die Kurve, tippe darauf oder wähle mit den Pfeiltasten einen Zeitpunkt.</p>
 <dl id="forecast-preview-readings" hidden></dl>
 </div>
+<section id="weather-benchmark-ranking" aria-labelledby="weather-benchmark-ranking-title" tabindex="-1" hidden>
+<div class="setting-with-help" id="weather-benchmark-ranking-heading">
+<h3 class="setting-caption" id="weather-benchmark-ranking-title">Wettermodellvergleich</h3>
+</div>
+<p class="muted" id="weather-benchmark-ranking-scope">Top 5 der Gesamtanlage · gesamter Aufzeichnungszeitraum</p>
+<p class="muted note" id="weather-benchmark-ranking-status" role="status"></p>
+<table id="weather-benchmark-ranking-table" aria-labelledby="weather-benchmark-ranking-scope" hidden>
+<thead><tr><th scope="col">Rang</th><th scope="col">Wettermodell</th><th scope="col">Rangfehler</th></tr></thead>
+<tbody></tbody>
+</table>
+<p class="muted note">Weitere Auswertungen nach Zeitraum findest du im Grafana-Prognosedashboard.</p>
+</section>
+<footer class="forecast-support" aria-labelledby="forecast-support-title">
+<h3 id="forecast-support-title">Wattmorgen unterstützen</h3>
+<p class="muted">Wenn dir Wattmorgen hilft, deine PV-Erzeugung besser einzuschätzen und ohne kostenpflichtigen Prognosedienst auszukommen, freue ich mich über eine kleine Spende. Damit unterstützt du mich bei der Weiterentwicklung. Danke!<br>Bastian</p>
+<a class="support-link" href="https://www.paypal.com/donate/?hosted_button_id=CZLBELZ8NE9L4" target="_blank" rel="noopener noreferrer">Über PayPal spenden</a>
+</footer>
 </section>
 <section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
 <div class="settings-heading"><h2>Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
@@ -782,6 +796,9 @@ const setupTabs=[...document.querySelectorAll(".setup-tabs:not(.mqtt-topic-tabs)
 const benchmarkControl=form.elements.weather_benchmark;
 const benchmarkTip=document.querySelector("#weather-benchmark-tip");
 const forecastSettingsTab=document.querySelector("#tab-forecast");
+const pvForecastTab=document.querySelector("#tab-pv-forecast");
+const benchmarkShortcut=document.querySelector("#weather-benchmark-shortcut");
+const benchmarkSaveNote=document.querySelector("#weather-benchmark-save-note");
 let forecastSettingsLoaded=false;
 let benchmarkTipRequested=false;
 let benchmarkSaved=false;
@@ -790,7 +807,7 @@ const benchmarkRanking=document.querySelector("#weather-benchmark-ranking");
 const benchmarkRankingStatus=document.querySelector("#weather-benchmark-ranking-status");
 const benchmarkRankingTable=document.querySelector("#weather-benchmark-ranking-table");
 const benchmarkRankingHeading=document.querySelector("#weather-benchmark-ranking-heading");
-benchmarkRankingHeading.append(settingHelpButton({text:fieldHelp.weather_benchmark_ranking},()=>uiText("Top 5 der Gesamtanlage")));
+benchmarkRankingHeading.append(settingHelpButton({text:fieldHelp.weather_benchmark_ranking},()=>uiText("Wettermodellvergleich")));
 
 function benchmarkRankingNote({state, earliest_day, first_day, last_day, days_comparable}) {
   const dates=new Intl.DateTimeFormat(setupLanguage==="de" ? "de-DE" : "en-GB",{dateStyle:"medium",timeZone:"UTC"});
@@ -805,7 +822,7 @@ function benchmarkRankingNote({state, earliest_day, first_day, last_day, days_co
     case "loading":
       return uiText("Rangliste wird geladen …");
     case "disabled":
-      return uiText("Wähle „Speichern und starten“, damit Wattmorgen Vergleichsdaten sammelt.");
+      return uiText("Aktiviere den Wettermodellvergleich in den Prognose-Einstellungen.");
     case "error":
       return uiText("Die Rangliste ist vorübergehend nicht verfügbar.");
     default: {
@@ -846,12 +863,19 @@ async function refreshBenchmarkRanking() {
 }
 
 function updateBenchmarkRanking() {
-  benchmarkRankingRequest?.abort();
-  benchmarkRankingRequest=null;
-  benchmarkRanking.hidden=!forecastSettingsLoaded || !benchmarkControl.checked ||
-    forecastSettingsTab.getAttribute("aria-selected")!=="true";
-  if (benchmarkRanking.hidden) return;
-  renderBenchmarkRanking({state:benchmarkSaved ? "loading" : "disabled"});
+  const checked=forecastSettingsLoaded && benchmarkControl.checked;
+  benchmarkShortcut.hidden=!checked || !benchmarkSaved;
+  benchmarkSaveNote.hidden=!checked || benchmarkSaved;
+
+  const hide=!forecastSettingsLoaded || !benchmarkSaved || pvForecastTab.getAttribute("aria-selected")!=="true";
+  if (benchmarkRanking.hidden===hide) return;
+  benchmarkRanking.hidden=hide;
+  if (hide) {
+    benchmarkRankingRequest?.abort();
+    benchmarkRankingRequest=null;
+    return;
+  }
+  renderBenchmarkRanking({state:"loading"});
   refreshBenchmarkRanking();
 }
 
@@ -930,8 +954,9 @@ for (const button of document.querySelectorAll("[data-open-tab]")) {
     const tab = document.getElementById(button.dataset.openTab);
     openTab(tab,setupTabs,setupTabChanged);
     if (button.dataset.openDetails) document.getElementById(button.dataset.openDetails).open=true;
-    tab.focus({preventScroll:true});
-    document.querySelector("#setup-tabs").scrollIntoView({block:"start"});
+    const target=button.dataset.openTarget && document.getElementById(button.dataset.openTarget);
+    (target || tab).focus({preventScroll:true});
+    (target || document.querySelector("#setup-tabs")).scrollIntoView({block:"start"});
   });
 }
 
@@ -3338,6 +3363,7 @@ const previewForecast = (() => {
       if (request===pending) {
         refresh.disabled=false;
         request=null;
+        if (document.activeElement===benchmarkRanking) benchmarkRanking.scrollIntoView({block:"start"});
       }
     }
   }
