@@ -1,0 +1,172 @@
+# Copyright (C) 2026 Bastian Kleinschmidt
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# This file is part of Wattmorgen.
+#
+# Wattmorgen is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+#
+# Wattmorgen is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
+
+"""Persist operator confirmations of clear site weather."""
+from datetime import UTC, date, datetime, time, timedelta
+import json
+import math
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+
+FILENAME = "clear-reports.json"
+
+
+def read_report_state(directory):
+    try:
+        data = json.loads((directory / FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("reports"), dict):
+        return {}
+    return data
+
+
+def load_reports(directory):
+    return read_report_state(directory).get("reports", {})
+
+
+def report_rows(reports):
+    return [{"day": day, "through": reports[day]} for day in sorted(reports, reverse=True)]
+
+
+def measured_preview(config, source, day, through):
+    """Align the observed PV minute series to the preview's exact UTC instants."""
+    from shade_profile import preview_times
+    from settings import influx_query, quoted, tag_filter
+
+    times = preview_times(day, config["timezone"])
+    if times.empty or "db" not in source:
+        return []
+    start = int(times[0].timestamp())
+    end = int(datetime.fromisoformat(through).timestamp())
+    if end <= start:
+        return [None] * len(times)
+    where = f"time >= {start}s AND time < {end}s"
+    if tag := tag_filter(source):
+        where += " AND " + tag
+    unit = 1000 if source["unit"] == "kW" else 1
+    statement = (f'SELECT mean({quoted(source["field"])}) FROM {quoted(source["measurement"])} '
+                 f"WHERE {where} GROUP BY time(1m) fill(none)")
+    data = influx_query(config["influx"], statement, db=source["db"], precision="s", timeout=10)
+    values = {int(stamp): round(float(value) * unit, 1)
+              for series in data for stamp, value in series["values"]
+              if isinstance(value, (int, float)) and math.isfinite(value)}
+    return [values.get(int(stamp.timestamp())) for stamp in times]
+
+
+def report_projection(config, source, profile, day, through):
+    """Estimate the local shape adjustment using only this date's PV measurements."""
+    import pandas as pd
+    import pvlib
+
+    from clear_report_projection import project_clear_report
+    from settings import influx_query, quoted
+    from shade_profile import learned_fraction, learned_power, model_entries, preview, preview_times, transmission_at
+    from solar_training_windows import direct_exposure
+    from start_profile import thermal_factor
+    from training_quality import QUARTER_LIMIT
+
+    zone = config["timezone"]
+    times = preview_times(day, zone)
+    curve = preview(profile, config, source["id"], day, [])
+    measured = measured_preview(config, source, day, through)
+    rating = source["geometry"]["kwp"] * 1000
+    power = pd.Series(measured, index=times, dtype=float)
+    quarter = times.floor("15min")
+    valid_power = power.between(0, rating * QUARTER_LIMIT, inclusive="right")
+    valid = valid_power & valid_power.groupby(quarter).transform("sum").ge(6)
+
+    if limit := source.get("inverter_limit_w"):
+        start, stop = int(times[0].timestamp()), int(datetime.fromisoformat(through).timestamp())
+        statement = (f'SELECT max({quoted(source["ac_field"])}) FROM {quoted(source["ac_measurement"])} '
+                     f"WHERE time >= {start}s AND time < {stop}s GROUP BY time(15m) fill(none)")
+        result = influx_query(config["influx"], statement, db=source["db"], precision="s", timeout=10)
+        allowed = {stamp for series in result for stamp, value in series["values"]
+                   if isinstance(value, (int, float)) and abs(value) < limit * .975}
+        valid &= quarter.isin(pd.to_datetime(list(allowed), unit="s", utc=True))
+
+    position = pvlib.location.Location(config["latitude"], config["longitude"], tz="UTC",
+                                       altitude=config["elevation_m"])
+    sun = position.get_solarposition(times + pd.Timedelta(seconds=30))
+    exposed = direct_exposure(sun, position, {source["id"]:source["geometry"]},
+                              terrain_horizon=config.get("terrain_horizon"))
+    valid &= exposed[source["id"]].to_numpy()
+    before = [row[1] for row in curve]
+    model = model_entries(config, profile)[source["id"]]
+    tiles = model.get("tiles", {})
+    # A report changes the learned minute grid. Keep the existing direct-light
+    # transmission model in the estimate, just as the report leaves it intact.
+    # One new day's readings can contribute up to one third of full support.
+    grid_sun = position.get_solarposition(times)
+    if "power_w" in tiles:
+        import numpy as np
+
+        reference = learned_power(grid_sun, np.asarray(tiles["power_w"]), position, zone, tiles.get("twilight_w"))
+        if model.get("temperature_normalized"):
+            radiation = position.get_clearsky(times, solar_position=grid_sun)
+            reference = reference * thermal_factor(grid_sun, model["geometry"], radiation, 20, 1).to_numpy()
+        weight = learned_fraction(grid_sun, model, position, zone)
+    else:
+        reference = before
+        weight = 1 / 3
+    _, beam_weight = transmission_at(grid_sun, model.get("beam_transmission"))
+    adjusted, used = project_clear_report(reference, measured, valid.to_numpy())
+    after = pd.Series(before) + (pd.Series(adjusted) - reference) * weight * (1 - beam_weight)
+    after = after.clip(lower=0, upper=source.get("inverter_limit_w")).round(1)
+    return {
+        "curve": [[row[0], row[1], value] for row, value in zip(curve, after)],
+        "measured": measured,
+        "quarters": len(quarter[used].unique()),
+    }
+
+
+def change_reports(state, body, config, now):
+    """Apply one confirmed date or undo and allocate a durable revision for training."""
+    reports = state.get("reports", {}).copy()
+    if "remove" in body:
+        try:
+            day = date.fromisoformat(body["remove"]).isoformat()
+        except (TypeError, ValueError):
+            raise ValueError("Ungültiges Datum der Schönwettermeldung.") from None
+        reports.pop(day, None)
+    else:
+        if body.get("day") not in ("today", "yesterday"):
+            raise ValueError("Wähle heute oder gestern für die Schönwettermeldung.")
+        if body.get("confirmed") is not True:
+            raise ValueError("Bestätige die Wetterbedingungen für den gewählten Tag.")
+        zone = ZoneInfo(config["timezone"])
+        today = now.astimezone(zone).date()
+        if body["day"] == "today":
+            reported = today
+            through = now.astimezone(UTC)
+            through = through.replace(minute=through.minute // 15 * 15, second=0, microsecond=0)
+            if through.astimezone(zone).date() != reported:
+                raise ValueError("Für heute ist noch keine vollständige Viertelstunde vergangen.")
+        else:
+            reported = today - timedelta(days=1)
+            through = datetime.combine(today, time.min, tzinfo=zone).astimezone(UTC)
+        if reported < date.fromisoformat(config["train_from"]):
+            raise ValueError("Der gemeldete Tag liegt vor dem Beginn der PV-Historie.")
+        day = reported.isoformat()
+        through = through.isoformat()
+        if day not in reports or reports[day] < through:
+            reports[day] = through
+    if reports == state.get("reports", {}):
+        return state
+    return {"id": uuid4().hex, "updated": now.astimezone(UTC).isoformat(), "reports": reports}
+

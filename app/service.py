@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation, private_identifiers
+from clear_reports import read_report_state
 from settings import ROOT
 from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, flush_custom_export, frame, line, live_weather, time_filter, write
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
@@ -40,7 +41,7 @@ from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECA
                            OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
 from pv_model import POSITION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
 from shade_schedule import TrainingSchedule, read_training_schedule
-from shade_settings import compatible_training_entries, pending_training, profile_needs_training, training_source_signatures
+from shade_settings import clear_report_directory, compatible_training_entries, pending_training, profile_needs_training, training_source_signatures
 from start_profile import limit_inverter_power
 import forecast_audit as audit
 import forecast_band
@@ -582,16 +583,31 @@ def finished_day(now):
     return day, span
 
 
-def run_training(job, span):
+def run_training(job, span, report_state):
     ready = {}
+    reported = {}
 
     def report(complete):
         nonlocal ready
         ready = complete
 
     checks = tuple(training_day_span(day)[1] for day in job.days)
-    result = train(job.force, day=span, checks=checks, report=report)
-    return result, {day: ready.get(day, (False, None)) for day in job.days}
+    reports = report_state.get("reports", {})
+    options = {"reports": reports, "report_outcome": reported.update} if report_state else {}
+    result = train(job.force, day=span, checks=checks, report=report, **options)
+    if report_state.get("id") != read_report_state(clear_report_directory(CFG)).get("id"):
+        logging.info("Schönwettermeldung geändert · Trainingslauf wird mit der neuen Auswahl wiederholt")
+        return None, {}, None
+    clear_result = None
+    if revision := report_state.get("id"):
+        fitted = result.get("clear_reports", {}) == reports
+        recent = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=9)
+        report_ready = fitted and all(reported.get(day, (False, 0))[0] for day, through in reports.items()
+                                      if pd.Timestamp(through) > recent)
+        applied = result.get("clear_report_quarters", {})
+        counts = {day:applied.get(day, 0) for day in reports if fitted and (report_ready or day in applied)}
+        clear_result = (revision, report_ready, counts)
+    return result, {day: ready.get(day, (False, None)) for day in job.days}, clear_result
 
 
 def save_training_state(path, payload):
@@ -659,6 +675,7 @@ def supervise(publisher=None):
                 if not tasks[name].done():
                     continue
                 training_complete, trained_at = False, None
+                clear_report_result = None
                 try:
                     result = tasks[name].result()
                     if name == "dwd" and result is not None:
@@ -671,8 +688,9 @@ def supervise(publisher=None):
                         last_clear = result
                         next_check["clear"] = clock
                     elif name == "training":
-                        result, training_complete = result
-                        if result["strings"] and result["published"] != profile["published"]:
+                        result, training_complete, clear_report_result = result
+                        if (result and (result["strings"] or "clear_reports" in result)
+                                and result["published"] != profile["published"]):
                             profile = {**result, "shade_overrides": SETTINGS["shade_overrides"],
                                        "shade_periods": SETTINGS["shade_periods"]}
                             trained_at = profile["published"]
@@ -692,7 +710,7 @@ def supervise(publisher=None):
                 finally:
                     if name == "training":
                         snapshot = schedule.finished(running_training, now, complete=training_complete,
-                                                     trained_at=trained_at)
+                                                     trained_at=trained_at, clear_report_result=clear_report_result)
                         save_training_state(schedule_path, snapshot)
                         if running_training.request_id is not None:
                             save_training_state(STATE / "training-result.json", {"id": running_training.request_id})
@@ -700,13 +718,15 @@ def supervise(publisher=None):
                     del tasks[name]
             if MEASURED and running_training is None:
                 day, span = finished_day(now)
+                clear_report = read_report_state(clear_report_directory(CFG))
+                previous_report = schedule.completed_report
                 queued = schedule.due(now, needs_training=needs_training, request_id=pending_training(STATE),
-                                      completed_day=day)
+                                      completed_day=day, clear_report=clear_report)
                 if queued is not None:
                     if save_training_state(schedule_path, schedule.started(queued, now)):
                         running_training = queued
-                        tasks["training"] = executor.submit(log_operation, "training", run_training, queued, span)
-                elif queue_slot != day:
+                        tasks["training"] = executor.submit(log_operation, "training", run_training, queued, span, clear_report)
+                elif queue_slot != day or schedule.completed_report != previous_report:
                     save_training_state(schedule_path, schedule.snapshot())
                 queue_slot = day
             for name, (interval, job, args) in methods.items():

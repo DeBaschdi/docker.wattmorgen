@@ -17,7 +17,7 @@
 
 
 """Container entrypoint with authenticated InfluxDB setup."""
-from datetime import date
+from datetime import UTC, date, datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -35,6 +35,8 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from audit_privacy import migrate_site_archives
+from clear_reports import (FILENAME as CLEAR_REPORT_FILE, change_reports, measured_preview,
+                           read_report_state, report_projection, report_rows)
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, private_identifiers, remember_credentials
 from setup_access import SetupAccess, secret
 from mqtt_output import check_connection as check_mqtt_connection, mqtt_identity, normalize_mqtt, retire_retained
@@ -43,8 +45,8 @@ from mqtt_topics import mqtt_topics
 from settings import CONFIG, ROOT, available, canonical_influx, connection, default_timezone, history, load, normalize, numeric, same_influx
 from output_config import forecast_options, metadata
 from outputs import Point, export_preview, grafana_dashboard, grafana_package, provision, validate_existing_fields, write_points
-from shade_settings import (correction_periods, correction_points, pending_training, profile_needs_training,
-                            read_profile, shade_profile_path, site_directory)
+from shade_settings import (clear_report_directory, correction_periods, correction_points, pending_training, profile_needs_training,
+                            read_profile, shade_profile_path, site_directory, training_source_signatures)
 from shade_schedule import read_training_schedule
 from setup_weather import check_weather
 from version import VERSION
@@ -69,6 +71,10 @@ state = {"message":"Einrichtung offen"}
 active_worker = None
 pending_save = None
 DEBUG = None
+clear_report_drafts = {}
+CLEAR_PREVIEW_TTL = 30 * 60
+CLEAR_PREVIEW_LIMIT = 8
+CLEAR_PREVIEW_STALE = "Die Vorschau ist nicht mehr aktuell. Wähle den Tag erneut."
 
 
 def destination(config, *, custom=True):
@@ -377,6 +383,67 @@ def training_state():
     return None
 
 
+def clear_report_context():
+    config = load()
+    sources = {spec["id"]:spec for spec in config["strings"] if "db" in spec}
+    if not sources:
+        raise ValueError("Für das Training zuerst mindestens eine PV-Messreihe zuordnen.")
+    directory = clear_report_directory(config)
+    previous = read_report_state(directory)
+    profile = read_profile(shade_profile_path(site_directory(config), config))
+    basis = (directory, previous.get("id"), profile.get("published"), training_source_signatures(config))
+    return config, sources, directory, previous, profile, basis
+
+
+def current_clear_draft(identifier, basis):
+    draft = clear_report_drafts.get(identifier) if isinstance(identifier, str) else None
+    if draft is None or draft["basis"] != basis or time.monotonic() - draft["created"] >= CLEAR_PREVIEW_TTL:
+        raise ValueError(CLEAR_PREVIEW_STALE)
+    return draft
+
+
+def clear_report_preview(body, *, create):
+    with SAVE_LOCK:
+        if create and "cancel" in body:
+            if isinstance(body["cancel"], str):
+                clear_report_drafts.pop(body["cancel"], None)
+            return {"status":"cancelled"}
+        config, sources, _, previous, profile, basis = clear_report_context()
+        scope = body.get("scope") or next(iter(sources))
+        if scope not in sources:
+            raise ValueError("Bitte einen gespeicherten PV-String auswählen.")
+        if create:
+            revised = change_reports(previous, {"day":body.get("day"), "confirmed":True}, config, datetime.now(UTC))
+            day = next((day for day, stop in revised.get("reports", {}).items()
+                        if previous.get("reports", {}).get(day) != stop), None)
+            if day is None:
+                raise ValueError("Diese Meldung ist schon gespeichert.")
+            started = time.monotonic()
+            for key, entry in tuple(clear_report_drafts.items()):
+                if started - entry["created"] >= CLEAR_PREVIEW_TTL:
+                    del clear_report_drafts[key]
+            if len(clear_report_drafts) >= CLEAR_PREVIEW_LIMIT:
+                del clear_report_drafts[next(iter(clear_report_drafts))]
+            draft = {"basis":basis, "created":started, "day":day, "id":revised["id"],
+                     "through":revised["reports"][day], "revision":revised, "curves":{}}
+            clear_report_drafts[draft["id"]] = draft
+        else:
+            draft = current_clear_draft(body.get("id"), basis)
+        projection = draft["curves"].get(scope)
+    if projection is None:
+        try:
+            projection = report_projection(config, sources[scope], profile, date.fromisoformat(draft["day"]),
+                                           draft["through"])
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            logging.warning("PV-Messwerte für Schönwettervorschau nicht verfügbar · %s", error)
+            raise ValueError("Die PV-Messwerte für die Vorschau konnten nicht geladen werden.") from None
+        with SAVE_LOCK:
+            current_clear_draft(draft["id"], basis)["curves"][scope] = projection
+    return {"id":draft["id"], "day":draft["day"], "through":draft["through"], "scope":scope, "status":"ready",
+            "scopes":[{"id":spec["id"], "name":spec["name"]} for spec in sources.values()],
+            "can_confirm":projection["quarters"] > 0, **projection}
+
+
 def forecast_status():
     current = active_worker
     if current is None:
@@ -548,12 +615,21 @@ class Setup(BaseHTTPRequestHandler):
         elif self.path=="/api/status":
             current = active_worker
             queued = bool(current and pending_training(current[0]))
-            checks = read_training_schedule(current[0] / "training-schedule.json").get("queue", []) if current else []
+            schedule = read_training_schedule(current[0] / "training-schedule.json") if current else {}
+            try:
+                confirmation = read_report_state(clear_report_directory(load())) if current else {}
+            except (OSError, ValueError, TypeError, KeyError):
+                confirmation = {}
+            revision = confirmation.get("id")
+            counts = schedule.get("report_counts", {}) if schedule.get("started_report") == revision else {}
+            reports = [{**row, "quarters": counts.get(row["day"])} for row in report_rows(confirmation.get("reports", {}))]
             current_state = dict(state)
             if error := configuration_error():
                 current_state.update(message=error, can_train=False)
             self.send(200,{**current_state,"version":VERSION,"training":training_state(),"retraining":queued,
-                           "forecast":forecast_status(),"queue":checks})
+                           "forecast":forecast_status(),"queue":schedule.get("queue", []),
+                           "clear_reports":reports,
+                           "clear_reports_pending":bool(revision and revision != schedule.get("completed_report"))})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
 
@@ -624,7 +700,8 @@ class Setup(BaseHTTPRequestHandler):
         with SAVE_LOCK:
             config = load()
             scope = body.get("scope")
-            if scope not in {source["id"] for source in config["strings"]}:
+            source = next((spec for spec in config["strings"] if spec["id"] == scope), None)
+            if source is None:
                 raise ValueError("Bitte einen gespeicherten PV-String auswählen.")
             day = date.fromisoformat(body.get("date", ""))
             month_day = day.strftime("%m-%d")
@@ -634,7 +711,8 @@ class Setup(BaseHTTPRequestHandler):
             all_periods = config["shade_periods"]
             saved_periods = all_periods.get(scope, [])
             periods = correction_periods(body["periods"]) if "periods" in body else saved_periods
-            profile_path = shade_profile_path(site_directory(config), config)
+            directory = site_directory(config)
+            profile_path = shade_profile_path(directory, config)
             profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else {}
             curve = preview(profile, config, scope, day, points, periods)
             if save and (points != saved or periods != saved_periods):
@@ -649,7 +727,23 @@ class Setup(BaseHTTPRequestHandler):
                 else:
                     all_periods.pop(scope, None)
                 save_config(config)
-        self.send(200, {"points": points, "periods": periods, "curve": curve})
+            observed_through = None
+            if not save and body.get("observed") is True:
+                observed_through = read_report_state(clear_report_directory(config)).get("reports", {}).get(day.isoformat())
+        response = {"points": points, "periods": periods, "curve": curve}
+        if observed_through:
+            try:
+                measured = measured_preview(config, source, day, observed_through)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                EVENTS.warning("PV-Messwerte zur Schönwettermeldung fehlen · %s", error,
+                               extra={"operation":"clear_report_preview"})
+                response["measurement_status"] = "unavailable"
+            else:
+                response.update(measured=measured, observed_through=observed_through,
+                                measurement_status="available" if any(value is not None for value in measured) else "missing")
+        elif not save and body.get("observed") is True:
+            response["measurement_status"] = "missing"
+        self.send(200, response)
 
     def do_POST(self):
         if not self.authorized():
@@ -733,6 +827,36 @@ class Setup(BaseHTTPRequestHandler):
                 return
             if self.path == "/api/training-default-recommendation":
                 self.send(200, resolve_training_default(body.get("action")))
+                return
+            if self.path in ("/api/clear-report-preview", "/api/clear-report-curve"):
+                self.send(200, clear_report_preview(body, create=self.path == "/api/clear-report-preview"))
+                return
+            if self.path == "/api/clear-report":
+                with SAVE_LOCK:
+                    config, _, directory, previous, _, basis = clear_report_context()
+                    if "remove" in body:
+                        revised = change_reports(previous, body, config, datetime.now(UTC))
+                    else:
+                        if body.get("confirmed") is not True:
+                            raise ValueError("Bestätige die Wetterbedingungen für den gewählten Tag.")
+                        draft = current_clear_draft(body.get("id"), basis)
+                        scope = body.get("scope")
+                        if not isinstance(scope, str) or not draft["curves"].get(scope, {}).get("quarters"):
+                            raise ValueError("Für die Bestätigung braucht die Vorschau geeignete PV-Messwerte.")
+                        revised = {**draft["revision"], "updated":datetime.now(UTC).isoformat()}
+                    if changed := revised != previous:
+                        try:
+                            save_config(revised, directory / CLEAR_REPORT_FILE)
+                        except OSError:
+                            logging.exception("Schönwettermeldung konnte nicht gespeichert werden")
+                            self.send(503, {"error":"Schönwettermeldung konnte nicht gespeichert werden."})
+                            return
+                        EVENTS.info("Schönwettermeldung %s", "zurückgenommen" if "remove" in body else "gespeichert",
+                                    extra={"operation":"clear_report"})
+                        if "remove" not in body:
+                            clear_report_drafts.pop(draft["id"], None)
+                self.send(202 if changed else 200, {"status":"queued" if changed else "unchanged",
+                                                    "clear_reports":report_rows(revised.get("reports", {}))})
                 return
             if self.path=="/api/retrain-shade":
                 with SAVE_LOCK:

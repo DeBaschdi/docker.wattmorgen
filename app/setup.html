@@ -82,10 +82,12 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 #shade-crosshair{position:absolute;top:10px;bottom:25px;border-left:1px dashed var(--dim);pointer-events:none}
 #shade-inspection{position:absolute;top:3px;z-index:1;pointer-events:none;background:#131a1f;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;line-height:1.35;white-space:nowrap;box-shadow:0 2px 6px #0006}
 #shade-inspection strong,#shade-inspection span{display:block}
-#shade-inspection span:last-child{color:var(--accent)}
+#shade-inspection span:nth-of-type(2){color:var(--accent)}
+#shade-inspection-measured{color:#8fcbff}
 .shade-key{display:flex;flex-wrap:wrap;gap:12px;font-size:13px;color:var(--dim)}
 .shade-key span::before{content:"";display:inline-block;width:16px;height:2px;vertical-align:middle;margin-right:5px;background:#a6bbc9}
-.shade-key span+span::before{background:var(--accent)}
+.shade-key span:nth-child(2)::before{background:var(--accent)}
+#shade-measured-key::before{background:#8fcbff}
 .shade-row{display:grid;grid-template-columns:minmax(83px,1fr) minmax(75px,1fr) minmax(75px,1fr) auto;gap:8px;align-items:end;padding:8px 0;border-top:1px solid var(--line)}
 .shade-row output{min-height:40px;padding-top:7px}.shade-row>button{min-width:40px;font-size:20px;padding:3px 6px}
 .correction-section{margin:14px 0 0;padding:12px;border:1px solid var(--line);border-radius:8px}
@@ -103,6 +105,22 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 .training-queue-days li{display:flex;flex-wrap:wrap;gap:3px 12px;padding:7px 0}
 .training-queue-days li+li{border-top:1px solid var(--line)}
 .training-queue-days span{min-width:0;overflow-wrap:anywhere}
+.clear-report-notice{margin:12px 0;padding:12px;background:#131a1f;border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:8px}
+.clear-report-notice .check{align-items:flex-start;margin:10px 0 0}
+.clear-report-notice .check input{margin-top:.35em}
+.clear-report-days li{align-items:center}
+.clear-report-actions{display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto}
+#clear-report-feedback[data-state=error],#clear-report-preview-status[data-state=error]{color:var(--danger)}
+#clear-report-preview{margin-top:16px;padding-top:14px;border-top:1px solid var(--line);scroll-margin-top:12px}
+#clear-report-preview h3{margin:0 0 6px;font-size:16px}
+#clear-report-preview-scope{max-width:380px}
+#clear-report-preview-frame{position:relative;margin:10px 0 4px}
+#clear-report-preview-chart{display:block;width:100%;height:clamp(170px,32vw,260px);cursor:crosshair}
+#clear-report-preview-chart:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+#clear-report-preview-cursor{position:absolute;top:10px;height:calc(clamp(170px,32vw,260px) - 35px);border-left:1px dashed var(--dim);pointer-events:none}
+#clear-report-preview-readings{display:flex;flex-wrap:wrap;gap:6px 16px;margin:9px 0 0;font-size:13px;font-variant-numeric:tabular-nums}
+#clear-report-preview-key span:first-child::before{background:repeating-linear-gradient(90deg,#a6bbc9 0 4px,transparent 4px 7px)}
+#clear-report-preview-key span:nth-child(3)::before{background:#8fcbff}
 #training-box[data-state=error]{color:var(--danger)}
 #shade-status[data-state=error]{color:var(--danger)}#shade-status:not([data-state=error]){color:var(--accent)}
 .brand{margin:0 0 10px}
@@ -381,6 +399,47 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <ul id="checks"></ul>
 </div>
 </section>
+<section class="card" id="clear-report" aria-labelledby="clear-report-title" hidden>
+<h2 id="clear-report-title">Schönwettertag melden</h2>
+<p class="muted">Wähle einen Tag, um die Auswirkung der Meldung auf dein Schattenprofil zu prüfen.</p>
+<p id="clear-report-period" class="muted note">Eine Meldung für heute reicht bis zur letzten vollständigen Viertelstunde und lässt sich später verlängern. Eine Meldung für gestern umfasst den ganzen Tag.</p>
+<div class="actions">
+<button type="button" data-clear-report="today" disabled>Heute prüfen</button>
+<button type="button" data-clear-report="yesterday" disabled>Gestern prüfen</button>
+</div>
+<p class="muted note" id="clear-report-feedback" role="status" tabindex="-1" hidden></p>
+<section id="clear-report-preview" aria-labelledby="clear-report-preview-title" hidden>
+<h3 id="clear-report-preview-title" tabindex="-1">Vergleich der Schattenprofile</h3>
+<p id="clear-report-preview-period" class="muted"></p>
+<p id="clear-report-preview-status" class="muted note" role="status"></p>
+<div id="clear-report-preview-result" hidden>
+<label class="field">PV-String<select id="clear-report-preview-scope"></select></label>
+<div id="clear-report-preview-frame" hidden>
+<canvas id="clear-report-preview-chart" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Vergleich der Profilkurven. Mit den Pfeiltasten Minuten auswählen." aria-describedby="clear-report-preview-key clear-report-preview-readings"></canvas>
+<div id="clear-report-preview-cursor" hidden></div>
+<div class="shade-key" id="clear-report-preview-key"><span>Aktives Profil</span><span>Profil mit Meldung (Vorschau)</span><span id="clear-report-preview-measured" hidden>Gemessene PV-Leistung</span></div>
+<div id="clear-report-preview-readings"></div>
+<p id="clear-report-preview-difference" class="muted note"></p>
+<p id="clear-report-preview-no-measured" class="muted note" hidden>Für diese Dachfläche sind keine Messwerte abrufbar.</p>
+</div>
+<div class="clear-report-notice" id="clear-report-preview-confirmation" hidden>
+<p class="muted note">Die Vorschau schätzt die Änderung aus dem aktiven Profil und den Messwerten. Nach dem Bestätigen berechnet das Training das Jahresprofil neu.</p>
+<p id="clear-report-effect" class="muted">Wattmorgen gewichtet geeignete PV-Messungen aus dem gemeldeten Zeitraum deutlich stärker. Falsche Meldungen können das gelernte Schattenprofil verfälschen.</p>
+<label class="check"><input type="checkbox" id="clear-report-confirm" aria-describedby="clear-report-effect clear-report-preview-period">
+<span>Ich bestätige, dass es am Anlagenstandort im gemeldeten Zeitraum keine nennenswerte Bewölkung gab und dass weder Schnee auf den Modulen noch andere Störungen die PV-Leistung beeinträchtigt haben.</span></label>
+</div>
+</div>
+<div class="actions">
+<button type="button" id="clear-report-approve" class="primary" hidden disabled>Meldung übernehmen</button>
+<button type="button" id="clear-report-retry-curve" hidden>Kurven erneut laden</button>
+<button type="button" id="clear-report-cancel">Vorschau verwerfen</button>
+</div>
+</section>
+<details class="advanced" id="clear-report-history" open hidden>
+<summary>Gemeldete Schönwettertage</summary>
+<ul id="clear-report-days" class="training-queue-days clear-report-days"></ul>
+</details>
+</section>
 <section class="card" id="training-station" hidden>
 <div class="settings-heading"><h2>Historisches Wetter fürs Training</h2><a class="doc-link" data-admin="weather-data-for-shade-training wetterdaten-fürs-schattentraining" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Für den Einstieg empfehlen wir Satellitenstrahlung am Anlagenstandort. Sie hilft, Wolken und Schatten am Dach auseinanderzuhalten, besonders bei einem oder zwei Strings oder ähnlich ausgerichteten Modulflächen.</p>
@@ -597,9 +656,10 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <div id="shade-chart-frame">
 <canvas id="shade-chart" tabindex="0" aria-label="Schönwetterprofil und korrigierte Leistung im Tagesverlauf. Mit den Pfeiltasten Minuten auswählen." aria-describedby="shade-inspection" role="img"></canvas>
 <div id="shade-crosshair" hidden></div>
-<div id="shade-inspection" role="tooltip" hidden><strong></strong><span></span><span></span></div>
+<div id="shade-inspection" role="tooltip" hidden><strong></strong><span></span><span></span><span id="shade-inspection-measured" hidden></span></div>
 </div>
-<div class="shade-key"><span>Schönwetterprofil</span><span>Mit Korrektur</span></div>
+<div class="shade-key"><span>Schönwetterprofil</span><span>Mit Korrektur</span><span id="shade-measured-key" hidden>Gemessene PV-Leistung</span></div>
+<p id="shade-measured-note" class="muted note" role="status" hidden></p>
 <form id="shade-form">
 <section class="correction-section" aria-labelledby="shade-daily-title">
 <h3 id="shade-daily-title">Einzelkorrektur für den gewählten Kalendertag</h3>
@@ -1972,7 +2032,7 @@ for (const button of trainingDefaultButtons) {
 }
 
 async function submit(path) {
-  if (savingSettings || retrainSubmitting || !form.reportValidity()) return;
+  if (savingSettings || retrainSubmitting || clearReportBusy || !form.reportValidity()) return;
   if (terrainHorizonRequest) {
     message("Der Geländehorizont wird noch abgerufen.");
     return;
@@ -2098,11 +2158,302 @@ function showTrainingQueue(records) {
   }));
 }
 
+const clearReport=document.querySelector("#clear-report");
+const clearReportConfirmation=document.querySelector("#clear-report-confirm");
+const clearReportButtons=[...clearReport.querySelectorAll("[data-clear-report]")];
+const clearReportFeedback=document.querySelector("#clear-report-feedback");
+const clearReportHistory=document.querySelector("#clear-report-history");
+const clearReportDays=document.querySelector("#clear-report-days");
+const clearReportPreview=document.querySelector("#clear-report-preview");
+const clearReportPreviewStatus=document.querySelector("#clear-report-preview-status");
+const clearReportPreviewPeriod=document.querySelector("#clear-report-preview-period");
+const clearReportPreviewResult=document.querySelector("#clear-report-preview-result");
+const clearReportPreviewScope=document.querySelector("#clear-report-preview-scope");
+const clearReportPreviewFrame=document.querySelector("#clear-report-preview-frame");
+const clearReportPreviewChart=document.querySelector("#clear-report-preview-chart");
+const clearReportPreviewReadings=document.querySelector("#clear-report-preview-readings");
+const clearReportPreviewCursor=document.querySelector("#clear-report-preview-cursor");
+const clearReportPreviewDifference=document.querySelector("#clear-report-preview-difference");
+const clearReportPreviewConfirmation=document.querySelector("#clear-report-preview-confirmation");
+const clearReportApprove=document.querySelector("#clear-report-approve");
+const clearReportCancel=document.querySelector("#clear-report-cancel");
+const clearReportRetryCurve=document.querySelector("#clear-report-retry-curve");
+let clearReportSnapshot, clearReportEnabled=false, clearReportBusy=false, clearReportRevision=0;
+let clearReportRecords=[];
+let clearReportDraft=null, clearReportCurve=null, clearReportPlot=null, clearReportInspection=null;
+
+function updateClearReportControls() {
+  const enabled=clearReportEnabled && !clearReportBusy && !savingSettings;
+  const ready=Boolean(clearReportDraft && clearReportCurve?.length && clearReportDraft.can_confirm!==false &&
+    (clearReportDraft.total_quarters ?? clearReportDraft.quarters)!==0);
+  clearReportButtons.forEach(button=>button.disabled=!enabled);
+  clearReportDays.querySelectorAll("button").forEach(button=>button.disabled=!enabled);
+  clearReportPreviewScope.disabled=!enabled;
+  clearReportCancel.disabled=!enabled || !clearReportDraft;
+  clearReportRetryCurve.disabled=!enabled;
+  clearReportConfirmation.disabled=!enabled || !ready;
+  clearReportPreviewConfirmation.hidden=!ready;
+  clearReportApprove.hidden=!ready;
+  clearReportApprove.disabled=!enabled || !ready || !clearReportConfirmation.checked;
+}
+
+function clearReportCoverage(record, preview=false) {
+  const through=new Date(record.through);
+  if (!Number.isFinite(through.valueOf())) return "";
+  const localDay=new Intl.DateTimeFormat("sv-SE",{timeZone:trainingQueueTimezone,
+    year:"numeric",month:"2-digit",day:"2-digit"}).format(through);
+  if (localDay>record.day) return uiText("Ganzer Tag");
+  const time=through.toLocaleTimeString(setupLanguage==="de"?"de-DE":"en-GB",
+    {timeZone:trainingQueueTimezone,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  return uiText(preview?"Bis {time}":"Gemeldet bis {time}").replace("{time}",time);
+}
+
+function showClearReports(records, enabled) {
+  clearReportRecords=records || [];
+  clearReportEnabled=Boolean(enabled) && Array.isArray(records);
+  clearReport.hidden=!clearReportEnabled;
+  const snapshot=JSON.stringify([trainingQueueTimezone, records || []]);
+  if (snapshot!==clearReportSnapshot) {
+    clearReportSnapshot=snapshot;
+    clearReportHistory.hidden=!records?.length;
+    clearReportDays.replaceChildren(...(records || []).map(record=>{
+      const item=document.createElement("li"), day=document.createElement("strong"), period=document.createElement("span");
+      const actions=document.createElement("div"), preview=document.createElement("button"), undo=document.createElement("button");
+      day.id="clear-report-day-"+record.day;
+      uiMessage(day,()=>stationDate(record.day));
+      period.className="muted";
+      uiMessage(period,()=>{
+        const used=Number.isInteger(record.quarters)
+          ? uiText("{count} Viertelstunden im Training").replace("{count}",record.quarters.toLocaleString(setupLanguage))
+          : uiText("Auswertung ausstehend");
+        return [clearReportCoverage(record),used].filter(Boolean).join(" · ");
+      });
+      actions.className="clear-report-actions";
+      for (const button of [preview,undo]) {
+        button.type="button";
+        button.setAttribute("aria-describedby",day.id);
+      }
+      uiMessage(preview,()=>uiText("Kurve ansehen"));
+      preview.addEventListener("click",()=>openReportedShade(record.day));
+      uiMessage(undo,()=>uiText("Meldung zurücknehmen"));
+      undo.addEventListener("click",()=>submitClearReport({remove:record.day},undo));
+      actions.append(preview,undo);
+      item.append(day,period,actions);
+      return item;
+    }));
+  }
+  updateClearReportControls();
+}
+
+function reportPreviewMessage(message, error=false) {
+  clearReportPreviewStatus.dataset.state=error?"error":"";
+  uiMessage(clearReportPreviewStatus, typeof message==="function" ? message : ()=>uiText(message));
+}
+
+function resetClearReportPreview() {
+  clearReportDraft=null;
+  clearReportCurve=null;
+  clearReportPlot=null;
+  clearReportInspection=null;
+  clearReportConfirmation.checked=false;
+  clearReportPreviewResult.hidden=true;
+  clearReportPreviewFrame.hidden=true;
+  clearReportPreview.hidden=true;
+  clearReportRetryCurve.hidden=true;
+  uiMessage(clearReportPreviewPeriod,()=>"");
+  reportPreviewMessage("");
+}
+
+function inspectClearReport(index) {
+  const point=clearReportPlot && clearReportCurve?.[index];
+  if (!point) return;
+  clearReportInspection=index;
+  const [time,active,draft]=point;
+  const observed=clearReportDraft.measured?.[index];
+  const items=[[null,time],["Aktives Profil",active],["Profil mit Meldung (Vorschau)",draft]];
+  if (!document.querySelector("#clear-report-preview-measured").hidden) items.push(["Gemessene PV-Leistung",observed]);
+  if (Number.isFinite(active) && Number.isFinite(draft)) items.push(["Änderung",draft-active]);
+  function display([label,value]) {
+    if (!label) return value;
+    const sign=label==="Änderung" && value>0 ? "+" : "";
+    return uiText(label)+" "+(Number.isFinite(value)?sign+watts(value)+" W":"—");
+  }
+  clearReportPreviewReadings.replaceChildren(...items.map(item=>{
+    const node=document.createElement("span");
+    uiMessage(node,()=>display(item));
+    return node;
+  }));
+  const {left,right}=clearReportPlot;
+  clearReportPreviewCursor.style.left=(left+(right-left)*index/(clearReportCurve.length-1))+"px";
+  clearReportPreviewCursor.hidden=false;
+  clearReportPreviewChart.setAttribute("aria-valuemax",String(clearReportCurve.length-1));
+  clearReportPreviewChart.setAttribute("aria-valuenow",String(index));
+  clearReportPreviewChart.setAttribute("aria-valuetext",items.map(display).join(", "));
+}
+
+function drawClearReport() {
+  if (!clearReportCurve?.length) return;
+  clearReportPlot=drawProfilePlot(clearReportPreviewChart,clearReportCurve,clearReportDraft.measured || []);
+  const index=clearReportCurve.findIndex(row=>row[0]==="12:00");
+  inspectClearReport(clearReportInspection ?? Math.max(0,index));
+}
+
+function receiveClearReportPreview(result) {
+  if (!result.id || !Array.isArray(result.curve) || result.curve.length<2) {
+    throw new Error("Die Profilvorschau konnte nicht geladen werden.");
+  }
+  const selected=result.scope || clearReportPreviewScope.value;
+  clearReportDraft={...clearReportDraft,...result};
+  clearReportCurve=result.curve;
+  clearReportInspection=null;
+  if (Array.isArray(result.scopes)) {
+    clearReportPreviewScope.replaceChildren(...result.scopes.map(item=>sourceOption(item.name,item.id)));
+  }
+  if (selected) clearReportPreviewScope.value=selected;
+  if (clearReportPreviewScope.selectedIndex<0 && clearReportPreviewScope.options.length) {
+    clearReportPreviewScope.selectedIndex=0;
+  }
+  uiMessage(clearReportPreviewPeriod,()=>[stationDate(clearReportDraft.day),clearReportCoverage(clearReportDraft,true)].filter(Boolean).join(" · "));
+  const measured=Array.isArray(result.measured) && result.measured.some(Number.isFinite);
+  document.querySelector("#clear-report-preview-measured").hidden=!measured;
+  document.querySelector("#clear-report-preview-no-measured").hidden=measured;
+  clearReportPreviewResult.hidden=false;
+  clearReportPreviewFrame.hidden=false;
+  clearReportRetryCurve.hidden=true;
+  const maximum=result.curve.reduce((largest,[time,oldValue,newValue])=>{
+    const difference=Number.isFinite(oldValue)&&Number.isFinite(newValue) ? Math.abs(newValue-oldValue) : 0;
+    return difference>largest.watts ? {time,watts:difference} : largest;
+  },{time:"",watts:0});
+  uiMessage(clearReportPreviewDifference,()=>maximum.watts>0
+    ? uiText("Größte Änderung in dieser Vorschau").concat(" · ",watts(maximum.watts)," W · ",maximum.time)
+    : uiText("Die Profilkurven sind in dieser Vorschau deckungsgleich."));
+  const count=result.total_quarters ?? result.quarters;
+  if (count===0 || result.can_confirm===false) {
+    reportPreviewMessage(result.message || "Für diesen Zeitraum liegen keine geeigneten Messwerte vor.",true);
+  } else if (Number.isInteger(count)) {
+    reportPreviewMessage(()=>uiText("{count} geeignete Viertelstunden").replace("{count}",count.toLocaleString(setupLanguage)));
+  } else {
+    reportPreviewMessage("");
+  }
+  drawClearReport();
+}
+
+async function openClearReportPreview(day=null) {
+  const scope=clearReportPreviewScope.value;
+  const first=day!==null;
+  if (clearReportBusy || savingSettings || (!first && !clearReportDraft)) return;
+  clearReportBusy=true;
+  if (first) resetClearReportPreview();
+  clearReportPreview.hidden=false;
+  clearReportFeedback.hidden=true;
+  clearReportCurve=null;
+  clearReportPreviewFrame.hidden=true;
+  clearReportRetryCurve.hidden=true;
+  reportPreviewMessage("Lädt die Profilkurven …");
+  updateClearReportControls();
+  if (first) {
+    document.querySelector("#clear-report-preview-title").focus({preventScroll:true});
+    clearReportPreview.scrollIntoView({block:"start"});
+  }
+  try {
+    const result=first
+      ? await api("clear-report-preview",{day})
+      : await api("clear-report-curve",{id:clearReportDraft.id,scope});
+    receiveClearReportPreview(result);
+  } catch (error) {
+    reportPreviewMessage(error.message,true);
+    clearReportRetryCurve.hidden=!clearReportDraft;
+  } finally {
+    clearReportBusy=false;
+    updateClearReportControls();
+  }
+}
+
+async function cancelClearReportPreview() {
+  if (clearReportBusy || !clearReportDraft) return;
+  clearReportBusy=true;
+  updateClearReportControls();
+  try {
+    await api("clear-report-preview",{cancel:clearReportDraft.id});
+    resetClearReportPreview();
+  } catch (error) {
+    reportPreviewMessage(error.message,true);
+  } finally {
+    clearReportBusy=false;
+    updateClearReportControls();
+    if (!clearReportDraft) clearReportButtons[0].focus();
+  }
+}
+
+async function submitClearReport(payload, button) {
+  if (button.disabled || clearReportBusy || savingSettings) return;
+  clearReportBusy=true;
+  clearReportRevision++;
+  updateClearReportControls();
+  clearReportFeedback.hidden=false;
+  clearReportFeedback.dataset.state="pending";
+  uiMessage(clearReportFeedback,()=>uiText("Speichert die Meldung …"));
+  try {
+    const result=await api("clear-report",payload);
+    resetClearReportPreview();
+    showClearReports(result.clear_reports,true);
+    clearReportFeedback.dataset.state="ok";
+    const message=result.status==="queued"
+      ? (payload.remove ? "Meldung zurückgenommen. Neutraining eingeplant." : "Schönwettermeldung gespeichert. Neutraining eingeplant.")
+      : (payload.remove ? "Für diesen Tag ist keine Meldung gespeichert." : "Diese Meldung ist schon gespeichert.");
+    uiMessage(clearReportFeedback,()=>uiText(message));
+    clearReportFeedback.focus({preventScroll:true});
+  } catch (error) {
+    clearReportFeedback.dataset.state="error";
+    uiMessage(clearReportFeedback,()=>uiText(error.message));
+  } finally {
+    clearReportRevision++;
+    clearReportBusy=false;
+    updateClearReportControls();
+    await status();
+  }
+}
+
+clearReportConfirmation.addEventListener("change",updateClearReportControls);
+clearReportButtons.forEach(button=>button.addEventListener("click",()=>openClearReportPreview(button.dataset.clearReport)));
+clearReportPreviewScope.addEventListener("change",()=>openClearReportPreview());
+clearReportRetryCurve.addEventListener("click",()=>openClearReportPreview());
+clearReportCancel.addEventListener("click",cancelClearReportPreview);
+clearReportApprove.addEventListener("click",()=>{
+  if (!clearReportDraft) return;
+  submitClearReport({id:clearReportDraft.id,scope:clearReportPreviewScope.value,
+    confirmed:clearReportConfirmation.checked},clearReportApprove);
+});
+new ResizeObserver(drawClearReport).observe(clearReportPreviewChart);
+document.addEventListener("setup-language-change",drawClearReport);
+function clearReportPointer(event) {
+  if (!clearReportPlot) return;
+  const bounds=clearReportPreviewChart.getBoundingClientRect();
+  const {left,right}=clearReportPlot;
+  const ratio=(event.clientX-bounds.left-left)/(right-left);
+  if (ratio>=0 && ratio<=1) inspectClearReport(Math.round(ratio*(clearReportCurve.length-1)));
+}
+clearReportPreviewChart.addEventListener("pointermove",clearReportPointer);
+clearReportPreviewChart.addEventListener("pointerdown",clearReportPointer);
+clearReportPreviewChart.addEventListener("keydown",event=>{
+  if (!clearReportCurve?.length) return;
+  const end=clearReportCurve.length-1;
+  const offset=event.shiftKey ? 15 : 1;
+  const index=clearReportInspection ?? 0;
+  const target={ArrowLeft:index-offset,ArrowDown:index-offset,ArrowRight:index+offset,ArrowUp:index+offset,Home:0,End:end}[event.key];
+  if (target===undefined) return;
+  event.preventDefault();
+  inspectClearReport(Math.min(end,Math.max(0,target)));
+});
+
 const shadeSave=document.querySelector("#shade-save");
 const shadeAdd=document.querySelector("#shade-add");
 const shadePeriods=document.querySelector("#shade-periods");
 const shadeAddPeriod=document.querySelector("#shade-add-period");
+const shadeMeasuredKey=document.querySelector("#shade-measured-key");
+const shadeMeasuredNote=document.querySelector("#shade-measured-note");
 let shadeCurve=[], shadeSelection={}, shadeReady=false, shadeDirty=false;
+let shadeMeasured=[], shadeMeasuredScopes=[], reportedShadeDay;
 let shadeRevision=0, shadeTimer, shadeSaving=false;
 let shadePlot=null, shadeHoverIndex=null, retrainSubmitting=false, trainingState=null;
 const wattFormats = {
@@ -2120,20 +2471,18 @@ function shadeButtons() {
   shadeScope.disabled=shadeSaving;
   shadeDate.disabled=shadeSaving;
 }
-function drawShade() {
-  const width=shadeChart.clientWidth, height=shadeChart.clientHeight;
-  shadePlot=null;
-  if (!width || !height || !shadeCurve.length) inspectShade(null);
-  if (!width || !height) return;
+function drawProfilePlot(chart,curve,measured) {
+  const width=chart.clientWidth, height=chart.clientHeight;
+  if (!width || !height) return null;
   const scale=window.devicePixelRatio || 1;
-  shadeChart.width=width*scale;
-  shadeChart.height=height*scale;
-  const ctx=shadeChart.getContext("2d");
+  chart.width=width*scale;
+  chart.height=height*scale;
+  const ctx=chart.getContext("2d");
   ctx.scale(scale,scale);
-  if (!shadeCurve.length) return;
+  if (curve.length<2) return null;
   const left=width<350?44:62, right=width-10, upper=10, lower=height-25;
-  shadePlot={left,right,width};
-  const maximum=Math.max(100,Math.ceil(Math.max(...shadeCurve.flatMap(row=>[row[1],row[2]]))/100)*100);
+  const maximum=Math.max(100,Math.ceil(Math.max(...curve.flatMap(row=>[row[1],row[2]]).filter(Number.isFinite),
+    ...measured.filter(Number.isFinite))/100)*100);
   ctx.strokeStyle="#36434b";
   ctx.fillStyle="#a8b7c1";
   ctx.font="11px system-ui";
@@ -2143,24 +2492,37 @@ function drawShade() {
     ctx.fillText(watts(maximum*fraction)+" W",0,Math.max(11,y+3));
   }
   for (const time of ["00:00","06:00","12:00","18:00","23:59"]) {
-    const index=shadeCurve.findIndex(row=>row[0]===time);
+    const index=curve.findIndex(row=>row[0]===time);
     if (index<0) continue;
-    const x=left+(right-left)*index/(shadeCurve.length-1);
+    const x=left+(right-left)*index/(curve.length-1);
     ctx.textAlign=index===0?"left":time==="23:59"?"right":"center";
     ctx.fillText(time==="23:59"?"24:00":time,x,height-6);
   }
-  for (const [column,color] of [[1,"#a6bbc9"],[2,"#92d9bf"]]) {
+  for (const [column,color] of [[1,"#a6bbc9"],[2,"#92d9bf"],[null,"#8fcbff"]]) {
+    if (column===null && !measured.length) continue;
     ctx.strokeStyle=color;
     ctx.lineWidth=2;
     ctx.setLineDash(column===1?[4,4]:[]);
     ctx.beginPath();
-    shadeCurve.forEach((point,index)=>{
-      const x=left+(right-left)*index/(shadeCurve.length-1), y=lower-(lower-upper)*point[column]/maximum;
-      if (index) ctx.lineTo(x,y); else ctx.moveTo(x,y);
+    let connected=false;
+    curve.forEach((point,index)=>{
+      const value=column===null ? measured[index] : point[column];
+      if (!Number.isFinite(value)) {
+        connected=false;
+        return;
+      }
+      const x=left+(right-left)*index/(curve.length-1), y=lower-(lower-upper)*value/maximum;
+      if (connected) ctx.lineTo(x,y); else ctx.moveTo(x,y);
+      connected=true;
     });
     ctx.stroke();
   }
-  inspectShade(shadeHoverIndex);
+  return {left,right,width};
+}
+
+function drawShade() {
+  shadePlot=drawProfilePlot(shadeChart,shadeCurve,shadeMeasured);
+  inspectShade(shadePlot ? shadeHoverIndex : null);
 }
 function inspectShade(index) {
   const point=shadePlot && index!==null ? shadeCurve[index] : null;
@@ -2171,10 +2533,12 @@ function inspectShade(index) {
   const x=left+(right-left)*index/(shadeCurve.length-1);
   const [time,learned,corrected,learnedPct,manualPct]=point;
   const basis=learnedPct>=99.9?uiText("Gelernt"):learnedPct>0?uiText("Gelernt")+" "+watts(learnedPct)+" %":uiText("Berechnet");
-  const [label,base,adjusted]=shadeInspection.children;
+  const [label,base,adjusted,measured]=shadeInspection.children;
   label.textContent=time;
   base.textContent=(manualPct ? uiText("Schönwetterprofil") : basis)+" · "+watts(learned)+" W";
   adjusted.textContent=uiText(manualPct ? "Manuell korrigiert" : "Ohne Korrektur")+" · "+watts(corrected)+" W";
+  measured.hidden=!Number.isFinite(shadeMeasured[index]);
+  if (!measured.hidden) measured.textContent=uiText("Gemessene PV-Leistung")+" · "+watts(shadeMeasured[index])+" W";
   shadeCrosshair.style.left=x+"px";
   const outer=shadeInspection.offsetWidth;
   const tipLeft=x+outer+10<=width ? x+8 : x-outer-8;
@@ -2290,6 +2654,7 @@ async function requestShade(mode) {
   const number=++shadeRevision;
   if (!shadeSelection.scope || !shadeSelection.date) return;
   const body={...shadeSelection};
+  if (mode==="load" && clearReportRecords.some(report=>report.day===body.date)) body.observed=true;
   if (mode!=="load") {
     const editor=document.querySelector("#shade-form");
     if (mode==="preview" && !editor.checkValidity()) return;
@@ -2306,6 +2671,17 @@ async function requestShade(mode) {
     if (number!==shadeRevision) return;
     shadeReady=true;
     shadeCurve=result.curve;
+    if (mode==="load") {
+      shadeMeasured=result.measured || [];
+      shadeMeasuredKey.hidden=!shadeMeasured.some(Number.isFinite);
+      const note={
+        available:"Die blaue Linie zeigt PV-Messwerte aus dem gemeldeten Zeitraum.",
+        missing:"Für diesen String liegen im gemeldeten Zeitraum keine PV-Messwerte vor.",
+        unavailable:"Die PV-Messwerte für den gemeldeten Tag konnten nicht geladen werden."
+      }[result.measurement_status];
+      shadeMeasuredNote.hidden=!note;
+      if (note) uiMessage(shadeMeasuredNote,()=>uiText(note));
+    }
     if (mode!=="preview") {
       shadeRows.replaceChildren();
       result.points.forEach(addShadeRow);
@@ -2345,6 +2721,8 @@ function selectShade() {
   shadeReady=false;
   shadeDirty=false;
   shadeCurve=[];
+  shadeMeasured=[];
+  shadeMeasuredKey.hidden=shadeMeasuredNote.hidden=true;
   shadeRows.replaceChildren();
   shadePeriods.replaceChildren();
   drawShade();
@@ -2355,6 +2733,7 @@ function selectShade() {
 function initializeShade(data) {
   shadeReady=false;
   shadeCurve=[];
+  shadeMeasuredScopes=(data.strings||[]).filter(spec=>spec.db).map(spec=>spec.id);
   shadeScope.replaceChildren(...(data.strings||[]).map(spec=>sourceOption(spec.name,spec.id)));
   if (!shadeDate.value) {
     const parts=new Intl.DateTimeFormat("en-CA",{timeZone:data.timezone||"Europe/Berlin",
@@ -2364,10 +2743,26 @@ function initializeShade(data) {
   }
   if (!shadePanel.hidden) selectShade();
 }
+function openReportedShade(day) {
+  if (shadeSaving || (shadeDirty && !window.confirm(uiText("Ungespeicherte Korrekturen verwerfen?")))) return;
+  const tab=document.querySelector("#tab-shade");
+  reportedShadeDay=day;
+  openTab(tab,setupTabs,setupTabChanged);
+  tab.focus({preventScroll:true});
+  document.querySelector("#setup-tabs").scrollIntoView({block:"start"});
+}
 shadeScope.addEventListener("change",selectShade);
 shadeDate.addEventListener("change",selectShade);
 document.addEventListener("wattmorgen-tab-change",event=>{
   if (event.detail!=="tab-shade") return;
+  if (reportedShadeDay) {
+    if (shadeMeasuredScopes.length && !shadeMeasuredScopes.includes(shadeScope.value)) shadeScope.value=shadeMeasuredScopes[0];
+    shadeDate.value=reportedShadeDay;
+    reportedShadeDay=null;
+    shadeDirty=false;
+    selectShade();
+    return;
+  }
   if (!shadeReady) selectShade(); else drawShade();
 });
 new ResizeObserver(drawShade).observe(shadeChart);
@@ -2416,6 +2811,7 @@ shadeRetrain.addEventListener("click",async()=>{
 });
 
 async function status() {
+  const reportRevision=clearReportRevision;
   try {
     const update=await api("status");
     uiMessage(document.querySelector("#status"), () => uiText(update.message));
@@ -2429,6 +2825,7 @@ async function status() {
     shadeTrainingProgress.value=training?.percent??0;
     showTrainingStage(running ? training.stage : null);
     showTrainingQueue(update.queue);
+    if (reportRevision===clearReportRevision && !clearReportBusy) showClearReports(update.clear_reports,update.can_train);
     if (training || queued) {
       box.dataset.state=queued?"queued":training.status;
       const progress=document.querySelector("#training-progress");
@@ -2458,6 +2855,10 @@ async function status() {
     trainingState=queued?"queued":training?.status;
   } catch (_) {
     shadeRetrain.disabled=true;
+    if (reportRevision===clearReportRevision && !clearReportBusy) {
+      clearReportEnabled=false;
+      updateClearReportControls();
+    }
     shadeTrainingProgress.hidden=true;
     showTrainingStage(null);
     uiMessage(shadeTrainingStatus, () => uiText("Dienststatus vorübergehend nicht verfügbar."));

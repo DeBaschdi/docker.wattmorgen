@@ -29,6 +29,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from clear_reports import read_report_state
 import settings
 import shade_settings
 import setup_server
@@ -48,6 +49,7 @@ class SaveAndStartTest(unittest.TestCase):
                                     (shade_settings, "ROOT", root),
                                     (setup_server, "ACCESS", SimpleNamespace(frame_ancestors="'self'")),
                                     (setup_server, "pending_save", None),
+                                    (setup_server, "clear_report_drafts", {}),
                                     (setup_server, "active_worker", None),
                                     (setup_server, "state", {"message":"Prognosedienst läuft", "calculated":True})):
             stack.enter_context(patch.object(module, name, value))
@@ -177,6 +179,77 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertEqual(response.exception.code, 400)
         self.assertIn("PV-Messreihe", json.load(response.exception)["error"])
         self.assertIsNone(shade_settings.pending_training(self.profile_path(config).parent))
+
+    def test_confirmed_clear_report_is_separate_from_config_and_preview_reads_measurement(self):
+        profile = self.profile_path(self.base)
+        original_profile = profile.read_bytes()
+        original_config = self.config_path.read_bytes()
+        setup_server.active_worker = (profile.parent, 100, time.time(), profile, False)
+        payload = {"day":"yesterday"}
+        with self.assertRaises(HTTPError) as response:
+            self.request("clear-report", {"day":"yesterday"})
+        self.assertEqual(response.exception.code, 400)
+        with self.assertRaises(HTTPError) as response:
+            self.request("clear-report", {**payload, "confirmed":True})
+        self.assertEqual(response.exception.code, 400)
+        draft_projection = {"curve":[["11:00", 100, 105]], "measured":[108], "quarters":1}
+        with patch.object(setup_server, "report_projection", return_value=draft_projection) as direct:
+            draft = self.request("clear-report-preview", payload)
+            self.assertEqual(draft["status"], "ready")
+            self.assertTrue(draft["can_confirm"])
+            self.assertEqual(draft["curve"], draft_projection["curve"])
+            self.assertEqual(self.request("clear-report-curve", {"id":draft["id"], "scope":draft["scope"]}), draft)
+            direct.assert_called_once()
+        self.assertEqual(read_report_state(shade_settings.clear_report_directory(self.base)), {})
+        self.assertEqual(profile.read_bytes(), original_profile)
+        confirm = {"id":draft["id"], "scope":draft["scope"], "confirmed":True}
+        saved = self.request("clear-report", confirm)
+        self.assertEqual(saved["status"], "queued")
+        self.assertTrue(self.request("status")["clear_reports_pending"])
+        report_directory = shade_settings.clear_report_directory(self.base)
+        revision = read_report_state(report_directory)
+        with self.assertRaises(HTTPError) as response:
+            self.request("clear-report", confirm)
+        self.assertEqual(response.exception.code, 400)
+        self.assertEqual(read_report_state(report_directory), revision)
+        day = saved["clear_reports"][0]["day"]
+        curve = [["11:00", 100, 100, 0, 0], ["11:01", 102, 102, 0, 0]]
+        scope = self.base["strings"][0]["id"]
+        with (patch("shade_profile.preview", return_value=curve),
+              patch.object(setup_server, "measured_preview", return_value=[108, None]) as measured):
+            preview = self.request("shade-preview", {"scope":scope, "date":day, "observed":True})
+            measured.assert_called_once()
+            self.assertEqual(preview["curve"], curve)
+            self.assertEqual(preview["measured"], [108, None])
+            self.assertEqual(preview["measurement_status"], "available")
+        self.assertEqual(self.request("clear-report", {"remove":day})["clear_reports"], [])
+        self.assertNotEqual(read_report_state(report_directory)["id"], revision["id"])
+        self.assertEqual(self.config_path.read_bytes(), original_config)
+        self.assertEqual(profile.read_bytes(), original_profile)
+        self.assertIsNone(shade_settings.pending_training(profile.parent))
+
+    def test_clear_report_draft_rejects_missing_evidence_cancel_and_changed_profile(self):
+        profile = self.profile_path(self.base)
+        before = profile.read_bytes()
+        with patch.object(setup_server, "report_projection", return_value={"curve":[], "measured":[], "quarters":0}):
+            blank = self.request("clear-report-preview", {"day":"yesterday"})
+            self.assertFalse(blank["can_confirm"])
+        def verify_rejected(draft):
+            with self.assertRaises(HTTPError) as response:
+                self.request("clear-report", {"id":draft["id"], "scope":draft["scope"], "confirmed":True})
+            self.assertEqual(response.exception.code, 400)
+        verify_rejected(blank)
+        with patch.object(setup_server, "report_projection", return_value={"curve":[], "measured":[], "quarters":1}):
+            valid = self.request("clear-report-preview", {"day":"yesterday"})
+            self.request("clear-report-preview", {"cancel":valid["id"]})
+            verify_rejected(valid)
+            stale = self.request("clear-report-preview", {"day":"yesterday"})
+        self.assertEqual(profile.read_bytes(), before)
+        edited = json.loads(before)
+        edited["published"] = "2026-12-11T13:00:00+00:00"
+        setup_server.save_config(edited, profile)
+        verify_rejected(stale)
+        self.assertEqual(read_report_state(shade_settings.clear_report_directory(self.base)), {})
 
     def test_output_check_reports_primary_failure_and_custom_success(self):
         config = deepcopy(self.base)

@@ -283,14 +283,18 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
     return clear, expected, pd.DataFrame(learned, index=sun.index), pd.DataFrame(manual, index=sun.index)
 
 
+def preview_times(day, timezone):
+    start = pd.Timestamp(day).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
+    end = (pd.Timestamp(day)+pd.Timedelta(days=1)).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
+    return pd.date_range(start, end, freq="1min", inclusive="left").tz_convert("UTC")
+
+
 def preview(profile, config, scope, day, points, periods=None):
     import pvlib
     timezone = config["timezone"]
-    start = pd.Timestamp(day).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
-    end = (pd.Timestamp(day)+pd.Timedelta(days=1)).tz_localize(timezone, ambiguous=False, nonexistent="shift_forward")
     position = pvlib.location.Location(config["latitude"], config["longitude"], tz="UTC",
                                        altitude=config["elevation_m"])
-    times = pd.date_range(start, end, freq="1min", inclusive="left").tz_convert("UTC")
+    times = preview_times(day, timezone)
     sun = position.get_solarposition(times)
     models = model_entries(config, profile)
     if scope not in models:

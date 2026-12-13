@@ -110,6 +110,11 @@ def site_directory(config, *, include_geometry=False):
     digest = hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:20]
     return ROOT / "sites" / digest
 
+def clear_report_directory(config):
+    location = [config.get(key) for key in ("latitude", "longitude", "timezone")]
+    digest = hashlib.sha256(json.dumps(location, separators=(",", ":")).encode()).hexdigest()[:20]
+    return ROOT / "clear-reports" / digest
+
 def shade_profile_path(directory, config):
     station = config.get("training_station") or {}
     if station.get("provider") == "satellite":

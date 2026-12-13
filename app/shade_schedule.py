@@ -34,6 +34,7 @@ class TrainingJob:
     slot: date
     request_id: str | None = None
     days: tuple[date, ...] = ()
+    report_id: str | None = None
 
     @property
     def force(self):
@@ -75,6 +76,10 @@ class TrainingSchedule:
         self.last_trained = _instant(saved.get("last_trained"))
         self.next_retry = _instant(saved.get("next_retry"))
         self.started_request = saved.get("started_request")
+        self.started_report = saved.get("started_report")
+        self.report_retry = _instant(saved.get("report_retry"))
+        self.completed_report = saved.get("completed_report")
+        self.report_counts = saved.get("report_counts", {})
         self.active_job = None
         self.last_seen_slot = _day(saved.get("last_seen_slot")) or self.last_complete_slot
         self.checks = {}
@@ -83,7 +88,7 @@ class TrainingSchedule:
                     and (day := _day(item.get("day"))) is not None):
                 self.checks[day] = item.copy()
 
-    def due(self, now, *, needs_training, request_id=None, completed_day=None):
+    def due(self, now, *, needs_training, request_id=None, completed_day=None, clear_report=None):
         """Describe a job for the given closed daylight day or the nightly cutoff."""
         slot = completed_day
         if slot is None:
@@ -108,6 +113,13 @@ class TrainingSchedule:
             if request_id == self.started_request and self.next_retry is not None and now < self.next_retry:
                 return None
             return TrainingJob("manual", slot, request_id, waiting)
+        if clear_report and (revision := clear_report.get("id")) and revision != self.completed_report:
+            updated = _instant(clear_report.get("updated"))
+            if updated is not None and now - updated >= timedelta(days=RETRY_DAYS):
+                logging.warning("Schönwettermeldung bleibt gespeichert · erneute Prüfung im regulären Training")
+                self.completed_report = revision
+            elif revision != self.started_report or self.report_retry is None or now >= self.report_retry:
+                return TrainingJob("clear_report", slot, days=waiting, report_id=revision)
         if needs_training and (self.next_retry is None or now >= self.next_retry):
             return TrainingJob("initial", slot, days=waiting)
         if waiting:
@@ -119,13 +131,18 @@ class TrainingSchedule:
         self.next_retry = now.astimezone(UTC) + RETRY_DELAY
         if job.request_id:
             self.started_request = job.request_id
+        if job.report_id:
+            if self.started_report != job.report_id:
+                self.report_counts = {}
+            self.started_report = job.report_id
+            self.report_retry = self.next_retry
         for day in job.days:
             state = self.checks.setdefault(day, {"day": day.isoformat(), "status": "waiting", "attempts": 0,
                                                  "windows": None})
             state.update(attempts=state["attempts"] + 1, retry_at=self.next_retry.isoformat())
         return self.snapshot()
 
-    def finished(self, job, now, *, complete, trained_at=None):
+    def finished(self, job, now, *, complete, trained_at=None, clear_report_result=None):
         """Record a completed check while retaining the last actual profile update."""
         if self.active_job != job:
             self.started(job, now)
@@ -136,6 +153,15 @@ class TrainingSchedule:
         if trained is not None:
             self.last_trained = trained
         retry = self.last_checked + RETRY_DELAY
+        if job.report_id:
+            self.report_retry = retry
+        if clear_report_result is not None:
+            revision, ready, counts = clear_report_result
+            if self.started_report == revision:
+                self.report_counts = counts
+            if ready and job.report_id == revision:
+                self.completed_report = revision
+                self.report_retry = None
         if isinstance(complete, bool):
             complete = {day: (complete, None) for day in job.days or (job.slot,)}
         for day, (ready, windows) in complete.items():
@@ -157,6 +183,10 @@ class TrainingSchedule:
             "last_trained": self.last_trained.isoformat() if self.last_trained else None,
             "next_retry": self.next_retry.isoformat() if self.next_retry else None,
             "started_request": self.started_request,
+            "started_report": self.started_report,
+            "report_retry": self.report_retry.isoformat() if self.report_retry else None,
+            "completed_report": self.completed_report,
+            "report_counts": self.report_counts,
             "queue": [self.checks[day].copy() for day in sorted(self.checks, reverse=True)],
         }
 
