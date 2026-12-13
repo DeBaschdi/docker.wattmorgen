@@ -198,6 +198,10 @@ def weather_power(value, clear_beam, clear_diffuse, beam, diffuse, *, direct_sur
 def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
+    for scope, roof in roofs.items():
+        gain = models[scope].get("calibration", {}).get("gain", 1.)
+        if isinstance(gain, (int, float)) and .85 <= gain <= 1.15:
+            roofs[scope] = {**roof, "kwp": roof["kwp"] * gain}
     clear_beam, clear_diffuse = physical_components(sun, position, roofs, clip_inverter=False)
     calculated = clear_beam + clear_diffuse
     if weather is not None:

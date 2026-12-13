@@ -49,6 +49,44 @@ class HistoricalTrainingTest(unittest.TestCase):
             "strings": {scope: {"tiles": {"power_w": [[12]]}} for scope in self.ids},
         }
 
+    def test_strings_with_the_same_view_receive_independent_sun_evidence(self):
+        roof = {"tilt":46,"azimuth":359}
+        self.assertTrue(pv_model.one_solar_view({"a":roof}))
+        self.assertTrue(pv_model.one_solar_view({"a":roof,"b":{"tilt":48,"azimuth":4}}))
+        self.assertFalse(pv_model.one_solar_view({"a":roof,"b":{"tilt":48,"azimuth":75}}))
+
+    def test_a_dark_or_missing_roof_adds_no_independent_witness(self):
+        time = pd.date_range("2026-07-12T10:00Z", periods=2, freq="min")
+        roofs = {"a":{"tilt":46,"azimuth":213}, "b":{"tilt":48,"azimuth":215},
+                 "c":{"tilt":42,"azimuth":35}}
+        evidence = pd.DataFrame({"a":[True,True],"b":[True,True],"c":[False,True]}, index=time)
+        witnesses = pv_model.independent_witnesses(evidence, pv_model.roof_separation(roofs))
+        self.assertFalse(witnesses.loc[time[0],"a"])
+        self.assertTrue(witnesses.loc[time[1],"a"])
+
+    def test_shared_dim_does_not_remove_an_unaffected_roof(self):
+        times = pd.date_range("2026-06-05T11:00Z", periods=25, freq="min")
+        power = pd.DataFrame({"a":280.,"b":230.,"c":180.}, index=times)
+        power.loc[times[12],["a","b"]] *= .5
+        roofs = {"a":{"tilt":35,"azimuth":145,"kwp":.6}, "b":{"tilt":35,"azimuth":220,"kwp":.5},
+                 "c":{"tilt":25,"azimuth":180,"kwp":.4}}
+        with patch.object(pv_model,"STRING_IDS",list(roofs)):
+            flagged = pv_model.common_cloud_minutes(power,roofs,per_string=True)
+            self.assertEqual(flagged.loc[times[12]].to_dict(),{"a":True,"b":True,"c":False})
+            same_plane = {**roofs,"b":{**roofs["a"],"kwp":.5}}
+            flagged = pv_model.common_cloud_minutes(power,same_plane,per_string=True)
+            self.assertFalse(flagged.loc[times[12]].any())
+
+    def test_profile_version_queues_update_but_retains_compatible_profile_for_forecasts(self):
+        previous = {**self.profile,"profile_version":PROFILE_VERSION-1,
+                    "training_sources":training_source_signatures(self.original)}
+        with patch.object(pv_model,"stored_profile",return_value=previous):
+            self.assertEqual(set(compatible_training_entries(previous,self.original)),set(self.ids))
+        self.assertTrue(pv_model.profile_needs_training(previous,self.original))
+        current = {**previous,"profile_version":PROFILE_VERSION}
+        self.assertFalse(pv_model.profile_needs_training(current,self.original))
+        self.assertFalse(pv_model.profile_needs_training(previous,{**self.original,"strings":[]}))
+
     def test_old_profile_matches_each_unchanged_measured_string(self):
         changed = self.config["strings"][0]
         changed["geometry"]["tilt"] += 5

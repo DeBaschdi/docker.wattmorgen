@@ -41,6 +41,30 @@ class StartProfileTest(unittest.TestCase):
         self.times = pd.date_range("2026-06-05", periods=1440, freq="min", tz="UTC")
         self.sun = self.site.get_solarposition(self.times)
 
+    def test_new_measured_configuration_presets_satellite_and_respects_opt_out(self):
+        plant = {**self.plant, "influx": {"url": "http://measurements:8086"},
+                 "train_from": "2023-01-01", "strings": [self.archive]}
+        self.assertEqual(normalize(plant, default_training_satellite=True)["training_station"],
+                         {"provider": "satellite"})
+        self.assertIsNone(normalize({**plant, "training_station":None},
+                                    default_training_satellite=True)["training_station"])
+        self.assertIsNone(normalize(plant)["training_station"])
+        self.assertIsNone(normalize({**self.plant, "strings":[self.east]},
+                                    default_training_satellite=True)["training_station"])
+
+    def test_calibrated_roof_scales_calculated_and_weather_power_once(self):
+        times = self.times[600:960]
+        sun = self.sun.loc[times]
+        roof = self.west["geometry"]
+        radiation = self.site.get_clearsky(times, solar_position=sun)
+        weather = radiation.assign(temp=20., wind=1.)
+        base = power_curves(sun, {"west":{"geometry":roof}}, self.site, "UTC", weather=weather)
+        fit = power_curves(sun, {"west":{"geometry":roof,"calibration":{"gain":.9}}}, self.site, "UTC",
+                           weather=weather)
+        for column in (0, 1):
+            np.testing.assert_allclose(fit[column]["west"], base[column]["west"] * .9)
+        self.assertEqual(roof["kwp"], 4)
+
     def test_kWp_azimuth_and_tilt_are_required_even_with_history(self):
         empty_input = normalize({**self.plant, "strings": [self.east, self.west]})
         self.assertIsNone(empty_input["influx"])

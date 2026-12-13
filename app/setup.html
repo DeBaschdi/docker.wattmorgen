@@ -168,6 +168,15 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <button type="button" data-open-tab="tab-influx">InfluxDB verbinden</button>
 </div>
 </div>
+<section class="card" id="training-default-offer" aria-labelledby="training-default-title" hidden>
+<h2 id="training-default-title">Empfohlene Wetterdaten fürs Schattentraining</h2>
+<p class="muted note">Satellitenstrahlung am Anlagenstandort hilft, sonnige Messabschnitte zu erkennen. Die Empfehlung verwendet die automatische Satellitenauswahl zusammen mit ERA5. Wenn du sie übernimmst, trainiert Wattmorgen das Schattenprofil mit den gespeicherten PV-Messreihen neu.</p>
+<div class="actions">
+<button type="button" class="primary" data-training-default-action="apply">Übernehmen und neu trainieren</button>
+<button type="button" data-training-default-action="dismiss">Hinweis ausblenden</button>
+</div>
+<p class="muted note" id="training-default-feedback" role="status" hidden></p>
+</section>
 <div class="setup-tabs" id="setup-tabs" role="tablist" aria-label="Wattmorgen-Einstellungen">
 <button type="button" role="tab" id="tab-site" aria-selected="true" aria-controls="panel-site">Standort</button>
 <button type="button" role="tab" id="tab-strings" aria-selected="false" aria-controls="panel-strings" tabindex="-1">PV-Strings</button>
@@ -304,7 +313,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 </section>
 <section class="card" id="training-station" hidden>
 <div class="settings-heading"><h2>Historisches Wetter fürs Training</h2><a class="doc-link" data-admin="weather-data-for-shade-training wetterdaten-fürs-schattentraining" target="_blank" rel="noopener">Anleitung</a></div>
-<p class="muted note">Historische Wetterdaten helfen, sonnige Messabschnitte zu erkennen. Über die Empfehlung kannst du prüfen, welche Stationen und Satellitendaten zu deinem Standort und Messzeitraum passen.</p>
+<p class="muted note">Für den Einstieg empfehlen wir Satellitenstrahlung am Anlagenstandort. Sie hilft, Wolken und Schatten am Dach auseinanderzuhalten, besonders bei einem oder zwei Strings oder ähnlich ausgerichteten Modulflächen.</p>
 <div class="actions">
 <button type="button" id="recommend-training">Passende Wetterdaten finden</button>
 <button type="button" id="apply-training-source" hidden>Empfehlung übernehmen</button>
@@ -324,7 +333,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <option value="csv">Eigene Stationsdatei (CSV)</option>
 </select></label>
 <p id="station-default-help" class="muted note">ERA5 liefert historische Wetterdaten für deinen Standort, damit Wattmorgen sonnige Stunden erkennt und den Einfluss der Temperatur berücksichtigt.</p>
-<p id="satellite-help" class="muted note" hidden>Wattmorgen lädt Global- und Diffusstrahlung am Anlagenstandort und gleicht sie mit deinen PV-Messungen ab. Je nach Zeitraum und Abdeckung kommen 10-, 15- oder 30-Minuten-Werte zum Einsatz. ERA5 kann zusätzlich Lufttemperatur, Wind und Schnee liefern.</p>
+<p id="satellite-help" class="muted note" hidden>Ein sonniger Vormittag oder Nachmittag kann fürs Training reichen. Wattmorgen prüft dafür aufeinanderfolgende Messungen im Raster von höchstens 15 Minuten und ob direktes Sonnenlicht auf die Modulfläche fällt. Fehlen Satellitendaten, kann Wattmorgen mit PV-Messungen und, falls aktiviert, dem Wetterarchiv ERA5 starten.</p>
 <div id="satellite-options" hidden>
 <label class="field">Satellitenauswahl<select name="satellite_mode">
 <option value="">Automatische Satellitenkette</option>
@@ -1205,6 +1214,7 @@ document.querySelector("#mqtt-check").addEventListener("click", async event => {
 
 const satelliteFields=["satellite_first","satellite_second","satellite_third"];
 let satelliteCatalog=[];
+let satellitePresetPending=false;
 
 function chooseObservation(spec) {
   form.elements.station_provider.value=spec?.provider||"";
@@ -1248,6 +1258,11 @@ function stationMode() {
     const values=rowData(row);
     return values.db && values.measurement && values.field;
   });
+  if (satellitePresetPending && hasSource) {
+    form.elements.station_provider.value="satellite";
+    document.querySelector("#training-weather-options").open=true;
+    satellitePresetPending=false;
+  }
   const mode=input("station_provider");
   const satellite=mode==="satellite";
   const manual=satellite && input("satellite_mode")==="manual";
@@ -1349,6 +1364,7 @@ async function suggestStations() {
 choice.addEventListener("change",()=>{
   const station=stationOptions.get(choice.value);
   if (!station) return;
+  satellitePresetPending=false;
   form.elements.station_provider.value=station.provider;
   if (station.provider==="csv") form.elements.station_file.value=station.id;
   else form.elements.station_id.value=station.id;
@@ -1444,12 +1460,14 @@ applyRecommendation.addEventListener("click",()=>{
     applyRecommendation.hidden=true;
     return;
   }
+  satellitePresetPending=false;
   chooseObservation(recommendation.recommendation.source);
   document.querySelector("#training-weather-options").open=true;
   showStationReport(null);
   uiMessage(stationReport,()=>uiText("Empfehlung ausgewählt. Übernimm sie mit „Speichern und starten“."));
 });
 form.addEventListener("change",event=>{
+  if (event.target.name==="station_provider") satellitePresetPending=false;
   stationMode();
   if (recommendation && recommendationKey!==JSON.stringify(recommendationInput())) {
     recommendation=undefined;
@@ -1703,6 +1721,40 @@ weatherSelect.addEventListener("change",()=>{
 });
 
 let savingSettings=false;
+const trainingDefaultOffer=document.querySelector("#training-default-offer");
+const trainingDefaultFeedback=document.querySelector("#training-default-feedback");
+const trainingDefaultButtons=[...trainingDefaultOffer.querySelectorAll("button")];
+for (const button of trainingDefaultButtons) {
+  button.addEventListener("click", async () => {
+    if (savingSettings || retrainSubmitting) return;
+    savingSettings=true;
+    trainingDefaultButtons.forEach(control=>control.disabled=true);
+    const action=button.dataset.trainingDefaultAction;
+    trainingDefaultFeedback.hidden=false;
+    uiMessage(trainingDefaultFeedback,()=>uiText("Speichert die Auswahl …"));
+    try {
+      const result=await api("training-default-recommendation",{action});
+      if (action==="apply") {
+        satellitePresetPending=false;
+        form.elements.use_training_weather.checked=result.use_training_weather;
+        chooseObservation(result.training_station);
+        document.querySelector("#training-weather-options").open=true;
+        form.elements.station_provider.dispatchEvent(new Event("change",{bubbles:true}));
+        message(result.changed ? "Änderungen gespeichert. Schattentraining startet."
+          : "Die empfohlenen Wetterdaten sind bereits eingestellt.");
+      }
+      trainingDefaultOffer.hidden=true;
+      document.querySelector('#setup-tabs [aria-selected="true"]').focus({preventScroll:true});
+    } catch (error) {
+      uiMessage(trainingDefaultFeedback,()=>uiText(error.message));
+    } finally {
+      savingSettings=false;
+      trainingDefaultButtons.forEach(control=>control.disabled=false);
+      await status();
+    }
+  });
+}
+
 async function submit(path) {
   if (savingSettings || retrainSubmitting || !form.reportValidity()) return;
   const data=payload();
@@ -1740,8 +1792,10 @@ async function submit(path) {
     message(path==="config" ? answer.changed ? savedMessages[answer.training]
       : "Einstellungen unverändert." : "Einrichtung geprüft.");
     if (path==="config") {
+      satellitePresetPending=false;
       automaticWeatherChoice = false;
       const saved=await api("config");
+      trainingDefaultOffer.hidden=!saved.training_default_offer;
       savedWeatherKey=weatherKey(saved);
       document.querySelector("#first-setup").hidden = true;
       loadKachelmann(saved);
@@ -2227,6 +2281,7 @@ async function initialize() {
   mqttCatalog=topicCatalog;
   savedWeatherKey=catalog.configured?weatherKey(data):null;
   document.querySelector("#first-setup").hidden = catalog.configured;
+  trainingDefaultOffer.hidden=!data.training_default_offer;
   schema=configSchema;
   weatherCatalog=catalog;
   automaticWeatherChoice=!catalog.configured;
@@ -2250,7 +2305,6 @@ async function initialize() {
   }
   nextId=1+Math.max(0,...(data.strings||[]).map(s=>Number(/^string_(\d+)$/.exec(s.id)?.[1])||0));
   (data.strings?.length ? data.strings : [{}]).forEach(addRow);
-  if (input("url")) await refresh(data.strings);
   form.elements.use_training_weather.checked=data.use_training_weather!==false;
   satelliteCatalog=data.satellite_catalog||[];
   satelliteFields.forEach((name,index)=>{
@@ -2261,8 +2315,10 @@ async function initialize() {
     });
     form.elements[name].replaceChildren(sourceOption(index===0?"Auswählen":"Keine Ersatzquelle",""),...options);
   });
+  satellitePresetPending=!catalog.configured && !data.training_station;
   chooseObservation(data.training_station);
-  document.querySelector("#training-weather-options").open = Boolean(data.training_station) || data.use_training_weather === false;
+  document.querySelector("#training-weather-options").open = Boolean(input("station_provider")) || data.use_training_weather === false;
+  if (input("url")) await refresh(data.strings);
   if (mainOutput()) await refreshPrimaryOutput();
   await status();
 }

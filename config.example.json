@@ -25,7 +25,7 @@
   "use_training_weather": true,
   "kachelmann_key": "",
   "_training_observation": "Set training_station to {\"provider\":\"satellite\"} for automatic selection, or add sources with one or more ordered satellite model IDs.",
-  "training_station": null,
+  "training_station": { "provider": "satellite" },
   "influx": {
     "url": "http://influxdb:8086",
     "user": "",

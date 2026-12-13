@@ -62,7 +62,7 @@ BRAND_IMAGES = {f"/assets/{name}": BRAND_DIR / name for name in (
 APP = Path(__file__).parent
 ACCESS = None
 PORT = int(os.environ.get("PV_SETUP_PORT", "8090"))
-SAVE_LOCK = threading.Lock()
+SAVE_LOCK = threading.RLock()
 STOP = threading.Event()
 state = {"message":"Einrichtung offen"}
 active_worker = None
@@ -212,7 +212,7 @@ def retry_mqtt_retirement():
             mqtt_retirements_path().unlink(missing_ok=True)
 
 
-def apply_configuration(config):
+def apply_configuration(config, *, retrain=False):
     global pending_save
     with SAVE_LOCK:
         damaged = False
@@ -234,16 +234,57 @@ def apply_configuration(config):
         if config["export"]["mode"]=="custom":
             prepare_destination(config,custom=True)
         retained, migrate = reusable_profile(config, previous)
-        if migrate:
+        if retrain and retained:
+            retained = {**retained, "retrain_after_change":True}
+        if migrate or (retrain and retained):
             save_config(retained, shade_profile_path(site_directory(config), config), indent=None)
-        needs_training = profile_needs_training(retained, config)
+        needs_training = retrain or profile_needs_training(retained, config)
         if damaged:
             preserve_damaged_configuration()
         queue_mqtt_retirement(previous, config)
         save_config(config, CONFIG)
+        if previous is None and any("db" in source for source in config["strings"]):
+            remember_training_default()
         pending_save = config if needs_training else None
         return {"changed": True, "training": "queued" if needs_training else
                 "reused" if any("db" in row for row in config["strings"]) else "calculated"}
+
+
+def training_default_path():
+    return CONFIG.with_name("training-default-offer-v11.json")
+
+
+def remember_training_default():
+    save_config({"acknowledged":True}, training_default_path())
+
+
+def training_default_offer(config):
+    sources = config.get("strings")
+    station = config.get("training_station")
+    uses_satellite = isinstance(station, dict) and station.get("provider") == "satellite"
+    return (isinstance(sources, list)
+            and any("db" in source for source in sources if isinstance(source, dict))
+            and (not uses_satellite or config.get("use_training_weather") is False)
+            and not training_default_path().is_file())
+
+
+def resolve_training_default(action):
+    if action not in ("apply", "dismiss"):
+        raise ValueError("Unbekannte Aktion für die Trainingsempfehlung.")
+    with SAVE_LOCK:
+        config = load()
+        result = {"changed":False}
+        if training_default_offer(config):
+            if action == "apply":
+                station = config.get("training_station") or {}
+                config = {**config, "use_training_weather":True,
+                          "training_station":station if station.get("provider") == "satellite"
+                          else {"provider":"satellite"}}
+                result = apply_configuration(config, retrain=True)
+            remember_training_default()
+        return {**result, "training_default_offer":False,
+                "training_station":config.get("training_station"),
+                "use_training_weather":config.get("use_training_weather", True)}
 
 
 def public_connection(link):
@@ -256,6 +297,7 @@ def public_config():
         data=load()
     except (OSError,ValueError,TypeError):
         data=stored()
+    data["training_default_offer"] = training_default_offer(data) if configuration_error() is None else False
     data.pop("shade_overrides",None)
     data.pop("shade_periods",None)
     data["kachelmann_key_set"] = bool(data.pop("kachelmann_key", ""))
@@ -645,6 +687,9 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200, {"stations": nearby_stations(latitude, longitude, elevation, body.get("train_from"),
                                                            body.get("timezone") or "UTC")})
                 return
+            if self.path == "/api/training-default-recommendation":
+                self.send(200, resolve_training_default(body.get("action")))
+                return
             if self.path=="/api/retrain-shade":
                 with SAVE_LOCK:
                     config = load()
@@ -691,7 +736,8 @@ class Setup(BaseHTTPRequestHandler):
                                  "/api/training-recommendation"):
                 self.send(404,{"error":"Unbekannte Aktion"})
                 return
-            config=normalize(body)
+            new_setup = self.path == "/api/config" and not CONFIG.is_file()
+            config = normalize(body, default_training_satellite=new_setup)
             if self.path=="/api/training-recommendation":
                 self.send(200,recommend_training(config))
                 return

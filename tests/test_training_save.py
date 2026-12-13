@@ -194,6 +194,34 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertEqual(custom["database"], "audit_test")
         self.assertNotIn("error", custom)
 
+    def test_existing_site_can_apply_the_training_default_once_and_retrain(self):
+        older = {**self.base, "training_station":{"provider":"dwd","id":"03287"}}
+        self.seed(older)
+        self.seed(self.base)  # Keep a reusable profile for the recommended mode.
+        setup_server.save_config(older, self.config_path)
+        self.assertTrue(self.request("config")["training_default_offer"])
+        applied = self.request("training-default-recommendation", {"action":"apply"})
+        self.assertTrue(applied["changed"])
+        self.assertEqual(applied["training"], "queued")
+        self.assertEqual(applied["training_station"], {"provider":"satellite"})
+        self.assertTrue(applied["use_training_weather"])
+        config = settings.load()
+        self.assertEqual(config["forecast"], older["forecast"])
+        self.assertEqual(config["strings"], older["strings"])
+        self.assertTrue(shade_settings.read_profile(self.profile_path(config))["retrain_after_change"])
+        self.assertFalse(self.request("config")["training_default_offer"])
+        self.assertFalse(self.request("training-default-recommendation", {"action":"apply"})["changed"])
+
+    def test_dismissed_training_default_stays_hidden_without_changing_configuration(self):
+        older = {**self.base, "training_station":None}
+        self.seed(older)
+        saved = self.config_path.read_bytes()
+        self.assertTrue(self.request("config")["training_default_offer"])
+        declined = self.request("training-default-recommendation", {"action":"dismiss"})
+        self.assertFalse(declined["changed"])
+        self.assertEqual(self.config_path.read_bytes(), saved)
+        self.assertFalse(self.request("config")["training_default_offer"])
+
     def test_saving_changed_weather_chain_reuses_the_existing_profile(self):
         config = deepcopy(self.base)
         config["forecast"]["weather_model"] = "d2"

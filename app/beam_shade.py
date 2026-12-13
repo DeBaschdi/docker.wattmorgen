@@ -72,9 +72,70 @@ def angle_cells(sun):
     return el * AZIMUTH_CELLS + az
 
 
-def transmission_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone):
+def calibration_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone):
+    """Compare well-illuminated PV readings and modeled power over whole observed intervals."""
+    if not labels.notna().any():
+        return {}
+    direct, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+    expected = direct + diffuse
+    duration = intervals.duration.where(intervals.duration.le(15))
+    thermal = weather[["temp", "wind"]].notna().all(axis=1)
+    result = {}
+    for scope, roof in roofs.items():
+        bright = (sun.elevation.ge(15) & direct[scope].ge(roof["kwp"] * 280)
+                  & direct[scope].ge(expected[scope] * .65))
+        measured = power[scope].where(valid[scope] & bright & thermal)
+        ratio = measured.div(expected[scope].where(bright))
+        windows = ratio.where(ratio.between(0, 1.35)).groupby(labels)
+        spread = windows.quantile([.25, .50, .75]).unstack()
+        enough = windows.count().ge(duration.reindex(spread.index) * .8)
+        supported = enough & spread[.75].sub(spread[.25]).le(.12)
+        ratios = spread.loc[supported, .50]
+        azimuth = sun.azimuth.where(measured.notna()).groupby(labels).first().reindex(ratios.index)
+        result[scope] = pd.DataFrame({
+            "date": ratios.index.tz_convert(timezone).date,
+            "sector": np.floor(azimuth / 15).astype("int16"),
+            "ratio": ratios,
+        })
+    return result
+
+
+def calibrated_gain(samples):
+    """Estimate an unshaded gain only when upper readings agree across days and sun angles."""
+    if samples.empty:
+        return None
+    daily = samples.groupby("date").ratio
+    upper = daily.quantile(.80).where(daily.count().ge(3)).dropna()
+    if len(upper) < 5:
+        return None
+    estimate = upper.quantile(.80)
+    if not .78 <= estimate <= 1.18:
+        return None
+    # A supported day must have more than one bright interval near the envelope.
+    close = samples.loc[samples.date.isin(upper.index) & samples.ratio.between(estimate-.065, estimate+.065)]
+    windows = close.groupby("date").ratio.count()
+    supporting = close.loc[close.date.isin(windows[windows.ge(2)].index)]
+    if supporting.date.nunique() < 5 or supporting.groupby("sector").date.nunique().ge(2).sum() < 3:
+        return None
+    # A bright upper envelope can include thin cloud enhancement and local
+    # irradiance bias. Raise the baseline only where ordinary illuminated
+    # intervals from multiple sun directions also support the increase.
+    if estimate > 1:
+        sector_medians = samples.groupby(["sector", "date"]).ratio.median().groupby(level="sector").median()
+        directional = sector_medians[sector_medians.ge(1.)]
+        estimate = min(estimate, float(directional.quantile(.25))) if len(directional) >= 3 else 1.
+    gain = np.clip(1 + .80 * (estimate-1), .85, 1.15)
+    return {"gain": round(float(gain), 4), "days": int(supporting.date.nunique()), "intervals": len(supporting)}
+
+
+def transmission_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone,
+                         *, gains=None, trust_observation=None):
     """Check time-matched interval means and keep the original minute positions."""
-    direct, diffuse = physical_components(sun, position, roofs, weather)
+    direct, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+    if gains:
+        scales = pd.Series(gains).reindex(direct.columns, fill_value=1.)
+        direct = direct.mul(scales, axis=1)
+        diffuse = diffuse.mul(scales, axis=1)
     expected = direct + diffuse
     measured = power.where(valid & power.ge(0))
     totals = measured.groupby(labels)
@@ -83,18 +144,26 @@ def transmission_samples(power, valid, sun, weather, intervals, labels, position
     expected_mean = expected.where(measured.notna()).groupby(labels).mean()
     mean = totals.mean()
     interval_ok = enough & (mean <= expected_mean*1.12 + 30)
-    illuminated = expected_mean.ge(180) & enough
+    min_beam = pd.Series({scope: max(25., min(180., roof["kwp"] * 42))
+                          for scope, roof in roofs.items()})
+    illuminated = direct.where(measured.notna()).groupby(labels).mean().ge(min_beam) & enough
     supports_station = mean.div(expected_mean.where(illuminated)).ge(.74).any(axis=1)
-    interval_ok = interval_ok.mul(illuminated.sum(axis=1).lt(2) | supports_station, axis=0)
+    sibling_interval_ok = (illuminated.sum(axis=1).lt(2) | supports_station).reindex(labels).set_axis(sun.index)
     # A short drop on several illuminated roofs is evidence of moving cloud.
-    residual = measured.div(expected.where(expected.ge(180)))
+    residual = measured.div(expected.where(direct.ge(min_beam)))
     center = residual.rolling("5min", center=True, min_periods=3).median()
     dropped = residual.lt(center-.14)
     shared = dropped.sum(axis=1).ge(2) & dropped.sum(axis=1).mul(2).ge(center.notna().sum(axis=1))
     peak = residual.gt(center+.16)
-    enough_light = direct.ge(180) & direct.ge(diffuse*.50)
-    candidates = (interval_ok.reindex(labels).set_axis(sun.index) & enough_light
-                  & ~peak).mul(~shared, axis=0)
+    enough_light = direct.ge(min_beam) & direct.ge(diffuse*.50)
+    corroborated = sibling_interval_ok & ~shared
+    candidates = interval_ok.reindex(labels).set_axis(sun.index) & enough_light & ~peak
+    if trust_observation is None:
+        candidates = candidates.mul(corroborated, axis=0)
+    else:
+        trusted = trust_observation.reindex(index=candidates.index, columns=candidates.columns,
+                                              fill_value=False).fillna(False).astype(bool)
+        candidates &= trusted | np.asarray(corroborated)[:, None]
     factors = measured.sub(diffuse).div(direct.where(enough_light)).clip(0, 1)
     cells = angle_cells(sun)
     days = sun.index.tz_convert(timezone).date

@@ -23,7 +23,7 @@ import re
 
 from settings import ROOT, numeric
 
-PROFILE_VERSION = 10
+PROFILE_VERSION = 11
 
 
 def training_signature(config):

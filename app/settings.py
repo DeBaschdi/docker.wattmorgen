@@ -152,7 +152,7 @@ def training_station(value, has_history):
     raise ValueError("Unbekannte Quelle für Trainingswetter.")
 
 
-def normalize(data):
+def normalize(data, *, default_training_satellite=False):
     latitude = numeric(data.get("latitude",os.getenv("PV_LATITUDE")), "Breitengrad",-90,90)
     longitude = numeric(data.get("longitude",os.getenv("PV_LONGITUDE")), "Längengrad",-180,180)
     elevation = numeric(data.get("elevation_m",os.getenv("PV_ELEVATION",0)), "Höhe",-430,9000)
@@ -243,7 +243,8 @@ def normalize(data):
     use_training_weather = data.get("use_training_weather", True)
     if not isinstance(use_training_weather, bool):
         raise ValueError("Trainingswetter muss ein- oder ausgeschaltet sein.")
-    station = training_station(data.get("training_station"), bool(mapped))
+    default_station = {"provider": "satellite"} if mapped and default_training_satellite else None
+    station = training_station(data.get("training_station", default_station), bool(mapped))
     return {"latitude":latitude,"longitude":longitude,"elevation_m":elevation,"timezone":timezone,
             "training_station":station,"use_training_weather":use_training_weather,
             "train_from":train_from.isoformat() if train_from else None,"strings":strings,"output_db":output,
