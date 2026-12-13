@@ -16,6 +16,7 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """Regression coverage for custom weather chains, paid API and site benchmarking."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -40,6 +41,23 @@ from weather_models import ilmeteo, kachelmann
 
 
 class WeatherModelTest(unittest.TestCase):
+    def test_benchmark_tip_is_suppressed_when_active_and_claimed_only_once(self):
+        with TemporaryDirectory() as folder, patch.object(setup_server, "CONFIG", Path(folder) / "config.json"):
+            config = setup_server.CONFIG
+            marker = config.with_name("weather-benchmark-tip.json")
+            setup_server.save_config({"forecast": {"weather_benchmark": True}}, config)
+            self.assertEqual(setup_server.claim_benchmark_tip(), {"show": False})
+            self.assertFalse(marker.exists())
+
+            setup_server.save_config({"forecast": {"weather_benchmark": False}}, config)
+            original = config.read_bytes()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [pool.submit(setup_server.claim_benchmark_tip) for _ in range(2)]
+            self.assertEqual(sum(result.result()["show"] for result in results), 1)
+            self.assertTrue(marker.is_file())
+            self.assertEqual(setup_server.claim_benchmark_tip(), {"show": False})
+            self.assertEqual(config.read_bytes(), original)
+
     def test_setup_catalog_exposes_every_weather_model_and_ensemble_resolution(self):
         rows = catalog()["models"]
         self.assertEqual(set(rows), set(MODELS))

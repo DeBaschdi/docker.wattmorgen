@@ -294,6 +294,16 @@ def resolve_training_default(action):
                 "use_training_weather":config.get("use_training_weather", True)}
 
 
+def claim_benchmark_tip():
+    with SAVE_LOCK:
+        marker = CONFIG.with_name("weather-benchmark-tip.json")
+        forecast = read_configuration().get("forecast", {})
+        if marker.is_file() or forecast_options(forecast)["weather_benchmark"]:
+            return {"show": False}
+        save_config({"shown": True}, marker)
+        return {"show": True}
+
+
 def public_connection(link):
     return {"version":"1"} | {key:value for key,value in link.items() if key not in ("password","token")} | {
         "password_set":bool(link.get("password")), "token_set":bool(link.get("token"))}
@@ -826,6 +836,9 @@ class Setup(BaseHTTPRequestHandler):
                 EVENTS.info("PVGIS-Geländehorizont geladen · %s Richtungen", len(horizon["points"]),
                             extra={"operation":"terrain"})
                 self.send(200, {"terrain_horizon": horizon})
+                return
+            if self.path == "/api/weather-benchmark-tip":
+                self.send(200, claim_benchmark_tip())
                 return
             if self.path == "/api/training-default-recommendation":
                 self.send(200, resolve_training_default(body.get("action")))

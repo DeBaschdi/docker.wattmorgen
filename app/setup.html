@@ -52,6 +52,8 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 .advanced{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
 .advanced>.fields{margin-top:10px}
 .setup-start p{margin:6px 0}
+#weather-benchmark-tip{margin:12px 0;padding:12px;border:1px solid var(--line);border-inline-start:3px solid var(--accent);border-radius:8px;background:#131a1f}
+#weather-benchmark-tip p{margin:4px 0 0}
 #shade-training-status[data-state=error],#training-request-feedback[data-state=error]{color:var(--danger)}
 #setup-tabs{scroll-margin-top:12px}
 .settings-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px 18px;flex-wrap:wrap}
@@ -512,6 +514,14 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <section class="card" role="tabpanel" id="panel-forecast" aria-labelledby="tab-forecast" hidden>
 <div class="settings-heading"><h2>Prognose-Einstellungen</h2><a class="doc-link" data-admin="forecast-horizons zwei-horizonte" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Wähle, welche Wetterdaten Wattmorgen für deine PV-Prognose verwendet.</p>
+<aside id="weather-benchmark-tip" aria-labelledby="weather-benchmark-tip-title" hidden>
+<strong id="weather-benchmark-tip-title">Tipp</strong>
+<p role="status">Aktiviere den Wettermodellvergleich, um anhand deiner PV-Messwerte zu sehen, welches Modell für den eingestellten Wetterstandort besser passt.</p>
+<div class="actions">
+<button type="button" id="weather-benchmark-jump">Zur Einstellung</button>
+<button type="button" id="weather-benchmark-dismiss">Hinweis ausblenden</button>
+</div>
+</aside>
 <div class="fields forecast-fields">
 <label class="field">Wettermodell<select name="weather_model" aria-describedby="weather-chain" required></select></label>
 <label class="field">Wetter · weitere Tage<input name="weather_days" type="number" min="0" max="6" required></label>
@@ -549,7 +559,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 </details>
 <div class="advanced">
 <label class="check"><input name="weather_benchmark" type="checkbox"> Wettermodellvergleich aktivieren</label>
-<p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage. Das Grafana-Dashboard zeigt Ranglisten für Tag, Woche, Monat und Jahr.</p>
+<p class="muted note">Vergleicht die Wetterprognosen mit den Messwerten der Gesamtanlage. Im Grafana-Dashboard wählst du den Zeitraum für die Rangliste.</p>
 <p class="muted note" id="benchmark-key-note" hidden>Der Vergleich der frei verfügbaren Modelle startet ohne API-Schlüssel. Trage einen Schlüssel ein, wenn Kachelmannwetter teilnehmen soll.</p>
 </div>
 </section>
@@ -748,6 +758,41 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <script>
 const form = document.querySelector("#settings");
 const setupTabs=[...document.querySelectorAll(".setup-tabs:not(.mqtt-topic-tabs) [role=tab]")];
+const benchmarkControl=form.elements.weather_benchmark;
+const benchmarkTip=document.querySelector("#weather-benchmark-tip");
+const forecastSettingsTab=document.querySelector("#tab-forecast");
+let forecastSettingsLoaded=false;
+let benchmarkTipRequested=false;
+
+async function showBenchmarkTip() {
+  if (!forecastSettingsLoaded || benchmarkTipRequested || benchmarkControl.checked ||
+      forecastSettingsTab.getAttribute("aria-selected") !== "true") return;
+  benchmarkTipRequested=true;
+  try {
+    const result=await api("weather-benchmark-tip",{});
+    benchmarkTip.hidden=!result.show || benchmarkControl.checked ||
+      forecastSettingsTab.getAttribute("aria-selected") !== "true";
+  } catch (_) {
+    benchmarkTipRequested=false;
+  }
+}
+
+document.addEventListener("wattmorgen-tab-change",event=>{
+  if (event.detail==="tab-forecast") showBenchmarkTip();
+  else benchmarkTip.hidden=true;
+});
+benchmarkControl.addEventListener("change",()=>{
+  if (benchmarkControl.checked) benchmarkTip.hidden=true;
+});
+document.querySelector("#weather-benchmark-jump").addEventListener("click",()=>{
+  benchmarkTip.hidden=true;
+  benchmarkControl.focus({preventScroll:true});
+  benchmarkControl.scrollIntoView({block:"center"});
+});
+document.querySelector("#weather-benchmark-dismiss").addEventListener("click",()=>{
+  benchmarkTip.hidden=true;
+  forecastSettingsTab.focus({preventScroll:true});
+});
 const mqttTabs=[...document.querySelectorAll(".mqtt-topic-tabs [role=tab]")];
 let mqttCatalog=[];
 
@@ -3251,6 +3296,8 @@ async function initialize() {
   document.querySelector("#influx-input").open=Boolean(input("url"));
   renderWeatherModels();
   loadOutput(data);
+  forecastSettingsLoaded=true;
+  showBenchmarkTip();
   loadMqtt(data.mqtt,mqttCatalog,data.strings);
   if (automaticWeatherChoice) renderWeatherModels();
   else updateWeatherChain();
