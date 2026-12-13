@@ -29,7 +29,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from clear_reports import read_report_state
+from clear_reports import FILENAME, read_report_state
 import settings
 import shade_settings
 import setup_server
@@ -250,6 +250,27 @@ class SaveAndStartTest(unittest.TestCase):
         setup_server.save_config(edited, profile)
         verify_rejected(stale)
         self.assertEqual(read_report_state(shade_settings.clear_report_directory(self.base)), {})
+
+    def test_damaged_clear_report_file_is_never_replaced_by_a_new_request(self):
+        directory = shade_settings.clear_report_directory(self.base)
+        directory.mkdir(parents=True)
+        path = directory / FILENAME
+        path.write_text('{"reports":', encoding="utf-8")
+        with self.assertRaises(HTTPError) as response:
+            self.request("clear-report", {"remove":"2026-12-12"})
+        self.assertEqual(response.exception.code, 400)
+        self.assertIn("beschädigt", json.load(response.exception)["error"])
+        self.assertEqual(path.read_text(encoding="utf-8"), '{"reports":')
+
+    def test_damaged_manual_request_or_result_keeps_status_accessible(self):
+        profile = self.profile_path(self.base)
+        setup_server.active_worker = (profile.parent, 100, time.time(), profile, False)
+        request = profile.parent / "training-request.json"
+        request.write_text("{bad", encoding="utf-8")
+        self.assertFalse(self.request("status")["retraining"])
+        self.assertTrue(self.request("retrain-shade", {})["retraining"])
+        (profile.parent / "training-result.json").write_text("[]", encoding="utf-8")
+        self.assertTrue(self.request("status")["retraining"])
 
     def test_output_check_reports_primary_failure_and_custom_success(self):
         config = deepcopy(self.base)

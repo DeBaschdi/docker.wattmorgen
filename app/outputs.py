@@ -425,11 +425,11 @@ def grafana_package(config, link, database, language):
         if link.get("password"):
             data["secureJsonData"] = {"password":link["password"].replace("$", "$$")}
     messages = {
-        "de": ("Kopiere `provisioning/datasources/wattmorgen.yaml` in den Provisioning-Ordner deiner Grafana-Instanz "
+        "de": ("Kopiere die YAML-Datei nach `datasources/wattmorgen.yaml` innerhalb des Provisioning-Ordners deiner Grafana-Instanz "
                "und starte Grafana neu. Importiere danach `pv-prognose-grafana.json`. Das Dashboard verwendet die "
                "bereitgestellte InfluxDB-Datenquelle. Die YAML-Datei enthält gegebenenfalls das gespeicherte Kennwort "
                "oder den Token im Klartext."),
-        "en": ("Copy `provisioning/datasources/wattmorgen.yaml` to the provisioning folder of your Grafana instance "
+        "en": ("Copy the YAML file to `datasources/wattmorgen.yaml` inside your Grafana instance's provisioning directory "
                "and restart Grafana. Then import `pv-prognose-grafana.json`. The dashboard uses the provisioned "
                "InfluxDB data source. The YAML file contains the saved password or token in plain text when configured."),
     }

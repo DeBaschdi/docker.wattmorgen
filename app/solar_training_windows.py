@@ -61,13 +61,13 @@ def covered_spans(times, intervals, span):
     if intervals.empty:
         return np.zeros(len(times), dtype=bool)
     half = pd.to_timedelta(intervals.duration.to_numpy() / 2, unit="min")
-    starts = (intervals.index - half).as_unit("ns").asi8
-    stops = (intervals.index + half).as_unit("ns").asi8
+    starts = (intervals.index - half).to_numpy(dtype="datetime64[ns]").view("int64")
+    stops = (intervals.index + half).to_numpy(dtype="datetime64[ns]").view("int64")
     order = np.argsort(starts, kind="stable")
     starts, stops = starts[order], stops[order]
     blocks = np.r_[0, np.flatnonzero(starts[1:] > np.maximum.accumulate(stops)[:-1]) + 1]
-    left = (times - span / 2).as_unit("ns").asi8
-    right = (times + span / 2).as_unit("ns").asi8
+    left = (times - span / 2).to_numpy(dtype="datetime64[ns]").view("int64")
+    right = (times + span / 2).to_numpy(dtype="datetime64[ns]").view("int64")
     block = np.searchsorted(starts[blocks], left, side="right") - 1
     return (block >= 0) & (right <= np.maximum.reduceat(stops, blocks)[block.clip(min=0)])
 

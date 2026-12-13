@@ -1017,7 +1017,7 @@ def planned_training_stages(config):
 
 
 def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
-          reports=None, report_outcome=lambda outcomes: None):
+          reports=None, report_outcome=lambda outcomes: None, publish=None):
     started = time.monotonic()
     now = pd.Timestamp.now(tz="UTC")
     report_directory = clear_report_directory(CFG)
@@ -1257,10 +1257,15 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
             profile["satellite_samples"] = satellite_counts
         if met is not None:
             profile["temperature_reference_c"] = 25
-        if load_reports(report_directory) != reports:
+        if publish is None:
+            unchanged = load_reports(report_directory) == reports
+            if unchanged:
+                atomic_json(PROFILE,profile)
+        else:
+            unchanged = publish(profile)
+        if not unchanged:
             progress(100, "Schönwettermeldungen wurden während des Trainings geändert.", "waiting")
             return fallback
-        atomic_json(PROFILE,profile)
         stage_progress("save", 100)
         if incomplete:
             progress(100, "Schattenprofil teilweise gelernt. Fehlende Strings verwenden das Startprofil.", "waiting")

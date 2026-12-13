@@ -78,17 +78,27 @@ class TrainingSchedule:
         self.started_request = saved.get("started_request")
         self.started_report = saved.get("started_report")
         self.report_retry = _instant(saved.get("report_retry"))
+        self.checked_report = saved.get("checked_report")
+        self.deferred_report = saved.get("deferred_report")
         self.completed_report = saved.get("completed_report")
-        self.report_counts = saved.get("report_counts", {})
+        counts = saved.get("report_counts")
+        self.report_counts = counts if isinstance(counts, dict) else {}
         self.active_job = None
         self.last_seen_slot = _day(saved.get("last_seen_slot")) or self.last_complete_slot
         self.checks = {}
-        for item in saved.get("queue", ()):
+        queue = saved.get("queue")
+        for item in queue if isinstance(queue, list) else ():
             if (isinstance(item, dict) and item.get("status") == "waiting"
                     and (day := _day(item.get("day"))) is not None):
-                self.checks[day] = item.copy()
+                attempts = item.get("attempts")
+                retry = _instant(item.get("retry_at"))
+                windows = item.get("windows")
+                self.checks[day] = {"day": day.isoformat(), "status": "waiting",
+                                    "attempts": max(0, attempts) if type(attempts) is int else 0,
+                                    "retry_at": retry.isoformat() if retry else None,
+                                    "windows": windows if type(windows) is int and windows >= 0 else None}
 
-    def due(self, now, *, needs_training, request_id=None, completed_day=None, clear_report=None):
+    def due(self, now, *, needs_training, request_id=None, completed_day=None, clear_report=None, model_reports=None):
         """Describe a job for the given closed daylight day or the nightly cutoff."""
         slot = completed_day
         if slot is None:
@@ -113,13 +123,19 @@ class TrainingSchedule:
             if request_id == self.started_request and self.next_retry is not None and now < self.next_retry:
                 return None
             return TrainingJob("manual", slot, request_id, waiting)
-        if clear_report and (revision := clear_report.get("id")) and revision != self.completed_report:
+        wanted = (clear_report or {}).get("reports", {})
+        undo = any(wanted.get(day, "") < through for day, through in (model_reports or {}).items())
+        if (clear_report and (revision := clear_report.get("id"))
+                and (revision != self.completed_report or undo)):
             updated = _instant(clear_report.get("updated"))
-            if updated is not None and now - updated >= timedelta(days=RETRY_DAYS):
-                logging.warning("Schönwettermeldung bleibt gespeichert · erneute Prüfung im regulären Training")
-                self.completed_report = revision
-            elif revision != self.started_report or self.report_retry is None or now >= self.report_retry:
-                return TrainingJob("clear_report", slot, days=waiting, report_id=revision)
+            can_retry = revision != self.started_report or self.report_retry is None or now >= self.report_retry
+            if can_retry and (revision != self.deferred_report or undo):
+                if (not undo and revision == self.checked_report and updated is not None
+                        and now - updated >= timedelta(days=RETRY_DAYS)):
+                    logging.warning("Schönwettermeldung bleibt gespeichert · erneute Prüfung im regulären Training")
+                    self.deferred_report = revision
+                else:
+                    return TrainingJob("clear_report", slot, days=waiting, report_id=revision)
         if needs_training and (self.next_retry is None or now >= self.next_retry):
             return TrainingJob("initial", slot, days=waiting)
         if waiting:
@@ -157,11 +173,15 @@ class TrainingSchedule:
             self.report_retry = retry
         if clear_report_result is not None:
             revision, ready, counts = clear_report_result
-            if self.started_report == revision:
+            self.checked_report = revision
+            if self.started_report == revision or ready:
                 self.report_counts = counts
-            if ready and job.report_id == revision:
+            if ready:
+                self.started_report = revision
                 self.completed_report = revision
                 self.report_retry = None
+                if self.deferred_report == revision:
+                    self.deferred_report = None
         if isinstance(complete, bool):
             complete = {day: (complete, None) for day in job.days or (job.slot,)}
         for day, (ready, windows) in complete.items():
@@ -185,6 +205,8 @@ class TrainingSchedule:
             "started_request": self.started_request,
             "started_report": self.started_report,
             "report_retry": self.report_retry.isoformat() if self.report_retry else None,
+            "checked_report": self.checked_report,
+            "deferred_report": self.deferred_report,
             "completed_report": self.completed_report,
             "report_counts": self.report_counts,
             "queue": [self.checks[day].copy() for day in sorted(self.checks, reverse=True)],

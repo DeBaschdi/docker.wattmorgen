@@ -135,12 +135,17 @@ def shade_profile_path(directory, config):
 def pending_training(directory):
     request = directory / "training-request.json"
     result = directory / "training-result.json"
-    if not request.is_file():
-        return None
-    identifier = json.loads(request.read_text(encoding="utf-8"))["id"]
-    if result.is_file() and json.loads(result.read_text(encoding="utf-8")).get("id") == identifier:
-        return None
-    return identifier
+
+    def identifier(path):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        key = value.get("id") if isinstance(value, dict) else None
+        return key if isinstance(key, str) and key else None
+
+    pending = identifier(request)
+    return pending if pending != identifier(result) else None
 
 
 def correction_points(points):

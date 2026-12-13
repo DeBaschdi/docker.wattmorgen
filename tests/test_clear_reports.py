@@ -16,11 +16,14 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from clear_reports import change_reports, measured_preview, report_projection
-from shade_schedule import TrainingSchedule
+from clear_reports import FILENAME, change_reports, measured_preview, report_projection
+from shade_schedule import TrainingJob, TrainingSchedule
+import service
 
 
 CONFIG = {"timezone": "Europe/Berlin", "train_from": "2024-01-01"}
@@ -109,6 +112,40 @@ class ClearReportTest(unittest.TestCase):
         self.assertIsNone(output["measured"][787])
         for call in query.call_args_list:
             self.assertIn(f"time < {start + 3600}s", call.args[1])
+
+    def test_worker_preserves_active_profile_if_report_changed_before_publication(self):
+        days = {"2026-03-07":"2026-03-07T23:00:00+00:00"}
+        added = {"id":"added", "reports":days}
+        withdrawn = {"id":"withdrawn", "reports":{}}
+        day = date(2026, 3, 7)
+        with TemporaryDirectory() as work:
+            directory = Path(work)
+            path = directory / "profile.json"
+            original = b'{"published":"previous","strings":{}}'
+            path.write_bytes(original)
+            service.atomic_json(directory / FILENAME, added)
+
+            def fit_before_withdrawal(force, *, publish, **options):
+                service.atomic_json(directory / FILENAME, withdrawn)
+                self.assertFalse(publish({"published":"stale-add","strings":{},"clear_reports":days}))
+                return {"published":"previous","strings":{}}
+
+            def fit_after_withdrawal(force, *, publish, **options):
+                current = {"published":"withdrew","strings":{},"clear_reports":{}}
+                self.assertTrue(publish(current))
+                return current
+
+            with (patch.object(service, "PROFILE", path),
+                  patch.object(service, "clear_report_directory", return_value=directory)):
+                with patch.object(service, "train", side_effect=fit_before_withdrawal):
+                    result = service.run_training(TrainingJob("clear_report", day, report_id="added"), None, added)
+                self.assertEqual(result, (None, {}, None))
+                self.assertEqual(path.read_bytes(), original)
+                with patch.object(service, "train", side_effect=fit_after_withdrawal):
+                    result, _, check = service.run_training(
+                        TrainingJob("clear_report", day, report_id="withdrawn"), None, withdrawn)
+                self.assertEqual(result["published"], "withdrew")
+                self.assertEqual(check, ("withdrawn", True, {}))
 
 
 if __name__ == "__main__":

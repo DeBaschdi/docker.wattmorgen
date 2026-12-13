@@ -417,7 +417,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <div id="clear-report-preview-frame" hidden>
 <canvas id="clear-report-preview-chart" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Vergleich der Profilkurven. Mit den Pfeiltasten Minuten auswählen." aria-describedby="clear-report-preview-key clear-report-preview-readings"></canvas>
 <div id="clear-report-preview-cursor" hidden></div>
-<div class="shade-key" id="clear-report-preview-key"><span>Aktives Profil</span><span>Profil mit Meldung (Vorschau)</span><span id="clear-report-preview-measured" hidden>Gemessene PV-Leistung</span></div>
+<div class="shade-key" id="clear-report-preview-key"><span>Bisheriges Schönwetterprofil</span><span>Profil mit Meldung (Vorschau)</span><span id="clear-report-preview-measured" hidden>Gemessene PV-Leistung</span></div>
 <div id="clear-report-preview-readings"></div>
 <p id="clear-report-preview-difference" class="muted note"></p>
 <p id="clear-report-preview-no-measured" class="muted note" hidden>Für diese Dachfläche sind keine Messwerte abrufbar.</p>
@@ -2225,7 +2225,7 @@ function showClearReports(records, enabled) {
       uiMessage(period,()=>{
         const used=Number.isInteger(record.quarters)
           ? uiText("{count} Viertelstunden im Training").replace("{count}",record.quarters.toLocaleString(setupLanguage))
-          : uiText("Auswertung ausstehend");
+          : uiText(record.deferred ? "Wartet auf Messwerte aus dem Archiv" : "Auswertung ausstehend");
         return [clearReportCoverage(record),used].filter(Boolean).join(" · ");
       });
       actions.className="clear-report-actions";
@@ -2270,7 +2270,7 @@ function inspectClearReport(index) {
   clearReportInspection=index;
   const [time,active,draft]=point;
   const observed=clearReportDraft.measured?.[index];
-  const items=[[null,time],["Aktives Profil",active],["Profil mit Meldung (Vorschau)",draft]];
+  const items=[[null,time],["Bisheriges Schönwetterprofil",active],["Profil mit Meldung (Vorschau)",draft]];
   if (!document.querySelector("#clear-report-preview-measured").hidden) items.push(["Gemessene PV-Leistung",observed]);
   if (Number.isFinite(active) && Number.isFinite(draft)) items.push(["Änderung",draft-active]);
   function display([label,value]) {

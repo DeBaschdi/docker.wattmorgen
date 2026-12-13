@@ -33,13 +33,13 @@ import numpy as np
 import pandas as pd
 
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation, private_identifiers
-from clear_reports import read_report_state
+from clear_reports import locked_report_state, read_report_state
 from settings import ROOT
 from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, flush_custom_export, frame, line, live_weather, time_filter, write
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
                            FORECAST_DAY_AHEAD, FORECAST_LIVE, FORECAST_LIVE_RUNS, FORECAST_POWER,
                            OVERVIEW_CURVES, WEATHER, WEATHER_LIVE)
-from pv_model import POSITION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
+from pv_model import PROFILE, POSITION, STRING_IDS, empty_profile, on_index, on_weather_grid, predict, prediction_curves, stored_profile, sun_data, train
 from shade_schedule import TrainingSchedule, read_training_schedule
 from shade_settings import clear_report_directory, compatible_training_entries, pending_training, profile_needs_training, training_source_signatures
 from start_profile import limit_inverter_power
@@ -593,13 +593,23 @@ def run_training(job, span, report_state):
 
     checks = tuple(training_day_span(day)[1] for day in job.days)
     reports = report_state.get("reports", {})
-    options = {"reports": reports, "report_outcome": reported.update} if report_state else {}
-    result = train(job.force, day=span, checks=checks, report=report, **options)
-    if report_state.get("id") != read_report_state(clear_report_directory(CFG)).get("id"):
+    directory = clear_report_directory(CFG)
+    revision = report_state.get("id")
+
+    def publish(profile):
+        with locked_report_state(directory):
+            if revision != read_report_state(directory).get("id"):
+                return False
+            atomic_json(PROFILE, profile)
+        return True
+
+    result = train(job.force, day=span, checks=checks, report=report, reports=reports,
+                   report_outcome=reported.update, publish=publish)
+    if revision != read_report_state(directory).get("id"):
         logging.info("Schönwettermeldung geändert · Trainingslauf wird mit der neuen Auswahl wiederholt")
         return None, {}, None
     clear_result = None
-    if revision := report_state.get("id"):
+    if revision:
         fitted = result.get("clear_reports", {}) == reports
         recent = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=9)
         report_ready = fitted and all(reported.get(day, (False, 0))[0] for day, through in reports.items()
@@ -716,19 +726,26 @@ def supervise(publisher=None):
                             save_training_state(STATE / "training-result.json", {"id": running_training.request_id})
                         running_training = None
                     del tasks[name]
-            if MEASURED and running_training is None:
-                day, span = finished_day(now)
-                clear_report = read_report_state(clear_report_directory(CFG))
-                previous_report = schedule.completed_report
-                queued = schedule.due(now, needs_training=needs_training, request_id=pending_training(STATE),
-                                      completed_day=day, clear_report=clear_report)
-                if queued is not None:
-                    if save_training_state(schedule_path, schedule.started(queued, now)):
-                        running_training = queued
-                        tasks["training"] = executor.submit(log_operation, "training", run_training, queued, span, clear_report)
-                elif queue_slot != day or schedule.completed_report != previous_report:
-                    save_training_state(schedule_path, schedule.snapshot())
-                queue_slot = day
+            if MEASURED and running_training is None and clock >= next_check.get("training_state", 0):
+                try:
+                    clear_report = read_report_state(clear_report_directory(CFG))
+                except (OSError, ValueError) as error:
+                    logging.warning("Schattentraining wartet auf lesbare Schönwettermeldungen · %s", error)
+                    next_check["training_state"] = clock + 300
+                else:
+                    day, span = finished_day(now)
+                    previous_deferred = schedule.deferred_report
+                    queued = schedule.due(now, needs_training=needs_training, request_id=pending_training(STATE),
+                                          completed_day=day, clear_report=clear_report,
+                                          model_reports=profile.get("clear_reports"))
+                    if queued is not None:
+                        if save_training_state(schedule_path, schedule.started(queued, now)):
+                            running_training = queued
+                            tasks["training"] = executor.submit(log_operation, "training", run_training, queued, span,
+                                                                clear_report)
+                    elif queue_slot != day or schedule.deferred_report != previous_deferred:
+                        save_training_state(schedule_path, schedule.snapshot())
+                    queue_slot = day
             for name, (interval, job, args) in methods.items():
                 if name not in tasks and clock >= next_check.get(name, 0):
                     tasks[name] = executor.submit(log_operation, name, job, *args)

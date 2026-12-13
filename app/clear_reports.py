@@ -17,23 +17,59 @@
 
 """Persist operator confirmations of clear site weather."""
 from datetime import UTC, date, datetime, time, timedelta
+from contextlib import contextmanager
 import json
 import math
+import os
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 
 FILENAME = "clear-reports.json"
+INVALID_STATE = "Gespeicherte Schönwettermeldungen sind beschädigt. Prüfe die Datei clear-reports.json."
 
 
 def read_report_state(directory):
     try:
         data = json.loads((directory / FILENAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict) or not isinstance(data.get("reports"), dict):
-        return {}
+    except ValueError:
+        raise ValueError(INVALID_STATE) from None
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not isinstance(data.get("reports"), dict):
+        raise ValueError(INVALID_STATE)
+    for day, stop in data["reports"].items():
+        try:
+            if date.fromisoformat(day).isoformat() != day or datetime.fromisoformat(stop).utcoffset() is None:
+                raise ValueError
+        except (ValueError, TypeError):
+            raise ValueError(INVALID_STATE) from None
     return data
+
+
+@contextmanager
+def locked_report_state(directory):
+    """Order forecast profile publication and report edits across processes."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "report.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
 def load_reports(directory):

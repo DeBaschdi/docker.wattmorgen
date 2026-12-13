@@ -173,6 +173,39 @@ class ShadeScheduleTest(unittest.TestCase):
         self.assertNotIn(first, job.days)
         self.assertEqual(len(job.days), 9)
 
+    def test_old_unattempted_report_and_withdrawal_are_still_scheduled(self):
+        noon = utc("2026-12-13T12:00")
+        previous = utc("2026-12-02T18:00")
+        slot = noon.date()
+        report = {"id":"late", "updated":previous.isoformat(), "reports":{"2026-12-02":previous.isoformat()}}
+        job = self.schedule.due(noon, needs_training=False, completed_day=slot, clear_report=report)
+        self.assertEqual(job.report_id, "late")
+        self.schedule.started(job, noon)
+        finished = self.schedule.finished(job, noon, complete=True, clear_report_result=("late", False, {}))
+        restart = TrainingSchedule("Europe/Berlin", finished)
+        self.assertIsNone(restart.due(noon + timedelta(hours=1), needs_training=False,
+                                      completed_day=slot, clear_report=report))
+        self.assertEqual(restart.deferred_report, "late")
+        self.assertIsNone(restart.completed_report)
+        undo = {"id":"old-withdrawal", "updated":previous.isoformat(), "reports":{}}
+        job = restart.due(noon, needs_training=False, completed_day=slot, clear_report=undo,
+                          model_reports=report["reports"])
+        self.assertEqual(job.report_id, "old-withdrawal")
+        restart.started(job, noon)
+        snapshot = restart.finished(job, noon, complete=True, clear_report_result=("old-withdrawal", False, {}))
+        later = noon + timedelta(hours=2)
+        after = TrainingSchedule("Europe/Berlin", snapshot)
+        job = after.due(later, needs_training=False, completed_day=slot, clear_report=undo,
+                        model_reports=report["reports"])
+        self.assertEqual(job.report_id, "old-withdrawal")
+
+    def test_partial_queue_entry_does_not_stop_scheduler(self):
+        now = utc("2026-12-13T18:00")
+        saved = {"last_seen_slot":"2026-12-13", "queue":[None, {"day":"2026-12-13","status":"waiting"}]}
+        loaded = TrainingSchedule("Europe/Berlin", saved)
+        job = loaded.due(now, needs_training=False, completed_day=now.date())
+        self.assertEqual(job.days, (now.date(),))
+
 
 if __name__ == "__main__":
     unittest.main()

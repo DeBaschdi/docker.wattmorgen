@@ -23,7 +23,7 @@ from unittest.mock import patch
 import pandas as pd
 
 import pv_model
-from solar_training_windows import direct_exposure, sunny_intervals
+from solar_training_windows import covered_spans, direct_exposure, sunny_intervals
 
 
 EAST = {"tilt": 55, "azimuth": 90}
@@ -142,6 +142,18 @@ class SunnyWindowTest(unittest.TestCase):
         admitted = direct_exposure(self.position.get_solarposition(samples), self.position,
                                   self.roofs, trusted, span=pd.Timedelta(minutes=15))
         self.assertEqual(admitted.east.tolist(), [False, True, True, False])
+
+    def test_coverage_compares_utc_instants_across_timezones_and_resolutions(self):
+        centers = pd.date_range("2026-03-29T00:55Z", periods=2, freq="10min")
+        # Pandas 1.5 represents every datetime at nanosecond resolution.
+        # On newer versions, exercise a different underlying storage unit.
+        if hasattr(centers, "as_unit"):
+            centers = centers.as_unit("s")
+        intervals = pd.DataFrame({"duration":10}, index=centers)
+        edge = pd.Timestamp("2026-03-29T00:57:30Z")
+        samples = pd.DatetimeIndex([edge-pd.Timedelta(nanoseconds=1), edge, edge+pd.Timedelta(minutes=5)])
+        covered = covered_spans(samples.tz_convert("Europe/Berlin"), intervals, pd.Timedelta(minutes=15))
+        self.assertEqual(covered.tolist(), [False, True, True])
 
     def test_sun_after_a_cloud_keeps_only_the_correctly_oriented_roof(self):
         morning = self.weather()

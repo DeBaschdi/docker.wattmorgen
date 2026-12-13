@@ -35,7 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from audit_privacy import migrate_site_archives
-from clear_reports import (FILENAME as CLEAR_REPORT_FILE, change_reports, measured_preview,
+from clear_reports import (FILENAME as CLEAR_REPORT_FILE, change_reports, locked_report_state, measured_preview,
                            read_report_state, report_projection, report_rows)
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, private_identifiers, remember_credentials
 from setup_access import SetupAccess, secret
@@ -383,8 +383,8 @@ def training_state():
     return None
 
 
-def clear_report_context():
-    config = load()
+def clear_report_context(config=None):
+    config = load() if config is None else config
     sources = {spec["id"]:spec for spec in config["strings"] if "db" in spec}
     if not sources:
         raise ValueError("Für das Training zuerst mindestens eine PV-Messreihe zuordnen.")
@@ -622,14 +622,16 @@ class Setup(BaseHTTPRequestHandler):
                 confirmation = {}
             revision = confirmation.get("id")
             counts = schedule.get("report_counts", {}) if schedule.get("started_report") == revision else {}
-            reports = [{**row, "quarters": counts.get(row["day"])} for row in report_rows(confirmation.get("reports", {}))]
+            deferred = bool(revision and revision == schedule.get("deferred_report"))
+            reports = [{**row, "quarters": counts.get(row["day"]), "deferred": deferred}
+                       for row in report_rows(confirmation.get("reports", {}))]
             current_state = dict(state)
             if error := configuration_error():
                 current_state.update(message=error, can_train=False)
             self.send(200,{**current_state,"version":VERSION,"training":training_state(),"retraining":queued,
                            "forecast":forecast_status(),"queue":schedule.get("queue", []),
                            "clear_reports":reports,
-                           "clear_reports_pending":bool(revision and revision != schedule.get("completed_report"))})
+                           "clear_reports_pending":bool(revision and not deferred and revision != schedule.get("completed_report"))})
         else:
             self.send(404,{"error":"Unbekannte Seite"})
 
@@ -832,29 +834,33 @@ class Setup(BaseHTTPRequestHandler):
                 self.send(200, clear_report_preview(body, create=self.path == "/api/clear-report-preview"))
                 return
             if self.path == "/api/clear-report":
-                with SAVE_LOCK:
-                    config, _, directory, previous, _, basis = clear_report_context()
-                    if "remove" in body:
-                        revised = change_reports(previous, body, config, datetime.now(UTC))
-                    else:
-                        if body.get("confirmed") is not True:
-                            raise ValueError("Bestätige die Wetterbedingungen für den gewählten Tag.")
-                        draft = current_clear_draft(body.get("id"), basis)
-                        scope = body.get("scope")
-                        if not isinstance(scope, str) or not draft["curves"].get(scope, {}).get("quarters"):
-                            raise ValueError("Für die Bestätigung braucht die Vorschau geeignete PV-Messwerte.")
-                        revised = {**draft["revision"], "updated":datetime.now(UTC).isoformat()}
-                    if changed := revised != previous:
-                        try:
-                            save_config(revised, directory / CLEAR_REPORT_FILE)
-                        except OSError:
-                            logging.exception("Schönwettermeldung konnte nicht gespeichert werden")
-                            self.send(503, {"error":"Schönwettermeldung konnte nicht gespeichert werden."})
-                            return
-                        EVENTS.info("Schönwettermeldung %s", "zurückgenommen" if "remove" in body else "gespeichert",
-                                    extra={"operation":"clear_report"})
-                        if "remove" not in body:
-                            clear_report_drafts.pop(draft["id"], None)
+                try:
+                    with SAVE_LOCK:
+                        config = load()
+                        with locked_report_state(clear_report_directory(config)):
+                            _, _, directory, previous, _, basis = clear_report_context(config)
+                            if "remove" in body:
+                                revised = change_reports(previous, body, config, datetime.now(UTC))
+                            else:
+                                if body.get("confirmed") is not True:
+                                    raise ValueError("Bestätige die Wetterbedingungen für den gewählten Tag.")
+                                draft = current_clear_draft(body.get("id"), basis)
+                                scope = body.get("scope")
+                                if not isinstance(scope, str) or not draft["curves"].get(scope, {}).get("quarters"):
+                                    raise ValueError("Für die Bestätigung braucht die Vorschau geeignete PV-Messwerte.")
+                                revised = {**draft["revision"], "updated":datetime.now(UTC).isoformat()}
+                            changed = revised != previous
+                            if changed:
+                                save_config(revised, directory / CLEAR_REPORT_FILE)
+                                if "remove" not in body:
+                                    clear_report_drafts.pop(draft["id"], None)
+                except OSError:
+                    logging.exception("Schönwettermeldung konnte nicht gespeichert werden")
+                    self.send(503, {"error":"Schönwettermeldung konnte nicht gespeichert werden."})
+                    return
+                if changed:
+                    EVENTS.info("Schönwettermeldung %s", "zurückgenommen" if "remove" in body else "gespeichert",
+                                extra={"operation":"clear_report"})
                 self.send(202 if changed else 200, {"status":"queued" if changed else "unchanged",
                                                     "clear_reports":report_rows(revised.get("reports", {}))})
                 return

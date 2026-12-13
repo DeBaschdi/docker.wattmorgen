@@ -68,6 +68,27 @@ class StationTrainingTest(unittest.TestCase):
         self.assertEqual(measured.ghi.dropna().tolist(),[310,310])
         self.assertTrue(pd.isna(measured.ghi.iloc[0]))
 
+    def test_station_csv_converts_different_iso8601_offsets_and_precisions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            station_dir = root / "weather-stations"
+            station_dir.mkdir()
+            (station_dir / "station.csv").write_text(
+                "time,ghi_w_m2\n"
+                "2026-03-29T01:55:00+01:00,210\n"
+                "2026-03-29T03:05+02:00,240\n"
+                "2026-03-29T01:15:00.500Z,270\n", encoding="utf-8")
+            first = pd.Timestamp("2026-03-29T00:50Z")
+            stop = pd.Timestamp("2026-03-29T01:20Z")
+            with patch.object(station_weather, "ROOT", root):
+                rows = station_weather.read_csv("station.csv", first, stop)
+            self.assertEqual(rows.index.tolist(), [
+                pd.Timestamp("2026-03-29T00:55Z"),
+                pd.Timestamp("2026-03-29T01:05Z"),
+                pd.Timestamp("2026-03-29T01:15:00.500Z"),
+            ])
+            self.assertEqual(rows.ghi.tolist(), [210, 240, 270])
+
     def test_temperature_and_radiation_fall_back_per_field(self):
         loc = Location(50,8,tz="UTC")
         sun = loc.get_solarposition(self.times)

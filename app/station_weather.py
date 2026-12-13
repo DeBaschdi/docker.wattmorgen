@@ -17,6 +17,7 @@
 
 """Historical observations for PV training. Forecast inputs are independent."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from io import BytesIO
 import json
 import math
@@ -204,7 +205,7 @@ def read_csv(filename, first, stop):
     stamps = data.pop("time").astype(str)
     if not stamps.str.contains(r"(?:Z|[+-]\d{2}:\d{2})$", regex=True).all():
         raise ValueError("Stationszeit braucht ISO 8601 mit UTC oder Zeitversatz.")
-    data.index = pd.to_datetime(stamps, format="ISO8601", utc=True)
+    data.index = pd.to_datetime(stamps.map(datetime.fromisoformat), utc=True)
     if data.index.has_duplicates:
         raise ValueError("Stationszeitpunkte müssen eindeutig sein.")
     data = data.rename(columns=CSV_FIELDS).sort_index()
