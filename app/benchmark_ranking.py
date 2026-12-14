@@ -18,11 +18,15 @@
 """Read and score the shared weather model ranking archive."""
 from collections import defaultdict
 from contextlib import closing
+import json
 from math import ceil
 import sqlite3
 
 import pandas as pd
 
+from forecast_events import match_patterns
+from output_config import (BENCHMARK_RANK_FIELDS, DEFAULT_BENCHMARK_EVENT_TOLERANCE,
+                           DEFAULT_BENCHMARK_YIELD_WEIGHT)
 from weather_models import MODELS
 
 ARCHIVE = "weather-benchmark.sqlite3"
@@ -56,6 +60,17 @@ def read_daily_archive(conn):
     return daily
 
 
+def read_event_archive(conn, tolerance):
+    """Re-score archived event shapes without requiring the original interval series."""
+    events = defaultdict(dict)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='ranking_event_patterns' AND type='table'").fetchone():
+        for day, model, payload in conn.execute(
+                "SELECT stamp, model, patterns FROM ranking_event_patterns ORDER BY stamp"):
+            observed, predicted = json.loads(payload)
+            events[day][model] = match_patterns(observed, predicted, tolerance_minutes=tolerance)
+    return events
+
+
 def common_basis(values, minimum):
     """Keep at least two models with the same sufficiently covered observations."""
     comparable = {key: set(slots) for key, slots in values.items() if len(slots) >= minimum}
@@ -70,7 +85,7 @@ def common_basis(values, minimum):
     return {}, []
 
 
-def ranked_window(days, keys):
+def ranked_window(days, keys, events=None, yield_weight=DEFAULT_BENCHMARK_YIELD_WEIGHT):
     """Use shared completed days and retain each date's original common slice."""
     candidates = defaultdict(dict)
     potentially_comparable = 0
@@ -86,16 +101,41 @@ def ranked_window(days, keys):
         return {}
     actual_kwh = sum(days[day][0] for day in matched)
     intervals = sum(days[day][1] for day in matched)
+    events = events or {}
+    event_days = [day for day in matched if participants.keys() <= events.get(day, {}).keys()]
+    event_basis = any(events[day][key].total_weight > 0 for day in event_days for key in participants)
     metrics = {}
     for key in participants:
         forecast_kwh = sum(candidates[key][day] for day in matched)
         absolute_error = sum(abs(candidates[key][day] - days[day][0]) for day in matched)
+        rank_error = 100 * absolute_error / actual_kwh
+        yield_accuracy = max(0., 100 - rank_error)
+        observations = [events[day][key] for day in event_days]
+        weight = sum(item.total_weight for item in observations)
+        event_accuracy = None
+        if event_basis:
+            event_accuracy = min(100., 100 * sum(item.matched_weight for item in observations) / weight) if weight else 100.
+        overall = yield_accuracy
+        if event_accuracy is not None:
+            fraction = yield_weight / 100
+            overall = yield_accuracy * fraction + event_accuracy * (1 - fraction)
         metrics[key] = {"forecast_kwh": forecast_kwh, "measured_kwh": actual_kwh,
-                        "rank_error_pct": 100 * absolute_error / actual_kwh,
+                        "rank_error_pct": rank_error,
                         "error_pct": 100 * (forecast_kwh - actual_kwh) / actual_kwh,
-                        "paired_intervals": intervals, "days_comparable": len(matched)}
-    for rank, key in enumerate(sorted(metrics, key=lambda key: (metrics[key]["rank_error_pct"], key)), 1):
-        metrics[key]["rank"] = rank
+                        "paired_intervals": intervals, "days_comparable": len(matched),
+                        "yield_accuracy_pct": yield_accuracy, "event_accuracy_pct": event_accuracy,
+                        "overall_accuracy_pct": overall, "event_days_comparable": len(event_days),
+                        "event_hits": sum(item.hits for item in observations),
+                        "event_misses": sum(item.misses for item in observations),
+                        "event_false_alarms": sum(item.false_alarms for item in observations)}
+    for mode, rank_field in BENCHMARK_RANK_FIELDS.items():
+        score = f"{'event' if mode == 'events' else mode}_accuracy_pct"
+        eligible = [key for key, row in metrics.items() if row[score] is not None]
+        ordered = sorted(eligible, key=lambda key: (-metrics[key][score], metrics[key]["rank_error_pct"], key))
+        for rank, key in enumerate(ordered, 1):
+            metrics[key][rank_field] = rank
+    for row in metrics.values():
+        row["rank"] = row["rank_overall"]
     return metrics
 
 
@@ -129,7 +169,7 @@ def earliest_rank_day(conn, config, now, keys):
     return None
 
 
-def ranking_snapshot(path, config, now=None):
+def ranking_snapshot(path, config, now=None, *, sort="overall"):
     """Get the all-time top five without creating or changing an archive."""
     enabled = config["forecast"]["weather_benchmark"]
     timezone = config["timezone"]
@@ -148,15 +188,23 @@ def ranking_snapshot(path, config, now=None):
         conn.execute("BEGIN")
         tables = {name for name, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         daily = read_daily_archive(conn) if {"ranking_days", "ranking_daily_forecasts"} <= tables else {}
-        ranking = ranked_window(daily, keys)
+        forecast = config["forecast"]
+        event_data = read_event_archive(conn, forecast.get("benchmark_event_tolerance_minutes",
+                                                          DEFAULT_BENCHMARK_EVENT_TOLERANCE))
+        ranking = ranked_window(daily, keys, event_data,
+                                forecast.get("benchmark_yield_weight", DEFAULT_BENCHMARK_YIELD_WEIGHT))
         if daily:
             result["first_day"] = pd.Timestamp(next(iter(daily)), unit="s", tz=timezone).date().isoformat()
             result["last_day"] = pd.Timestamp(next(reversed(daily)), unit="s", tz=timezone).date().isoformat()
         if not ranking:
             forecast_archive = conn if "forecasts" in tables else None
             return {**result, "earliest_day": earliest_rank_day(forecast_archive, config, stamp, keys)}
-        ordered = sorted(ranking.items(), key=lambda item: item[1]["rank"])
-        columns = ("rank", "rank_error_pct", "error_pct", "forecast_kwh", "measured_kwh")
+        rank_field = BENCHMARK_RANK_FIELDS[sort]
+        ordered = sorted(ranking.items(), key=lambda item: (item[1].get(rank_field, float("inf")), item[1]["rank"]))
+        columns = ("rank_error_pct", "error_pct", "forecast_kwh", "measured_kwh",
+                   "yield_accuracy_pct", "event_accuracy_pct", "overall_accuracy_pct", "event_hits",
+                   "event_misses", "event_false_alarms", "event_days_comparable")
         return {**result, "state": "ready", "days_comparable": ordered[0][1]["days_comparable"],
-                "rows": [{"model": MODELS[key].label, **{column: values[column] for column in columns}}
+                "rows": [{"model": MODELS[key].label, "rank": values.get(rank_field),
+                          **{column: values[column] for column in columns}}
                          for key, values in ordered[:5]]}

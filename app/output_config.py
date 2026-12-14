@@ -56,6 +56,9 @@ OVERVIEW_FIELDS = {
 WEATHER_BENCHMARK = "weather_benchmark"
 WEATHER_BENCHMARK_OVERVIEW = "weather_benchmark_overview"
 WEATHER_BENCHMARK_RANKING = "weather_benchmark_ranking"
+DEFAULT_BENCHMARK_YIELD_WEIGHT = 60
+DEFAULT_BENCHMARK_EVENT_TOLERANCE = 60
+BENCHMARK_RANK_FIELDS = {"overall": "rank_overall", "yield": "rank_yield", "events": "rank_events"}
 BENCHMARK_RANKING_TIME = "2100-01-01T00:00:00Z"
 
 LEGACY_FORECAST_SERIES = {
@@ -70,7 +73,9 @@ SERIES = {
                                 "measured_kwh", "error_pct", "rank_error_pct", "forecast_coverage_pct",
                                 "days_comparable", "days_completed", "paired_intervals",
                                 "window_start_s", "window_end_s", "window_open", "models_ranked", "model_available",
-                                "ranking_anchor"),
+                                "ranking_anchor", "yield_accuracy_pct", "event_accuracy_pct", "overall_accuracy_pct",
+                                "rank_yield", "rank_events", "rank_overall", "event_days_comparable",
+                                "event_hits", "event_misses", "event_false_alarms"),
     WEATHER_BENCHMARK_OVERVIEW: ("Wettermodellvergleich · Übersicht", None, "rank", "forecast_kwh",
                                  "measured_kwh", "error_pct", "forecast_coverage_pct", "paired_intervals"),
     WEATHER_BENCHMARK: ("Wettermodellvergleich", None, "rank", "paired_intervals", "model_intervals",
@@ -126,7 +131,9 @@ INTEGER_FIELDS = {
     "rank", "paired_intervals", "model_intervals", "measured_intervals", "updated_s", "complete", "percentile", "ensemble_members", "ensemble_issued_s", "ensemble_run_s", "issued_s", "source_issued_s", "weather_interval_min", "training_periods",
                   "training_minutes", "training_days", "measured_calendar_days",
                   "peak_today_ms", "peak_tomorrow_ms", "days_comparable", "days_completed",
-                  "window_start_s", "window_end_s", "window_open", "models_ranked", "model_available"}
+                  "window_start_s", "window_end_s", "window_open", "models_ranked", "model_available",
+                  *BENCHMARK_RANK_FIELDS.values(), "event_days_comparable", "event_hits", "event_misses",
+                  "event_false_alarms"}
 
 
 def integer(value, label, low, high):
@@ -155,6 +162,11 @@ def forecast_options(value):
         "weather_model":weather_model,
         "weather_chain":normalize_chain(value.get("weather_chain", {})),
         "weather_benchmark":benchmark,
+        "benchmark_yield_weight":integer(value.get("benchmark_yield_weight", DEFAULT_BENCHMARK_YIELD_WEIGHT),
+                                          "Gewichtung der Ertragsgenauigkeit", 0, 100),
+        "benchmark_event_tolerance_minutes":integer(
+            value.get("benchmark_event_tolerance_minutes", DEFAULT_BENCHMARK_EVENT_TOLERANCE),
+            "Zeitfenster für Spitzen und Einbrüche", 15, 180),
         "weather_step":weather_step,
         "clear_step":clear_step,
         "band_percentile":integer(value.get("band_percentile",10),"Unteres Perzentil",1,49),

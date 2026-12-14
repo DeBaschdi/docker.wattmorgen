@@ -316,6 +316,15 @@ class SaveAndStartTest(unittest.TestCase):
         self.assertEqual(self.config_path.read_bytes(), saved)
         self.assertFalse(self.request("config")["training_default_offer"])
 
+    def test_weather_ranking_route_accepts_a_sort_query(self):
+        with patch("benchmark_ranking.ranking_snapshot", return_value={"state":"ready", "rows":[]}) as snapshot:
+            for mode in ("overall", "yield", "events"):
+                self.assertEqual(self.request("weather-benchmark-ranking?ranking=" + mode)["state"], "ready")
+                self.assertEqual(snapshot.call_args.kwargs["sort"], mode)
+            with self.assertRaises(HTTPError) as failure:
+                self.request("weather-benchmark-ranking?ranking=invalid")
+            self.assertEqual(failure.exception.code, 400)
+
     def test_forecast_preview_distinguishes_missing_setup_invalid_config_and_influx_failure(self):
         from forecast_preview import ForecastPreviewUnavailable
         with patch("forecast_preview.forecast_preview", side_effect=ForecastPreviewUnavailable("private")):

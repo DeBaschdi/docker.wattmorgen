@@ -25,10 +25,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from output_config import (BENCHMARK_RANKING_TIME, CURVE_LABELS, ENSEMBLE_MEAN_LIVE, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES,
-                           FORECAST_LIVE, FORECAST_OVERVIEW, FORECAST_POWER, INTEGER_FIELDS, OVERVIEW_FIELDS,
-                           LIVE_LABEL, SERIES, STRING_FIELDS, WEATHER, WEATHER_BENCHMARK_RANKING,
-                           WEATHER_LABEL, WEATHER_LIVE)
+from output_config import (BENCHMARK_RANK_FIELDS, BENCHMARK_RANKING_TIME, CURVE_LABELS, ENSEMBLE_MEAN_LIVE,
+                           FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_LIVE,
+                           FORECAST_OVERVIEW, FORECAST_POWER, INTEGER_FIELDS, LIVE_LABEL, OVERVIEW_FIELDS, SERIES,
+                           STRING_FIELDS, WEATHER, WEATHER_BENCHMARK_RANKING, WEATHER_LABEL, WEATHER_LIVE)
 from settings import available, influx_headers, influx_query, quoted
 
 
@@ -175,6 +175,8 @@ GRAFANA_RANGES = (
     {"display": "1 Monat", "from": "now/d", "to": "now+1M-1d/d"},
 )
 
+BENCHMARK_RANK_VARIABLE = "benchmark_sort"
+
 
 def benchmark_variables(source, datasource, labels, language, date_field):
     def choice(name, label, options):
@@ -201,6 +203,8 @@ def benchmark_variables(source, datasource, labels, language, date_field):
          "query": date_query, "definition": date_query, "regex": date_regex[language],
          "description": labels["date_hint"], "current": {"value": "-1", "text": labels["yesterday"]},
          "options": [], "refresh": 1, "sort": 2, "skipUrlSync": True},
+        {**choice(BENCHMARK_RANK_VARIABLE, "sort", [(key, labels[key]) for key in BENCHMARK_RANK_FIELDS.values()]),
+         "description": labels["sort_hint"]},
         choice("benchmark_limit", "limit", [("5", "Top 5"), ("2147483647", labels["models"])]),
     ]
 
@@ -212,7 +216,11 @@ BENCHMARK_LABELS = {
         "models": "Alle Modelle", "title": "Wettermodellvergleich",
         "summary": "Wettermodellvergleich · Zeitraum", "ranking": "Wettermodellvergleich · Rangliste",
         "rank": "Rang", "model": "Wettermodell", "forecast_kwh": "Prognose", "measured_kwh": "Istwert",
-        "error_pct": "Abweichung", "rank_error_pct": "Rangfehler", "forecast_coverage_pct": "Prognoseabdeckung",
+        "error_pct": "Abweichung", "forecast_coverage_pct": "Prognoseabdeckung", "sort": "Sortieren nach",
+        "rank_overall": "Gesamtwertung", "rank_yield": "Ertragsgenauigkeit",
+        "rank_events": "Spitzen- und Einbruchserkennung",
+        "overall_accuracy_pct": "Gesamtwertung", "yield_accuracy_pct": "Ertragsgenauigkeit",
+        "event_accuracy_pct": "Spitzen- und Einbruchserkennung",
         "window_start_s": "Von", "window_end_s": "Bis", "window_open": "Status",
         "days_comparable": "Vergleichbare Tage", "days_completed": "Abgeschlossene Tage",
         "models_ranked": "Bewertete Modelle", "open": "Läuft noch", "closed": "Abgeschlossen",
@@ -220,10 +228,13 @@ BENCHMARK_LABELS = {
                       "den Monat oder das Jahr, in dem das Datum liegt. „Gesamter Zeitraum“ zeigt alle aufgezeichneten Tage."),
         "summary_hint": ("Für die Rangliste zählen abgeschlossene Tage mit genug Vorhersagen und Messwerten. "
                          "Unter „Vergleichbare Tage“ siehst du, wie viele das im gewählten Zeitraum sind."),
-        "ranking_hint": ("Platz 1 hat das Modell mit dem kleinsten Rangfehler. "
-                         "Dafür zählen sowohl zu hohe als auch zu niedrige Tagesprognosen. "
-                         "Die Abweichung zeigt, ob das Modell insgesamt zu viel (+) oder zu wenig (−) Ertrag erwartet hat. "
-                         "Für heute kann es schon Zwischenwerte geben. Der Rang folgt nach Tagesende, wenn genug Daten vorliegen."),
+        "sort_hint": "Wähle, welche Bewertung den Rang bestimmt.",
+        "ranking_hint": ("Je höher die Bewertung, desto besser. Für die Ertragsgenauigkeit zählt, "
+                         "wie nah die prognostizierten Tageserträge an den Messwerten liegen. "
+                         "Bei Spitzen und Einbrüchen zählt, ob und wann das Modell sie vorausgesagt hat. "
+                         "Für die Gesamtwertung zählt die Ertragsgenauigkeit allein, solange Daten zu Spitzen und Einbrüchen fehlen. "
+                         "Die Abweichung zeigt zu viel (+) oder zu wenig (−) erwarteten Ertrag. "
+                         "Für heute sind vor Tagesende Zwischenwerte verfügbar, falls genügend Daten vorliegen."),
     },
     "en": {
         "period": "Comparison period", "day": "Day", "week": "Week", "month": "Month", "year": "Year",
@@ -231,7 +242,11 @@ BENCHMARK_LABELS = {
         "models": "All models", "title": "Weather model comparison",
         "summary": "Weather model comparison · Period", "ranking": "Weather model comparison · Ranking",
         "rank": "Rank", "model": "Weather model", "forecast_kwh": "Forecast", "measured_kwh": "Measured",
-        "error_pct": "Error", "rank_error_pct": "Ranking error", "forecast_coverage_pct": "Forecast coverage",
+        "error_pct": "Error", "forecast_coverage_pct": "Forecast coverage", "sort": "Sort by",
+        "rank_overall": "Overall score", "rank_yield": "Yield accuracy",
+        "rank_events": "Peak and dip detection",
+        "overall_accuracy_pct": "Overall score", "yield_accuracy_pct": "Yield accuracy",
+        "event_accuracy_pct": "Peaks and dips",
         "window_start_s": "From", "window_end_s": "Through", "window_open": "Status",
         "days_comparable": "Comparable days", "days_completed": "Completed days",
         "models_ranked": "Ranked models", "open": "In progress", "closed": "Completed",
@@ -239,10 +254,12 @@ BENCHMARK_LABELS = {
                       "All time shows every recorded day."),
         "summary_hint": ("Completed days count when they have enough forecasts and readings. "
                          "Comparable days tells you how many days count towards the ranking in the selected period."),
-        "ranking_hint": ("The model with the smallest ranking error comes first. "
-                         "Forecasts that are too high or too low both count towards that error. "
-                         "Error shows whether the model expected too much (+) or too little (−) yield overall. "
-                         "Today can show early figures. A rank appears after the day ends if there is enough data."),
+        "sort_hint": "Choose which score determines the rank.",
+        "ranking_hint": ("Higher scores are better. Yield accuracy measures how close the daily forecasts "
+                         "are to the readings. The peak and dip score depends on whether and when the model "
+                         "predicted those changes. The overall score uses yield accuracy alone until peak and dip data are available. "
+                         "Error shows how much the model overestimated (+) or underestimated (−) yield. "
+                         "Today can show figures before the day ends if enough data are available."),
     },
 }
 
@@ -307,17 +324,30 @@ def add_benchmark_ranking(output, custom, datasource, panels, queries, language)
                  "text": {"titleSize": 12, "valueSize": 17}},
     )
 
-    columns = ("rank", "model", "forecast_kwh", "measured_kwh", "error_pct", "rank_error_pct", "forecast_coverage_pct")
-    rank = {"field": labels["rank"], "desc": False}
-    sort = [rank, {"field": labels["model"], "desc": False}]
-    query = f'SELECT {model} AS {quoted(labels["model"])}, {selection(key for key in columns if key != "model")} {where}'
+    scores = ("overall_accuracy_pct", "yield_accuracy_pct", "event_accuracy_pct")
+    columns = ("model", "forecast_kwh", "measured_kwh", "error_pct", *scores, "forecast_coverage_pct")
+    # Keep fixed aliases for the ranks so the sort selector works with any custom InfluxDB field names.
+    ranks = BENCHMARK_RANK_FIELDS.values()
+    rank_columns = ", ".join(f"{field[key]} AS {quoted(key)}" for key in ranks)
+    rank_variable = "${" + BENCHMARK_RANK_VARIABLE + ":raw}"
+    sort = [{"field": rank_variable, "desc": False}, {"field": BENCHMARK_RANK_FIELDS["yield"], "desc": False},
+            {"field": labels["model"], "desc": False}]
+    query = (f'SELECT {rank_columns}, {model} AS {quoted(labels["model"])}, '
+             f'{selection(columns[1:])} {where}')
     append_panel(
         "table", "ranking", "ranking_hint", query, y + 4, 10,
         transformations=[
             {"id": "sortBy", "options": {"sort": sort}},
             {"id": "limit", "options": {"limitField": "${benchmark_limit:raw}"}},
-            {"id": "organize", "options": {"excludeByName": {"Time": True},
-                                          "indexByName": {labels[key]: index for index, key in enumerate(columns)}}},
+            {"id": "filterFieldsByName", "options": {"include": {
+                "names": [labels[key] for key in columns],
+                "pattern": "^${" + BENCHMARK_RANK_VARIABLE + ":regex}$",
+            }}},
+            {"id": "organize", "options": {
+                "indexByName": dict.fromkeys(ranks, 0) | {
+                    labels[key]: index for index, key in enumerate(columns, 1)},
+                "renameByName": dict.fromkeys(ranks, labels["rank"]),
+            }},
         ],
         fieldConfig={
             "defaults": {"noValue": "—", "decimals": 2, "custom": {"minWidth": 85}},
@@ -326,7 +356,7 @@ def add_benchmark_ranking(output, custom, datasource, panels, queries, language)
                 override("forecast_kwh", unit=unit, mappings=unavailable_below(-0.00001)),
                 override("measured_kwh", unit=unit, mappings=unavailable_below(-0.00001)),
                 override("error_pct", unit="percent", mappings=unavailable_below(-1e20)),
-                override("rank_error_pct", unit="percent", mappings=unavailable_below(-1e20)),
+                *(override(key, unit="percent", decimals=1, mappings=unavailable_below(-0.00001)) for key in scores),
                 override("forecast_coverage_pct", unit="percent", mappings=unavailable_below(-0.00001)),
             ],
         },

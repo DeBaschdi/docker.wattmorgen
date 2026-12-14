@@ -59,9 +59,13 @@ input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid 
 #weather-benchmark-ranking{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);scroll-margin-top:12px}
 #weather-benchmark-ranking h3{min-height:30px;margin:0;font-size:16px}
 #weather-benchmark-ranking-status[data-state=error]{color:var(--danger)}
-#weather-benchmark-ranking-table{width:100%;margin-top:8px;border-collapse:collapse;font-size:14px}
+#weather-benchmark-ranking-controls{width:min(280px,100%);margin-top:10px}
+#weather-benchmark-ranking-scroll{margin-top:8px;overflow-x:auto}
+#weather-benchmark-ranking-scroll:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#weather-benchmark-ranking-table{width:100%;min-width:500px;border-collapse:collapse;font-size:14px}
 #weather-benchmark-ranking-table :is(th,td){padding:6px;border-bottom:1px solid var(--line);text-align:left}
-#weather-benchmark-ranking-table :is(th,td):last-child{text-align:right;font-variant-numeric:tabular-nums}
+#weather-benchmark-ranking-table :is(th,td):nth-child(n+3){text-align:right;font-variant-numeric:tabular-nums}
+#weather-benchmark-ranking-table th[aria-sort]{color:var(--accent)}
 #weather-benchmark-ranking-table td:nth-child(2){overflow-wrap:anywhere}
 .forecast-support{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
 .forecast-support h3{margin:0 0 4px;font-size:16px}
@@ -570,6 +574,11 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <label class="field">Ausgaberaster Wetter<select name="weather_step"><option value="5">5 Minuten</option><option value="15">15 Minuten</option><option value="30">30 Minuten</option><option value="60">60 Minuten</option></select></label>
 <label class="field">Unteres Perzentil (%)<input name="band_percentile" type="number" min="1" max="49" value="10" required></label>
 </div>
+<div class="fields forecast-fields">
+<label class="field">Gewichtung der Ertragsgenauigkeit (%)<input id="benchmark-yield-weight" name="benchmark_yield_weight" type="number" min="0" max="100" step="1" value="60" aria-describedby="benchmark-event-weight" required></label>
+<label class="field">Zeittoleranz für Spitzen und Einbrüche (Minuten)<input name="benchmark_event_tolerance_minutes" type="number" min="15" max="180" step="1" value="60" required></label>
+</div>
+<p class="muted note"><output id="benchmark-event-weight" for="benchmark-yield-weight" aria-live="off"></output></p>
 </details>
 <section id="weather-benchmark" aria-label="Wettermodellvergleich">
 <label class="check"><input name="weather_benchmark" type="checkbox"> Wettermodellvergleich aktivieren</label>
@@ -678,11 +687,20 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <h3 class="setting-caption" id="weather-benchmark-ranking-title">Wettermodellvergleich</h3>
 </div>
 <p class="muted" id="weather-benchmark-ranking-scope">Top 5 der Gesamtanlage · gesamter Aufzeichnungszeitraum</p>
+<div id="weather-benchmark-ranking-controls" hidden>
+<label class="field">Sortieren nach<select id="weather-benchmark-ranking-order">
+<option value="overall">Gesamtwertung</option>
+<option value="yield">Ertragsgenauigkeit</option>
+<option value="events">Spitzen- und Einbruchserkennung</option>
+</select></label>
+</div>
 <p class="muted note" id="weather-benchmark-ranking-status" role="status"></p>
-<table id="weather-benchmark-ranking-table" aria-labelledby="weather-benchmark-ranking-scope" hidden>
-<thead><tr><th scope="col">Rang</th><th scope="col">Wettermodell</th><th scope="col">Rangfehler</th></tr></thead>
+<div id="weather-benchmark-ranking-scroll" role="region" aria-labelledby="weather-benchmark-ranking-scope" tabindex="0" hidden>
+<table id="weather-benchmark-ranking-table" aria-labelledby="weather-benchmark-ranking-scope">
+<thead><tr><th scope="col">Rang</th><th scope="col">Wettermodell</th><th scope="col" data-ranking-score="yield">Ertragsgenauigkeit</th><th scope="col" data-ranking-score="events">Spitzen- und Einbruchserkennung</th><th scope="col" data-ranking-score="overall">Gesamtwertung</th></tr></thead>
 <tbody></tbody>
 </table>
+</div>
 <p class="muted note">Weitere Auswertungen nach Zeitraum findest du im Grafana-Prognosedashboard.</p>
 </section>
 <footer class="forecast-support" aria-labelledby="forecast-support-title">
@@ -806,15 +824,32 @@ let benchmarkRankingRequest=null;
 const benchmarkRanking=document.querySelector("#weather-benchmark-ranking");
 const benchmarkRankingStatus=document.querySelector("#weather-benchmark-ranking-status");
 const benchmarkRankingTable=document.querySelector("#weather-benchmark-ranking-table");
+const benchmarkRankingScroll=document.querySelector("#weather-benchmark-ranking-scroll");
+const benchmarkRankingControls=document.querySelector("#weather-benchmark-ranking-controls");
+const benchmarkRankingOrder=document.querySelector("#weather-benchmark-ranking-order");
+const benchmarkRankingScores=["yield_accuracy_pct","event_accuracy_pct","overall_accuracy_pct"];
 const benchmarkRankingHeading=document.querySelector("#weather-benchmark-ranking-heading");
 benchmarkRankingHeading.append(settingHelpButton({text:fieldHelp.weather_benchmark_ranking},()=>uiText("Wettermodellvergleich")));
+const benchmarkYieldWeight=form.elements.benchmark_yield_weight;
+const benchmarkEventWeight=document.querySelector("#benchmark-event-weight");
 
-function benchmarkRankingNote({state, earliest_day, first_day, last_day, days_comparable}) {
+function renderBenchmarkWeights() {
+  uiMessage(benchmarkEventWeight,()=>{
+    if (!benchmarkYieldWeight.validity.valid) return "";
+    const weight=new Intl.NumberFormat(setupLanguage,{style:"percent"}).format((100-benchmarkYieldWeight.valueAsNumber)/100);
+    return uiText("Spitzen- und Einbruchserkennung zählt zu {weight}.").replace("{weight}",weight);
+  });
+}
+benchmarkYieldWeight.addEventListener("input",renderBenchmarkWeights);
+renderBenchmarkWeights();
+
+function benchmarkRankingNote({state, rows, earliest_day, first_day, last_day, days_comparable}) {
   const dates=new Intl.DateTimeFormat(setupLanguage==="de" ? "de-DE" : "en-GB",{dateStyle:"medium",timeZone:"UTC"});
   // The server already supplies site-local calendar dates.
   const day=value=>new Date(value+"T00:00:00Z");
   switch (state) {
     case "ready": {
+      if (!rows?.length) return uiText("Für diese Sortierung gibt es noch keine Wertungen.");
       const covered=days_comparable===1 ? uiText("1 vergleichbarer Tag") :
         uiText("{count} vergleichbare Tage").replace("{count}",days_comparable.toLocaleString(setupLanguage));
       return first_day && last_day ? dates.formatRange(day(first_day),day(last_day))+" · "+covered : covered;
@@ -837,13 +872,27 @@ function renderBenchmarkRanking(result) {
   benchmarkRankingStatus.dataset.state=result.state;
   uiMessage(benchmarkRankingStatus,()=>benchmarkRankingNote(result));
   const rows=result.rows || [];
-  benchmarkRankingTable.hidden=rows.length===0;
+  if (result.state==="ready") benchmarkRankingControls.hidden=false;
+  else if (result.state==="waiting" || result.state==="disabled") benchmarkRankingControls.hidden=true;
+  benchmarkRankingScroll.hidden=rows.length===0;
+  for (const header of benchmarkRankingTable.querySelectorAll("[data-ranking-score]")) {
+    if (header.dataset.rankingScore===benchmarkRankingOrder.value) header.setAttribute("aria-sort","descending");
+    else header.removeAttribute("aria-sort");
+  }
   benchmarkRankingTable.tBodies[0].replaceChildren(...rows.slice(0,5).map(row=>{
     const item=document.createElement("tr");
     item.insertCell().textContent=row.rank;
     item.insertCell().textContent=row.model;
-    uiMessage(item.insertCell(),()=>new Intl.NumberFormat(setupLanguage,{style:"percent",maximumFractionDigits:2})
-      .format(row.rank_error_pct/100));
+    for (const field of benchmarkRankingScores) {
+      const cell=item.insertCell();
+      if (Number.isFinite(row[field])) {
+        uiMessage(cell,()=>new Intl.NumberFormat(setupLanguage,{style:"percent",maximumFractionDigits:2})
+          .format(row[field]/100));
+      } else {
+        cell.textContent="—";
+        uiAttribute(cell,"title","Keine Wertung",true);
+      }
+    }
     return item;
   }));
 }
@@ -853,7 +902,8 @@ async function refreshBenchmarkRanking() {
   const request=new AbortController();
   benchmarkRankingRequest=request;
   try {
-    const result=await api("weather-benchmark-ranking",undefined,request.signal);
+    const query=new URLSearchParams({ranking:benchmarkRankingOrder.value});
+    const result=await api("weather-benchmark-ranking?"+query,undefined,request.signal);
     if (!request.signal.aborted) renderBenchmarkRanking(result);
   } catch (_) {
     if (!request.signal.aborted) renderBenchmarkRanking({state:"error"});
@@ -879,6 +929,12 @@ function updateBenchmarkRanking() {
   refreshBenchmarkRanking();
 }
 
+benchmarkRankingOrder.addEventListener("change",()=>{
+  benchmarkRankingRequest?.abort();
+  benchmarkRankingRequest=null;
+  renderBenchmarkRanking({state:"loading"});
+  refreshBenchmarkRanking();
+});
 setInterval(refreshBenchmarkRanking,60000);
 document.addEventListener("visibilitychange",refreshBenchmarkRanking);
 
@@ -1354,6 +1410,9 @@ function loadOutput(data) {
   for (const key of ["clear_days","clear_step","weather_days","weather_step","weather_model","band_percentile"]) {
     form.elements[key].value=data.forecast[key];
   }
+  benchmarkYieldWeight.value=data.forecast.benchmark_yield_weight ?? 60;
+  form.elements.benchmark_event_tolerance_minutes.value=data.forecast.benchmark_event_tolerance_minutes ?? 60;
+  renderBenchmarkWeights();
   for (const key of weatherSlots) form.elements["weather_"+key].value=data.forecast.weather_chain[key];
   benchmarkSaved=Boolean(data.forecast.weather_benchmark);
   benchmarkControl.checked=benchmarkSaved;
@@ -1674,6 +1733,8 @@ function satelliteLabel(source) {
 function payload() {
   const values = {...locationInputs(), ...Object.fromEntries(["timezone","train_from","output_db"].map(name => [name,input(name)]))};
   const forecast={...Object.fromEntries(["clear_days","clear_step","weather_days","weather_step","band_percentile"].map(key=>[key,input(key)])), ...weatherOptions()};
+  forecast.benchmark_yield_weight=benchmarkYieldWeight.valueAsNumber;
+  forecast.benchmark_event_tolerance_minutes=form.elements.benchmark_event_tolerance_minutes.valueAsNumber;
   const strings=sourceRows().map(rowData);
   const provider=input("station_provider");
   const useWeather=form.elements.use_training_weather.checked;

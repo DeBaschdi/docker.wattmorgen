@@ -609,7 +609,7 @@ class Setup(BaseHTTPRequestHandler):
             self.send(200, BRAND_IMAGES[self.path].read_bytes(), "image/png")
         elif self.path=="/api/config":
             self.send(200,public_config())
-        elif self.path == "/api/weather-benchmark-ranking":
+        elif urlsplit(self.path).path == "/api/weather-benchmark-ranking":
             self.weather_benchmark_ranking()
         elif urlsplit(self.path).path == "/api/forecast-preview":
             self.forecast_chart()
@@ -649,6 +649,12 @@ class Setup(BaseHTTPRequestHandler):
 
     def weather_benchmark_ranking(self):
         from benchmark_ranking import ARCHIVE, ranking_snapshot
+        from output_config import BENCHMARK_RANK_FIELDS
+
+        sort = parse_qs(urlsplit(self.path).query).get("ranking", ["overall"])[0]
+        if sort not in BENCHMARK_RANK_FIELDS:
+            self.send(400, {"error":"Unbekannte Sortierung der Rangliste."})
+            return
 
         try:
             config = load()
@@ -656,7 +662,7 @@ class Setup(BaseHTTPRequestHandler):
             self.send(409, {"code":"setup_invalid", "error":"Prüfe die gespeicherten Einstellungen und speichere sie erneut."})
             return
         try:
-            result = ranking_snapshot(site_directory(config) / ARCHIVE, config)
+            result = ranking_snapshot(site_directory(config) / ARCHIVE, config, sort=sort)
         except (OSError, sqlite3.Error):
             EVENTS.warning("Rangliste konnte nicht gelesen werden.", extra={"operation":"weather_benchmark"})
             self.send(503, {"code":"ranking_unavailable", "error":"Die Rangliste ist vorübergehend nicht verfügbar."})

@@ -19,15 +19,18 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
+import json
 import logging
 import sqlite3
 
 import pandas as pd
 
 from benchmark_ranking import (ARCHIVE, STEP, common_basis, daylight_quarters, enabled_models, minimum_quarters,
-                               ranked_window, read_daily_archive)
+                               ranked_window, read_daily_archive, read_event_archive)
 from data_sources import (FORECAST, FORECAST_GRID, SETTINGS, STATE, TZ, actual, line, model_run, weather_params, write)
-from output_config import (BENCHMARK_RANKING_TIME, WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW,
+from forecast_events import event_patterns
+from output_config import (BENCHMARK_RANKING_TIME, DEFAULT_BENCHMARK_EVENT_TOLERANCE,
+                           DEFAULT_BENCHMARK_YIELD_WEIGHT, WEATHER_BENCHMARK, WEATHER_BENCHMARK_OVERVIEW,
                            WEATHER_BENCHMARK_RANKING)
 from pv_model import POSITION, STRING_IDS, predict, sun_data
 from weather_models import MODELS
@@ -52,6 +55,11 @@ CREATE TABLE IF NOT EXISTS ranking_days (
 );
 CREATE TABLE IF NOT EXISTS ranking_daily_forecasts (
     stamp INTEGER NOT NULL, model TEXT NOT NULL, forecast_kwh REAL NOT NULL,
+    PRIMARY KEY (stamp, model)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS ranking_event_days (stamp INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS ranking_event_patterns (
+    stamp INTEGER NOT NULL, model TEXT NOT NULL, patterns TEXT NOT NULL,
     PRIMARY KEY (stamp, model)
 ) WITHOUT ROWID;
 """
@@ -122,7 +130,7 @@ def refresh(profile):
                 daylight = sun_data(observed.index + STEP / 2)["elevation"].to_numpy() > 0 if len(observed) else []
                 conn.executemany("INSERT OR REPLACE INTO measurements(stamp,watts) VALUES(?,?)",
                                  [(int(stamp.timestamp()), float(value)) for stamp, value in observed[daylight].items()])
-            refresh_rankings(conn, local, finish, keys)
+            refresh_rankings(conn, local, finish, keys, profile)
             with conn:
                 retain = int((local - pd.DateOffset(years=1)).timestamp())
                 conn.execute("DELETE FROM forecasts WHERE stamp < ?", (retain,))
@@ -200,7 +208,7 @@ def expected_daylight(day, end):
     return daylight_quarters(POSITION, day, end)
 
 
-def measure_daily_basis(conn, day, end, keys):
+def paired_daily_basis(conn, day, end, keys):
     expected = set(expected_daylight(day, end))
     minimum = minimum_quarters(expected)
     bounds = int(day.timestamp()), int(end.timestamp())
@@ -214,13 +222,27 @@ def measure_daily_basis(conn, day, end, keys):
             if key in keys and stamp in actuals:
                 predictions[key][stamp] = value
     participants, matched = common_basis(predictions, minimum)
-    actual_kwh = sum(actuals[stamp] for stamp in matched) / 4000
-    totals = {key: sum(predictions[key][stamp] for stamp in matched) / 4000
-              for key in participants} if actual_kwh > 0 else {}
-    return actual_kwh, len(matched), totals
+    timestamps = pd.to_datetime(matched, unit="s", utc=True)
+    observed = pd.Series([actuals[stamp] for stamp in matched], index=timestamps, dtype=float)
+    models = {key: pd.Series([predictions[key][stamp] for stamp in matched], index=timestamps, dtype=float)
+              for key in participants}
+    return observed, models
 
 
-def archive_completed_days(conn, finish, keys):
+def archive_event_patterns(conn, stamp, observed, models, profile):
+    rows = []
+    if not observed.empty:
+        _, clear = predict(pd.DataFrame(index=observed.index + STEP / 2), profile, clear=True)
+        total_clear = clear[STRING_IDS].sum(axis=1, min_count=len(STRING_IDS)).set_axis(observed.index)
+        for key, forecast in models.items():
+            patterns = event_patterns(observed, forecast, total_clear)
+            rows.append((stamp, key, json.dumps(patterns, separators=(",", ":"))))
+    conn.execute("DELETE FROM ranking_event_patterns WHERE stamp = ?", (stamp,))
+    conn.executemany("INSERT INTO ranking_event_patterns VALUES (?, ?, ?)", rows)
+    conn.execute("INSERT OR REPLACE INTO ranking_event_days VALUES (?)", (stamp,))
+
+
+def archive_completed_days(conn, finish, keys, profile=None):
     """Backfill available historical measurements, then revisit nearby closed days."""
     first, = conn.execute("SELECT MIN(stamp) FROM measurements").fetchone()
     if first is None:
@@ -230,16 +252,22 @@ def archive_completed_days(conn, finish, keys):
     revisit = end - pd.DateOffset(days=2)
     saved = {stamp for stamp, in conn.execute("SELECT stamp FROM ranking_days WHERE stamp >= ? AND stamp < ?",
                                              (int(start.timestamp()), int(revisit.timestamp())))}
+    scored = {stamp for stamp, in conn.execute("SELECT stamp FROM ranking_event_days")} if profile is not None else set()
     with conn:
         for day in pd.date_range(start, end, freq="D", inclusive="left"):
             stamp = int(day.timestamp())
-            if stamp in saved:
+            if stamp in saved and (profile is None or stamp in scored):
                 continue
-            actual_kwh, intervals, forecasts = measure_daily_basis(conn, day, day + pd.DateOffset(days=1), keys)
-            conn.execute("INSERT OR REPLACE INTO ranking_days VALUES(?,?,?)", (stamp, actual_kwh, intervals))
-            conn.execute("DELETE FROM ranking_daily_forecasts WHERE stamp = ?", (stamp,))
-            conn.executemany("INSERT INTO ranking_daily_forecasts VALUES(?,?,?)",
-                             [(stamp, key, value) for key, value in forecasts.items()])
+            observed, models = paired_daily_basis(conn, day, day + pd.DateOffset(days=1), keys)
+            actual_kwh = float(observed.sum()) / 4000
+            if stamp not in saved:
+                conn.execute("INSERT OR REPLACE INTO ranking_days VALUES(?,?,?)", (stamp, actual_kwh, len(observed)))
+                conn.execute("DELETE FROM ranking_daily_forecasts WHERE stamp = ?", (stamp,))
+                if actual_kwh > 0:
+                    conn.executemany("INSERT INTO ranking_daily_forecasts VALUES(?,?,?)",
+                                     [(stamp, key, float(values.sum()) / 4000) for key, values in models.items()])
+            if profile is not None:
+                archive_event_patterns(conn, stamp, observed, models, profile)
 
 
 def local_day(stamp):
@@ -272,19 +300,23 @@ def provisional_day(conn, day, end, finish, keys):
     return result
 
 
-def ranking_tables(conn, today, keys):
+def ranking_tables(conn, today, keys, settings=None):
     """Read the compact day archive, then group it by civil calendar periods."""
     daily = read_daily_archive(conn)
+    settings = settings or {}
+    events = read_event_archive(conn, settings.get("benchmark_event_tolerance_minutes",
+                                                    DEFAULT_BENCHMARK_EVENT_TOLERANCE))
+    weight = settings.get("benchmark_yield_weight", DEFAULT_BENCHMARK_YIELD_WEIGHT)
     yesterday = today - pd.DateOffset(days=1)
     first = local_day(next(iter(daily))) if daily else yesterday
     windows = {window: {} for day in (first, yesterday, today) for window in periods(day)}
     for stamp, values in daily.items():
         for window in periods(local_day(stamp)):
             windows.setdefault(window, {})[stamp] = values
-    tables = {window: ranked_window(days, keys) for window, days in windows.items()}
+    tables = {window: ranked_window(days, keys, events, weight) for window, days in windows.items()}
     start = first if daily else today
     stop = local_day(next(reversed(daily))) + pd.DateOffset(days=1) if daily else today + pd.DateOffset(days=1)
-    tables["all", start, stop] = ranked_window(daily, keys)
+    tables["all", start, stop] = ranked_window(daily, keys, events, weight)
     return tables
 
 
@@ -298,6 +330,9 @@ def ranking_points(tables, today, keys):
         start_s = int(start.timestamp())
         completed = max(0, (min(end, today).date() - start.date()).days)
         summary = {"rank": UNRANKED, "forecast_kwh": -1., "measured_kwh": -1., "error_pct": NO_PERCENT,
+                   "rank_yield": UNRANKED, "rank_events": UNRANKED, "rank_overall": UNRANKED,
+                   "yield_accuracy_pct": -1., "event_accuracy_pct": -1., "overall_accuracy_pct": -1.,
+                   "event_days_comparable": 0, "event_hits": 0, "event_misses": 0, "event_false_alarms": 0,
                    "rank_error_pct": NO_PERCENT, "forecast_coverage_pct": -1., "days_comparable": 0,
                    "days_completed": completed, "paired_intervals": 0, "window_start_s": start_s,
                    "window_end_s": int(last_day.timestamp()),
@@ -313,6 +348,8 @@ def ranking_points(tables, today, keys):
             # Disabled providers get a replacement with an explicit exclusion
             # flag so old rows cannot survive a configuration change.
             fields = {**summary, "model_available": int(key in keys), **metrics.get(key, {})}
+            if fields["event_accuracy_pct"] is None:
+                fields["event_accuracy_pct"] = -1.
             tags = {**dimensions, "model": MODELS[key].label}
             points.append(line(WEATHER_BENCHMARK_RANKING, tags, fields, RANKING_STAMP))
             if (period, start, end) in aliases:
@@ -323,7 +360,7 @@ def ranking_points(tables, today, keys):
     return points
 
 
-def refresh_rankings(conn, first, finish, keys):
+def refresh_rankings(conn, first, finish, keys, profile=None):
     today = first.tz_convert(TZ)
     # Historical day rows can only change as delayed readings arrive, at
     # calendar boundaries, or when the selection of enabled providers changes.
@@ -332,8 +369,8 @@ def refresh_rankings(conn, first, finish, keys):
     last = RANKING_LAST_REFRESH.get(source)
     static_due = last is None or last[0] != static_state
     if static_due:
-        archive_completed_days(conn, finish, keys)
-        tables = ranking_tables(conn, today, keys)
+        archive_completed_days(conn, finish, keys, profile)
+        tables = ranking_tables(conn, today, keys, FORECAST)
     else:
         tables = {}
     tomorrow = today + pd.DateOffset(days=1)

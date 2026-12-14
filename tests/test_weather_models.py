@@ -27,7 +27,7 @@ import pandas as pd
 
 import data_sources
 from forecast_band import EnsembleBand, mean_points, points
-from output_config import WEATHER_BENCHMARK_OVERVIEW, WEATHER_BENCHMARK_RANKING
+from output_config import WEATHER_BENCHMARK_OVERVIEW, WEATHER_BENCHMARK_RANKING, normalized_export
 from outputs import grafana_dashboard
 import service
 import setup_server
@@ -350,9 +350,14 @@ class BenchmarkTest(unittest.TestCase):
         dashboard, _ = grafana_dashboard(enabled, datasource_uid="test")
         summary, table = [panel for panel in dashboard["panels"] if "Wettermodellvergleich" in panel["title"]]
         self.assertEqual((summary["type"], table["type"]), ("stat", "table"))
-        period, date, limit = dashboard["templating"]["list"][-3:]
+        period, date, metric, limit = dashboard["templating"]["list"][-4:]
         self.assertEqual([option["value"] for option in period["options"]], ["day", "week", "month", "year", "all"])
         self.assertEqual([var["current"]["value"] for var in (period, date, limit)], ["day", "-1", "5"])
+        expected_ranks = ["rank_overall", "rank_yield", "rank_events"]
+        self.assertEqual([option["value"] for option in metric["options"]], expected_ranks)
+        self.assertEqual(metric["current"]["value"], "rank_overall")
+        self.assertEqual([option["text"] for option in metric["options"]],
+                         ["Gesamtwertung", "Ertragsgenauigkeit", "Spitzen- und Einbruchserkennung"])
         self.assertEqual(date["datasource"]["uid"], "test")
         self.assertIn("ranking_anchor", date["query"])
         self.assertNotIn("$benchmark_period", date["query"])
@@ -362,10 +367,38 @@ class BenchmarkTest(unittest.TestCase):
             self.assertIn("${benchmark_period:singlequote}", query)
             self.assertIn("${benchmark_date:raw}", query)
             self.assertNotIn("$__timeFilter", query)
-        sort, limit_view, _ = table["transformations"]
-        self.assertEqual(sort["options"]["sort"][0], {"field": "Rang", "desc": False})
+        sort, limit_view, visible, organize = table["transformations"]
+        self.assertEqual(sort["id"], "sortBy")
+        self.assertEqual(sort["options"]["sort"][0], {"field": "${benchmark_sort:raw}", "desc": False})
         self.assertEqual(limit_view["options"]["limitField"], "${benchmark_limit:raw}")
+        self.assertEqual(visible["options"]["include"]["pattern"], "^${benchmark_sort:regex}$")
+        self.assertEqual(organize["options"]["renameByName"], dict.fromkeys(expected_ranks, "Rang"))
+        scores = {"Gesamtwertung", "Ertragsgenauigkeit", "Spitzen- und Einbruchserkennung"}
+        self.assertTrue(scores.issubset(visible["options"]["include"]["names"]))
+        for override in table["fieldConfig"]["overrides"]:
+            if override["matcher"]["options"] in scores:
+                properties = {item["id"]: item["value"] for item in override["properties"]}
+                self.assertEqual(properties["unit"], "percent")
+                self.assertEqual(properties["mappings"][0]["options"]["result"]["text"], "—")
         english, _ = grafana_dashboard(enabled, language="en")
         self.assertEqual(english["panels"][-1]["title"], "Weather model comparison · Ranking")
-        self.assertEqual(english["templating"]["list"][-2]["current"]["text"], "Yesterday")
+        self.assertEqual(english["templating"]["list"][-3]["current"]["text"], "Yesterday")
+
+    def test_grafana_benchmark_sort_honors_custom_influx_field_names(self):
+        cfg = load()
+        export = normalized_export({"mode": "custom", "retention": "my_rp",
+                                    "series": {WEATHER_BENCHMARK_RANKING: {
+                                        "measurement": "model results", "fields": {
+                                            "rank_overall": 'overall "rank"', "rank_yield": "energy rank",
+                                            "rank_events": "rank: high,low", "event_accuracy_pct": "peaks & dips",
+                                        },
+                                    }}}, {"url": "http://influx.test:8086", "version": "1"}, [], "test_forecast")
+        cfg = {**cfg, "export": export, "forecast": {**cfg["forecast"], "weather_benchmark": True}}
+        dashboard, _ = grafana_dashboard(cfg, language="en")
+        query = dashboard["panels"][-1]["targets"][0]["query"]
+        self.assertIn('"overall \\"rank\\"" AS "rank_overall"', query)
+        self.assertIn('"energy rank" AS "rank_yield"', query)
+        self.assertIn('"rank: high,low" AS "rank_events"', query)
+        self.assertIn('"peaks & dips" AS "Peaks and dips"', query)
+        self.assertIn('FROM "my_rp"."model results"', query)
 

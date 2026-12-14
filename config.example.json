@@ -73,6 +73,8 @@
     "weather_model": "auto",
     "weather_chain": {"short": "ruc", "medium": "d2", "long": "global"},
     "weather_benchmark": false,
+    "benchmark_yield_weight": 60,
+    "benchmark_event_tolerance_minutes": 60,
     "weather_step": 5,
     "band_percentile": 10
   },

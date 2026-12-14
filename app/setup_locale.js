@@ -273,7 +273,15 @@ const english = {
   "Wenn dir Wattmorgen hilft, deine PV-Erzeugung besser einzuschätzen und ohne kostenpflichtigen Prognosedienst auszukommen, freue ich mich über eine kleine Spende. Damit unterstützt du mich bei der Weiterentwicklung. Danke!": "If Wattmorgen helps you estimate your solar generation and do without a paid forecasting service, I’d appreciate a small donation. It helps me keep developing Wattmorgen. Thank you!",
   "Über PayPal spenden": "Donate via PayPal",
   "Rang": "Rank",
-  "Rangfehler": "Ranking error",
+  "Sortieren nach": "Sort by",
+  "Gesamtwertung": "Overall score",
+  "Ertragsgenauigkeit": "Yield accuracy",
+  "Spitzen- und Einbruchserkennung": "Peak and dip detection",
+  "Gewichtung der Ertragsgenauigkeit (%)": "Yield accuracy weight (%)",
+  "Spitzen- und Einbruchserkennung zählt zu {weight}.": "Peak and dip detection accounts for {weight}.",
+  "Zeittoleranz für Spitzen und Einbrüche (Minuten)": "Peak and dip timing tolerance (minutes)",
+  "Keine Wertung": "No score available",
+  "Für diese Sortierung gibt es noch keine Wertungen.": "There are no scores for this sort order yet.",
   "1 vergleichbarer Tag": "1 comparable day",
   "{count} vergleichbare Tage": "{count} comparable days",
   "Rangliste wird geladen …": "Loading rankings …",
@@ -745,8 +753,20 @@ const fieldHelp = {
     "Wattmorgen checks which weather model predicts your solar yield best. It needs power readings from each PV string."
   ],
   weather_benchmark_ranking: [
-    "Platz 1 hat das Modell, das am besten lag. Zu hohe und zu niedrige Tagesprognosen zählen beide als Fehler. Bei 100 kWh gemessenem Ertrag und zusammen 10 kWh Fehler zeigt die Tabelle 10 %.\n\nWattmorgen wertet abgeschlossene Tage mit genügend Daten aus.",
-    "The model with the smallest error comes first. Forecasts that are too high or too low both count towards the error. If your system generates 100 kWh and the daily errors add up to 10 kWh, the table shows 10%.\n\nWattmorgen scores completed days with enough data."
+    "Je höher der Prozentwert, desto besser. Die Ertragsgenauigkeit zeigt, wie nah die prognostizierten Tageserträge an den Messwerten lagen. Bei 100 kWh gemessenem Ertrag und insgesamt 10 kWh Tagesfehlern liegt sie bei 90 %.\n\nDie Spitzen- und Einbruchserkennung bewertet, wie gut die Prognose markante Änderungen im Tagesverlauf trifft. Die Gesamtwertung gewichtet beide Werte so, wie du es in den erweiterten Prognoseoptionen einstellst. Wattmorgen wertet abgeschlossene Tage mit genügend Daten aus.",
+    "Higher percentages are better. Yield accuracy shows how close the daily forecasts were to the measured yields. If your system generates 100 kWh and the daily errors add up to 10 kWh, yield accuracy is 90%.\n\nPeak and dip detection scores how well the forecast captures distinct changes throughout the day. The overall score weights both figures according to your advanced forecast settings. Wattmorgen scores completed days with enough data."
+  ],
+  "weather-benchmark-ranking-order": [
+    "Zeigt die fünf besten Wettermodelle nach dem gewählten Wert. Platz 1 hat den höchsten Prozentwert.",
+    "Shows the top five weather models for the selected score. The model with the highest percentage ranks first."
+  ],
+  benchmark_yield_weight: [
+    "Bestimmt, wie stark die Genauigkeit des Tagesertrags in die Gesamtwertung eingeht. Die restlichen Prozent zählen für richtig erkannte Spitzen und Einbrüche. Bei 60 % zählen Tageserträge zu 60 % und der Tagesverlauf zu 40 %.",
+    "Controls how much daily yield accuracy contributes to the overall score. The remaining weight goes to peak and dip detection. At 60%, daily yields account for 60% and peak and dip detection for 40%."
+  ],
+  benchmark_event_tolerance_minutes: [
+    "Maximaler Zeitabstand, bei dem eine vorhergesagte Spitze oder ein Einbruch noch zum gemessenen Ereignis passt. Voreinstellung sind 60 Minuten. Wattmorgen wertet Ereignisse aus, die mindestens 30 Minuten dauern.",
+    "Maximum time difference allowed between a forecast peak or dip and the measured event. The default is 60 minutes. Wattmorgen evaluates events lasting at least 30 minutes."
   ],
   band_percentile: ["Legt die Wetterspanne für die Prognosen mit und ohne Livekorrektur fest. Bei 10 % liegen die Grenzen bei P10 und P90. Kleinere Werte ergeben eine breitere Spanne. C-LAEF stellt P10 und P90 bereit. Bei anderen Werten fehlen die Grenzen in den C-LAEF-Abschnitten.", "Sets the weather band for forecasts with and without live correction. At 10%, the limits are P10 and P90. Smaller values make the band wider. C-LAEF provides P10 and P90. At other values, bounds are unavailable for the C-LAEF segments."],
   weather_step: ["Abstand der gespeicherten Punkte für die Wetterprognose und ihre Grenzen. Das Raster verändert die ursprüngliche Modellauflösung nicht.", "Time between stored weather forecasts and bounds. This setting does not change the model’s native resolution."],
