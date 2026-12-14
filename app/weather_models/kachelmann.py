@@ -16,13 +16,10 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """The paid Kachelmannwetter/Meteologix Advanced Forecast API."""
-from collections import OrderedDict
-from functools import lru_cache
 import logging
 import math
 import os
 from pathlib import Path
-from threading import Lock
 import time
 
 import numpy as np
@@ -31,15 +28,17 @@ import requests
 from pvlib import solarposition
 
 from .model import WeatherModel
-from .paid_quota import PaidQuota, QuotaLimit
+from .paid_quota import DAY, PaidQuota, QuotaLimit
 from .radiation import hourly_response
 
 API = "https://api.kachelmannwetter.com/v02"
 LABEL = "Kachelmannwetter Premium"
 QUOTA = PaidQuota(Path(os.getenv("PV_HOME", "/state")) / "paid-weather-quota.sqlite3")
 LOG = logging.getLogger("wattmorgen.weather.kachelmann")
-LAST_GOOD = OrderedDict()
-CACHE_LOCK = Lock()
+HOUR = 3600
+WINDOW_OFFSET = 15 * 60
+REFRESH_SECONDS = {1: HOUR, 3: HOUR, 6: DAY}
+ROW_FIELDS = ("dateTime", "globalRadiation", "temp", "windSpeed", "humidityRelative", "cloudCoverageLow")
 
 
 class KachelmannAccess(ValueError):
@@ -49,13 +48,7 @@ class KachelmannAccess(ValueError):
         self.retry_at = retry_at
 
 
-@lru_cache(maxsize=32)
-def advanced(latitude, longitude, key, hours, period, timeout):
-    now = time.time()
-    try:
-        QUOTA.reserve(key, now)
-    except QuotaLimit as error:
-        raise KachelmannAccess("limited", str(error), error.retry_at) from None
+def advanced(latitude, longitude, key, hours, timeout, now):
     LOG.info("Premium-Abruf gestartet (%s-Stunden-Raster)", hours)
     response = requests.get(
         f"{API}/forecast/{latitude}/{longitude}/advanced/{hours}h",
@@ -80,7 +73,16 @@ def advanced(latitude, longitude, key, hours, period, timeout):
     if response.status_code != 200:
         raise ValueError(f"Kachelmannwetter: HTTP {response.status_code}")
     LOG.info("Premium-Abruf abgeschlossen (%s-Stunden-Raster)", hours)
-    return response.json()
+    payload = response.json()
+    data = payload["data"]
+    if isinstance(data, dict):
+        data = data.values()
+    result = {field: payload[field] for field in ("run", "lat", "lon")}
+    result.update(alt=payload.get("alt"), resolution=payload.get("resolution"),
+                  data=[{field: row.get(field) for field in ROW_FIELDS} for row in data])
+    if not any(rows(result, hours)):
+        raise ValueError(f"Kachelmannwetter: Keine Strahlungsdaten im {hours}-Stunden-Raster.")
+    return result
 
 
 def rows(payload, hours):
@@ -126,25 +128,33 @@ def fetch(params, timeout, key):
     runs = {}
     retry_at = None
     for hours in horizons:
-        cache_key = (QUOTA.fingerprint(key), lat, lon, hours)
+        now = time.time()
+        grid = (lat, lon, hours)
+        window = int((now - WINDOW_OFFSET) // REFRESH_SECONDS[hours])
+        previous = QUOTA.cached_grid(key, grid)
         try:
-            payload = advanced(lat, lon, key, hours, int(time.time()) // 900, timeout)
-        except (OSError, ValueError) as error:
-            with CACHE_LOCK:
-                previous = LAST_GOOD.get(cache_key)
-            if not hourly and previous is None:
-                raise
+            if QUOTA.reserve(key, now, grid=grid, window=window, hourly=hours == 1 and not probe):
+                payload = advanced(lat, lon, key, hours, timeout, now)
+                if previous is not None and pd.Timestamp(payload["run"]) < pd.Timestamp(previous["run"]):
+                    payload = previous
+                QUOTA.save_grid(key, grid, window, payload)
+            else:
+                # Another worker or the site check already used this window.
+                payload = QUOTA.cached_grid(key, grid)
+                if payload is None:
+                    raise ValueError(f"Kachelmannwetter: Noch kein gültiger Abruf für das {hours}-Stunden-Raster.")
+        except (OSError, ValueError, KeyError) as error:
+            if isinstance(error, QuotaLimit):
+                error = KachelmannAccess("limited", str(error), error.retry_at)
+            denied = isinstance(error, KachelmannAccess) and error.status in ("credentials", "location")
+            if hours == 1 and (previous is None or denied):
+                raise error
             LOG.warning("Premium-Abruf für das %s-Stunden-Raster fehlgeschlagen: %s", hours, error)
-            retry_at = max(retry_at or 0, getattr(error, "retry_at", 0))
-            if previous is None or isinstance(error, KachelmannAccess) and error.status in ("credentials", "location"):
+            if hours == 1:
+                retry_at = max(retry_at or 0, getattr(error, "retry_at", 0))
+            if previous is None or denied:
                 continue
             payload = previous
-        else:
-            with CACHE_LOCK:
-                LAST_GOOD[cache_key] = payload
-                LAST_GOOD.move_to_end(cache_key)
-                if len(LAST_GOOD) > 32:
-                    LAST_GOOD.popitem(last=False)
         best = best or payload
         runs[str(hours)] = {"run": payload["run"], "resolution": payload.get("resolution")}
         for row in expand(payload, hours):
@@ -158,13 +168,15 @@ def fetch(params, timeout, key):
 
 
 MODELS = (
-    WeatherModel("kachelmann", LABEL, "kachelmann_advanced", 60, 10, None, 240, None,
+    WeatherModel("kachelmann", LABEL, "kachelmann_advanced", 60, 10, None, 240, 1,
                  endpoint=API, fetch=fetch, paid=True,
                  availability=(
                      "API-Abo und registrierter Wetterpunkt. 1 h bis 24 h, 3 h bis 120 h, 6 h bis 240 h. "
-                     "Modell und Gitterweite wählt der Anbieter.",
+                     "Abruf der 1-h- und 3-h-Raster stündlich, des 6-h-Rasters täglich. "
+                     "Bei knappem Kontingent hat das 1-h-Raster Vorrang. Modell und Gitterweite wählt der Anbieter.",
                      "API subscription and registered weather point. 1 h up to 24 h, 3 h up to 120 h, "
-                     "6 h up to 240 h. The provider selects the model and grid.",
+                     "6 h up to 240 h. Wattmorgen checks the 1 h and 3 h grids hourly and the 6 h grid daily. "
+                     "The 1 h grid has priority when quota runs low. The provider selects the model and grid.",
                  )),
 )
 

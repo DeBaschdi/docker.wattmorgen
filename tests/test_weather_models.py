@@ -38,6 +38,8 @@ from weather_benchmark import (SCHEMA, UNRANKED, archive_completed_days, expecte
 from data_sources import STRINGS
 from weather_models import MODELS, catalog, weather_choices
 from weather_models import ilmeteo, kachelmann
+from weather_models.paid_quota import PaidQuota
+from weather_schedule import plan_for
 
 
 class WeatherModelTest(unittest.TestCase):
@@ -174,14 +176,57 @@ class WeatherModelTest(unittest.TestCase):
         self.assertEqual([record[0].hour for record in expanded], [11, 12, 13])
         response = Mock(status_code=200)
         response.json.return_value = data
-        kachelmann.advanced.cache_clear()
-        with (patch.object(kachelmann, "QUOTA"), patch.object(kachelmann.requests, "get", return_value=response) as get):
+        with (TemporaryDirectory() as folder,
+              patch.object(kachelmann, "QUOTA", PaidQuota(Path(folder) / "quota.sqlite3")),
+              patch.object(kachelmann.requests, "get", return_value=response) as get):
             forecast = model.forecast({"latitude": 49, "longitude": 8, "forecast_hours": 6}, 5, api_key="test-key")
         self.assertIn("/advanced/1h", get.call_args.args[0])
         self.assertEqual(get.call_args.kwargs["headers"], {"X-API-Key": "test-key"})
         self.assertEqual(forecast["hourly"]["shortwave_radiation"], [750])
         self.assertEqual(forecast["hourly"]["time"], [int(pd.Timestamp(row["dateTime"]).timestamp())])
         self.assertNotIn("test-key", repr(forecast))
+
+    def test_kachelmann_checks_hourly_and_daily_grids_without_exceeding_rolling_quota(self):
+        start = pd.Timestamp("2026-12-14T00:15:00Z").timestamp()
+        model = MODELS["kachelmann"]
+        self.assertEqual(plan_for(model).seconds, 3600)
+        params = {"latitude": 49, "longitude": 8, "forecast_days": 6}
+        calls = []
+
+        def reply(url, **_):
+            hours = int(url.rsplit("/", 1)[-1][:-1])
+            issued = pd.Timestamp(clock.return_value, unit="s", tz="UTC").floor("h")
+            calls.append((clock.return_value, hours))
+            if hours == 3 and clock.return_value == start + 3600:
+                raise OSError("Temporary forecast failure")
+            target = pd.Timestamp(start, unit="s", tz="UTC") + pd.Timedelta(days=8, hours=6)
+            row = {"dateTime": target.isoformat(), "globalRadiation": hours * 200,
+                   "temp": 21, "windSpeed": 4}
+            return Mock(status_code=200, json=lambda: {
+                "run": issued.isoformat(), "lat": 49, "lon": 8, "data": [row]})
+
+        with (TemporaryDirectory() as folder, patch.object(kachelmann.time, "time") as clock,
+              patch.object(kachelmann.requests, "get", side_effect=reply)):
+            path = Path(folder) / "quota.sqlite3"
+            for hour in range(48):
+                clock.return_value = start + hour * 3600
+                with patch.object(kachelmann, "QUOTA", PaidQuota(path)):
+                    forecast = model.forecast(params, 5, api_key="test-key")
+                    self.assertEqual(set(forecast["runs"]), {"1", "3", "6"})
+                    self.assertEqual(forecast["hourly"]["source_interval_min"], [360, 360, 360, 180, 180, 60])
+                    expected = pd.Timestamp(clock.return_value, unit="s", tz="UTC").floor("h").isoformat()
+                    self.assertEqual(forecast["runs"]["1"]["run"], expected)
+                    expected_coarse = pd.Timestamp(
+                        clock.return_value - (3600 if hour == 1 else 0), unit="s", tz="UTC").floor("h").isoformat()
+                    self.assertEqual(forecast["runs"]["3"]["run"], expected_coarse)
+                    self.assertNotIn("retry_at", forecast)
+                    self.assertEqual(forecast["runs"]["6"]["run"], pd.Timestamp(
+                        start + hour // 24 * 86400, unit="s", tz="UTC").floor("h").isoformat())
+                    clock.return_value += 300
+                    model.forecast(params, 7, api_key="test-key")
+            self.assertEqual([sum(grid == hours for _, grid in calls) for hours in (1, 3, 6)], [48, 48, 2])
+            self.assertTrue(all(sum(stamp - 86400 < attempt <= stamp for attempt, _ in calls) <= 49
+                                for stamp, _ in calls))
 
     def test_ilmeteo_uses_latest_available_run_and_falls_back_per_hour(self):
         new = pd.Timestamp("2026-12-12T12:00Z")

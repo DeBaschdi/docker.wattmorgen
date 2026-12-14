@@ -109,6 +109,21 @@ class ScheduleTest(unittest.TestCase):
 
 
 class PaidQuotaTest(unittest.TestCase):
+    def test_paid_grids_reserve_space_for_hourly_forecasts(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "quota.sqlite3"
+            quota = PaidQuota(path)
+            for hour in range(25):
+                self.assertTrue(quota.reserve("fixture", 100, grid=(49, 8, 3), window=hour))
+            for hour in range(24):
+                now = 100 + hour * 3600
+                with self.assertRaises(QuotaLimit):
+                    quota.reserve("fixture", now, grid=(49, 8, 6), window=0)
+                self.assertTrue(quota.reserve("fixture", now, grid=(49, 8, 1), window=hour, hourly=True))
+                self.assertFalse(PaidQuota(path).reserve(
+                    "fixture", now, grid=(49, 8, 1), window=hour, hourly=True))
+            self.assertTrue(quota.reserve("fixture", 100 + 86400, grid=(49, 8, 6), window=1))
+
     def test_quota_is_atomic_shared_and_released_after_24_hours(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "quota.sqlite3"
