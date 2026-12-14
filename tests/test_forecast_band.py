@@ -525,6 +525,10 @@ class ForecastBandTest(unittest.TestCase):
         run = pd.Timestamp("2026-06-15T10:00:00Z")
         with patch("ruc_ensemble.cumulative_radiation", side_effect=lambda *args: args[3] * 100) as fetch:
             data = load_irradiation(run, np.array([3,4,5]), np.array([True,True,False]), "grid", 0)
-        self.assertEqual(fetch.call_count, 20 * 2 * 3)
+        expected = [(run, member, field, lead, "grid", 0)
+                    for member in range(1, 21)
+                    for field in ("ASWDIR_S", "ASWDIFD_S")
+                    for lead in (3, 4, 5)]
+        self.assertCountEqual([call.args for call in fetch.call_args_list], expected)
         self.assertEqual(data.shape, (20, 2, 3))
         np.testing.assert_array_equal(data[0, 0], [100, 100, 0])
