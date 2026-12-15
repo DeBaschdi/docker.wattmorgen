@@ -214,7 +214,10 @@ class StartProfileTest(unittest.TestCase):
 
     def test_learned_evidence_overrides_physics_only_where_observed(self):
         sample_minutes = np.arange(600, 660)
-        actual = pd.DataFrame({"calendar_day": np.repeat(np.arange(120, 147), len(sample_minutes)),
+        calendar_days = np.arange(120, 147)
+        dates = pd.Timestamp("2024-01-01") + pd.to_timedelta(calendar_days, unit="D")
+        actual = pd.DataFrame({"calendar_day": np.repeat(calendar_days, len(sample_minutes)),
+                               "date": np.repeat(dates, len(sample_minutes)),
                                "minute": np.tile(sample_minutes, 27)})
         grid = support_grid(actual)
         self.assertEqual(grid[132, 41], 100)
@@ -232,7 +235,6 @@ class StartProfileTest(unittest.TestCase):
         self.assertEqual(list(power["archive"]), [2000, 2000])
         self.assertEqual(power["east"].iloc[0], 2000)
         self.assertGreater(power["east"].iloc[1], 0)
-
 
 if __name__ == "__main__":
     unittest.main()

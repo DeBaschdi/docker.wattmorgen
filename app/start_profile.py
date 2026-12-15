@@ -27,13 +27,14 @@ CALENDAR_DAYS = 366
 
 
 def support_grid(samples):
-    """Use actual daylight minutes to measure nearby coverage for each quarter."""
+    """Use separately covered observation dates to weigh each solar quarter."""
     by_slot = samples.assign(quarter=samples["minute"] // MINUTES_PER_QUARTER)
-    counts = by_slot.groupby(["calendar_day", "quarter"])["minute"].nunique()
+    counts = by_slot.groupby(["calendar_day", "date", "quarter"])["minute"].nunique()
+    covered = counts[counts.ge(6)].groupby(level=["calendar_day", "quarter"]).size()
     grid = np.zeros((CALENDAR_DAYS, QUARTERS))
-    days, quarters = counts.index.get_level_values(0), counts.index.get_level_values(1)
-    grid[days, quarters] = counts >= 6
-    # Three well-covered calendar dates in the vicinity support the learned
+    days, quarters = covered.index.get_level_values(0), covered.index.get_level_values(1)
+    grid[days, quarters] = covered.to_numpy()
+    # Three well-covered observations in the vicinity support the learned
     # profile. The tapered seasonal window and time filter soften boundaries.
     days_away = np.arange(-21, 22)
     seasonal = (1 - abs(days_away) / 22) ** 2

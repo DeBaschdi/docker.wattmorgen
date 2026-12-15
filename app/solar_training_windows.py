@@ -25,8 +25,12 @@ from beam_shade import matched_minutes
 from terrain_horizon import direct_visibility
 
 
-def sunny_intervals(observations, position):
-    """Keep fine, consecutive observations with sustained direct sunlight."""
+MEASURED_SUN_MIN_ELEVATION = 4
+MODELED_SUN_MIN_ELEVATION = 8
+
+
+def sunny_intervals(observations, position, *, minimum_minutes=1, maximum_minutes=15):
+    """Keep consecutive measurements with sustained direct sunlight."""
     columns = ["ghi", "dhi", "dni", "duration"]
     if observations is None or observations.empty or not {"ghi", "dhi"}.issubset(observations):
         return pd.DataFrame(columns=columns, index=pd.DatetimeIndex([], tz="UTC"))
@@ -34,26 +38,36 @@ def sunny_intervals(observations, position):
     if rows.empty:
         return rows.reindex(columns=columns)
     sun = position.get_solarposition(rows.index)
-    clear_ghi = position.get_clearsky(rows.index, solar_position=sun).ghi
+    clear = position.get_clearsky(rows.index, solar_position=sun)
+    clear_ghi = clear.ghi
     clearness = rows.ghi.div(clear_ghi.where(clear_ghi >= 110))
-    zenith = np.cos(np.radians(sun.apparent_zenith)).where(sun.elevation.ge(8))
+    zenith = np.cos(np.radians(sun.apparent_zenith)).where(sun.elevation.ge(MEASURED_SUN_MIN_ELEVATION))
     dni = (rows.ghi - rows.dhi).div(zenith)
 
     step = rows.index.to_series().diff().dt.total_seconds().div(60)
     duration = rows["duration"] if "duration" in rows else step
-    fine = (duration.between(1, 15) & duration.mod(1).eq(0)
-            & duration.eq(step) & duration.eq(step.shift(-1)))
+    contiguous = (duration.between(minimum_minutes, maximum_minutes) & duration.mod(1).eq(0)
+                  & duration.eq(step) & duration.eq(step.shift(-1)))
     if "duration" in rows:
-        fine &= duration.eq(duration.shift()) & duration.eq(duration.shift(-1))
+        contiguous &= duration.eq(duration.shift()) & duration.eq(duration.shift(-1))
     if "source" in rows:
-        fine &= rows.source.eq(rows.source.shift()) & rows.source.eq(rows.source.shift(-1))
+        contiguous &= rows.source.eq(rows.source.shift()) & rows.source.eq(rows.source.shift(-1))
 
-    bright = (clearness.between(.76, 1.18) & rows.ghi.between(0, 1500)
-              & rows.dhi.between(0, rows.ghi * .42) & dni.between(160, 1150))
-    changes = clearness.diff().abs()
-    stable = (bright & bright.shift(fill_value=False) & bright.shift(-1, fill_value=False)
-              & changes.le(.12) & changes.shift(-1).le(.12))
-    return rows.assign(dni=dni, duration=duration).loc[fine & stable, columns]
+    def steady(bright, signal, maximum_change):
+        changes = signal.diff().abs()
+        return (bright & bright.shift(fill_value=False) & bright.shift(-1, fill_value=False)
+                & changes.le(maximum_change) & changes.shift(-1).le(maximum_change))
+
+    low_diffuse = rows.ghi.between(0, 1500) & rows.dhi.between(0, rows.ghi * .42)
+    modeled_match = (low_diffuse & sun.elevation.ge(MODELED_SUN_MIN_ELEVATION)
+                     & clearness.between(.76, 1.18) & dni.between(160, 1150))
+    # A consistent direct beam can establish a sunlit interval even when the
+    # modeled horizontal reference is biased. Demand stronger direct light
+    # when the sun is higher so persistent thin cloud cannot set the envelope.
+    minimum_dni = (clear.dni * .72).clip(lower=320).where(sun.elevation.gt(16), 320)
+    measured_beam = low_diffuse & rows.ghi.ge(40) & dni.ge(minimum_dni) & dni.le(1150)
+    stable = steady(modeled_match, clearness, .12) | steady(measured_beam, dni, 140)
+    return rows.assign(dni=dni, duration=duration).loc[contiguous & stable, columns]
 
 
 def covered_spans(times, intervals, span):
@@ -87,7 +101,8 @@ def direct_exposure(sun, position, roofs, intervals=None, *, span=None, terrain_
             dni = dni.where(covered_spans(times, intervals, span))
 
     # Use radiation on the module plane so the threshold works across string sizes.
-    daylight = sun.elevation.ge(8)
+    minimum_elevation = MODELED_SUN_MIN_ELEVATION if intervals is None else MEASURED_SUN_MIN_ELEVATION
+    daylight = sun.elevation.ge(minimum_elevation)
     if terrain_horizon:
         daylight &= direct_visibility(sun, terrain_horizon)
     return pd.DataFrame({

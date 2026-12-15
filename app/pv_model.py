@@ -17,7 +17,6 @@
 
 
 """Learn per-string clear-sky power from archived SMA measurements."""
-from itertools import combinations
 import logging
 import os
 from pathlib import Path
@@ -34,7 +33,7 @@ from scipy.optimize import isotonic_regression
 from scipy.signal import find_peaks
 
 from beam_shade import (calibrated_gain, calibration_samples, confirmed_transmission, matched_minutes,
-                        stable_intervals, transmission_samples)
+                        roof_separation, stable_intervals, transmission_samples)
 from clear_report_projection import REPORTED_DAY_WEIGHT, stable_power_minutes
 from clear_reports import load_reports
 from data_sources import (CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json,
@@ -42,9 +41,9 @@ from data_sources import (CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, a
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
 from shade_settings import (PROFILE_VERSION, clear_report_directory, compatible_training_entries, profile_needs_training, read_profile,
                             shade_profile_path, training_signature, training_source_signatures)
-from solar_training_windows import covered_spans, direct_exposure, sunny_intervals
+from solar_training_windows import MEASURED_SUN_MIN_ELEVATION, covered_spans, direct_exposure, sunny_intervals
 from start_profile import support_grid, thermal_factor
-from terrain_horizon import normalise_horizon
+from terrain_horizon import direct_visibility, normalise_horizon
 from training_quality import inspect_history
 import station_weather
 
@@ -128,7 +127,7 @@ def apply_observations(weather, observations, sun):
     for key in ("temp", "wind"):
         combined[key] = measured[key].combine_first(weather[key])
     direct = measured.ghi.sub(measured.dhi).clip(lower=0)
-    zenith = np.cos(np.radians(sun["apparent_zenith"])).where(sun["elevation"] >= 5)
+    zenith = np.cos(np.radians(sun["apparent_zenith"])).where(sun.elevation.ge(MEASURED_SUN_MIN_ELEVATION))
     measured["dni"] = direct.div(zenith).clip(upper=1250)
     paired = measured[["ghi","dni","dhi"]].notna().all(axis=1)
     combined.loc[paired, ["ghi","dni","dhi"]] = measured.loc[paired, ["ghi","dni","dhi"]]
@@ -144,16 +143,6 @@ def normalized_power(values, sun, weather):
     return result
 
 
-def roof_separation(roofs):
-    pairs = []
-    limit = np.cos(np.radians(15))
-    for (first, a), (second, b) in combinations(roofs.items(), 2):
-        alignment = pvlib.irradiance.aoi_projection(a["tilt"], a["azimuth"], b["tilt"], b["azimuth"])
-        if alignment < limit:
-            pairs.append((first, second))
-    return pairs
-
-
 def independent_witnesses(available, pairs):
     witnesses = pd.DataFrame(False, index=available.index, columns=available.columns)
     for first, second in pairs:
@@ -165,7 +154,7 @@ def independent_witnesses(available, pairs):
 def training_windows(rows, weather_hourly, observations=None):
     sun = sun_data(rows.index)
     valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
-    daylight = sun["elevation"] >= 4
+    daylight = sun.elevation.ge(MEASURED_SUN_MIN_ELEVATION)
     local_days = rows.index.tz_convert(TZ).normalize()
 
     def sustained(windows):
@@ -184,10 +173,11 @@ def training_windows(rows, weather_hourly, observations=None):
     ratio = normalized[STRING_IDS].div(reference.where(reference.ge(reference.quantile(.95).mul(.12).clip(lower=25)))).where(valid)
     strong = ratio.ge(.86)
     roofs = {spec["id"]:spec["geometry"] for spec in MEASURED}
+    horizon = CFG.get("terrain_horizon")
     pairs = roof_separation(roofs)
     if pairs:
         # Co-oriented strings share weather and do not provide two votes.
-        illuminated = direct_exposure(sun, POSITION, roofs, terrain_horizon=CFG.get("terrain_horizon"))
+        illuminated = direct_exposure(sun, POSITION, roofs, terrain_horizon=horizon)
         illuminated = illuminated.reindex(columns=strong.columns, fill_value=False)
         strong_sun = strong & illuminated
         independent = (strong_sun & independent_witnesses(strong_sun, pairs)).any(axis=1)
@@ -195,6 +185,12 @@ def training_windows(rows, weather_hourly, observations=None):
         independent = pd.Series(False, index=rows.index)
     any_strong = strong.any(axis=1)
     very_strong = ratio.ge(.92).any(axis=1)
+    # A coarse interval can support consistent PV readings, but it cannot
+    # establish an individual shade edge or enter the fine beam fit.
+    coarse = sunny_intervals(observations, POSITION, minimum_minutes=16, maximum_minutes=30)
+    coarse_support = direct_exposure(sun, POSITION, roofs, coarse, span=2 * HALF_QUARTER,
+                                     terrain_horizon=horizon).reindex(columns=valid.columns, fill_value=False)
+    coarse_support &= ratio.ge(.92) & valid
     if weather_hourly is None:
         bright = daylight & (independent | very_strong)
         if observations is not None and not observations.empty:
@@ -205,7 +201,10 @@ def training_windows(rows, weather_hourly, observations=None):
             clear = relative.between(.76, 1.22) & (diffuse.le(.42) | (diffuse.isna() & independent))
             overcast = relative.lt(.60) | diffuse.ge(.80)
             bright = daylight & ~overcast & (bright | (clear & any_strong))
-        return valid.mul(bright & sustained(bright), axis=0), valid.mul(bright, axis=0)
+        selected = valid.mul(bright & sustained(bright), axis=0)
+        candidates = valid.mul(bright, axis=0)
+        coarse_confirmed = coarse_support & coarse_support.apply(sustained)
+        return selected | coarse_confirmed, candidates | coarse_confirmed
 
     # Refuse isolated power spikes. Regional weather corroborates the local
     # measurement where a single favorably oriented roof receives direct sun.
@@ -229,7 +228,10 @@ def training_windows(rows, weather_hourly, observations=None):
     # five-quarter support test did not pass. Actual minutes are checked below.
     candidate_weather = weather_clear | station_clear | (independent & (satellite | (weather["cloud_cover"] < 65)))
     candidates = snow_free & daylight & (~opaque_sky | station_clear) & candidate_weather
-    return valid.mul(supported & good, axis=0), valid.mul(candidates, axis=0)
+    coarse_support = coarse_support.mul(snow_free, axis=0)
+    coarse_confirmed = coarse_support & coarse_support.apply(sustained)
+    selected = valid.mul(supported & good, axis=0)
+    return selected | coarse_confirmed, valid.mul(candidates, axis=0) | coarse_confirmed
 
 
 def one_solar_view(roofs):
@@ -293,7 +295,7 @@ def clear_report_spans(reports, now):
     return spans
 
 
-def reported_training_selection(rows, history, spans, weather_hourly=None, thermal=None):
+def reported_training_selection(rows, history, spans, weather_hourly=None, thermal=None, *, measured_sun=None):
     """Admit user-confirmed quarters that still satisfy PV and terrain checks."""
     accepted = []
     for first, stop in spans.values():
@@ -303,7 +305,11 @@ def reported_training_selection(rows, history, spans, weather_hourly=None, therm
         section = history.quarters(section)
         roofs = {spec["id"]:spec["geometry"] for spec in MEASURED}
         sun = sun_data(section.index)
-        exposed = direct_exposure(sun, POSITION, roofs, terrain_horizon=CFG.get("terrain_horizon"))
+        horizon = CFG.get("terrain_horizon")
+        exposed = direct_exposure(sun, POSITION, roofs, terrain_horizon=horizon)
+        if measured_sun is not None:
+            exposed |= direct_exposure(sun, POSITION, roofs, measured_sun, span=2 * HALF_QUARTER,
+                                       terrain_horizon=horizon)
         valid = pd.DataFrame({spec["id"]:quality(section, spec) & section[spec["id"]].gt(0)
                               for spec in MEASURED}, index=section.index)
         if weather_hourly is not None and not weather_hourly.empty:
@@ -322,8 +328,10 @@ def recent_day_ready(first, stop, actuals, observations, thermal=None, *, use_ob
     if times.empty:
         return True
     sun = sun_data(times)
-    ideal = POSITION.get_clearsky(times, solar_position=sun)["ghi"]
-    times = times[sun.elevation.ge(8) & ideal.ge(110)]
+    daylight = sun.elevation.ge(MEASURED_SUN_MIN_ELEVATION)
+    if horizon := CFG.get("terrain_horizon"):
+        daylight &= direct_visibility(sun, horizon)
+    times = times[daylight]
     if times.empty:
         return True
     counts = [f"count_{spec['id']}" for spec in MEASURED]
@@ -397,7 +405,45 @@ def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=Fals
         yield load(window)
 
 
-def day_grid(samples, candidates=None):
+def measured_ceiling(curve, samples):
+    """Protect persistent measured shade from isolated high candidates."""
+    if samples.empty:
+        return curve
+    blocks = 5
+    bins = MINUTES // blocks
+    points = samples.assign(slot=samples["minute"] // blocks)
+    daily = points.groupby(["calendar_day", "date", "slot"]).watts.agg(["median", "size"])
+    daily = daily.loc[daily["size"].ge(3), "median"].reset_index()
+    if daily.empty:
+        return curve
+    result = curve.copy()
+    minute = np.arange(MINUTES)
+    centers = np.arange(bins) * blocks + blocks // 2
+    for day in range(CALENDAR_DAYS):
+        distance = (daily.calendar_day - day + CALENDAR_DAYS // 2) % CALENDAR_DAYS - CALENDAR_DAYS // 2
+        nearby = daily.loc[distance.abs().le(7)].assign(distance=distance)
+        if nearby.empty:
+            continue
+        grouped = nearby.groupby("slot")["median"]
+        counts = grouped.size().reindex(range(bins), fill_value=0)
+        exact = nearby.loc[nearby.distance.eq(0)].groupby("slot").size().reindex(range(bins), fill_value=0)
+        before = nearby.loc[nearby.distance.lt(0)].groupby("slot").size().reindex(range(bins), fill_value=0)
+        after = nearby.loc[nearby.distance.gt(0)].groupby("slot").size().reindex(range(bins), fill_value=0)
+        quartiles = grouped.quantile([.25, .75]).unstack().reindex(index=range(bins), columns=[.25, .75])
+        lower, upper = quartiles[.25].to_numpy(), quartiles[.75].to_numpy()
+        supported = (counts.ge(4) & ((before.gt(0) & after.gt(0)) | exact.ge(2))).to_numpy()
+        supported &= (upper - lower) <= np.maximum(65, upper * .32)
+        limits = upper + np.maximum(35, upper * .12)
+        at_centers = curve[day, centers]
+        excess = np.where(supported & (at_centers - limits >= np.maximum(65, at_centers * .18)),
+                          at_centers - limits, 0.)
+        persistent = np.convolve(excess > 0, np.ones(3, dtype=int), mode="same") >= 2
+        reduction = np.interp(minute, centers, np.where(persistent, excess, 0.), left=0, right=0)
+        result[day] = np.rint(np.maximum(0, curve[day]-reduction)).astype(np.int32)
+    return result
+
+
+def day_grid(samples, candidates=None, observed_sky=None):
     """Bracket each unmeasured day with measured days at the same solar minute."""
     matrix = np.full((CALENDAR_DAYS, MINUTES), np.nan)
     reduced = samples.groupby(["calendar_day","minute"])["watts"].median()
@@ -455,6 +501,12 @@ def day_grid(samples, candidates=None):
     observed_days, observed_slots = (reduced.index.get_level_values(level) for level in (0,1))
     observations[observed_days,observed_slots] = np.rint(reduced.to_numpy()).astype(np.int32)
     rounded, protected = interpolate_daylight(rounded,np.maximum(references,observations))
+    if observed_sky is not None:
+        limited = measured_ceiling(rounded, observed_sky)
+        if not reported.empty:
+            at_reports = tuple(reported.index.get_level_values(level) for level in (0,1))
+            limited[at_reports] = rounded[at_reports]
+        rounded = limited
     return rounded, days, raised, restored, protected
 
 
@@ -466,7 +518,8 @@ def supported_valleys(curve, reference):
     # Flag valleys that repeat in the plant's minute readings. Missing minutes
     # or sparse flanks are not enough to mark a position as recurring shade.
     reference_floor = grey_closing(reference,size=(1,35),mode="nearest")
-    valley = ((reference > 0) & (reference_floor-reference >= 70)
+    noise = np.clip(reference.max(axis=1, keepdims=True)*.01, 12, 45)
+    valley = ((reference > 0) & (reference_floor-reference >= noise)
               & (reference <= reference_floor*.92))
     valley = maximum_filter1d(valley,size=5,axis=1,mode="nearest")
     corrected = curve.copy()
@@ -586,11 +639,14 @@ def interpolate_daylight(curve, measurements):
     later = np.roll(smoothed,-5,axis=1)
     comparable = (~np.roll(missing,5,axis=1) & ~np.roll(missing,-5,axis=1))
     comparable[:,:7] = comparable[:,-7:] = False
-    cutoff = np.maximum(100,np.maximum(earlier,later)*.12)
+    # A true shadow at a small roof or a low sun angle can be well below 100 W.
+    # Require relative contrast and a watt margin above ordinary reading noise.
+    noise = np.clip(smoothed.max(axis=1, keepdims=True)*.01, 12, 45)
+    cutoff = np.maximum(noise,np.maximum(earlier,later)*.12)
     decline = maximum_filter1d(comparable & (earlier-later >= cutoff),size=5,axis=1)
     increase = maximum_filter1d(comparable & (later-earlier >= cutoff),size=5,axis=1)
     shoulders = grey_closing(smoothed,size=(1,35),mode="nearest")
-    local_low = ((smoothed>0) & (shoulders-smoothed >= np.maximum(100,shoulders*.12)))
+    local_low = ((smoothed>0) & (shoulders-smoothed >= np.maximum(noise,shoulders*.12)))
     filtered = median_filter(curve,size=(1,13),mode="nearest")
     result = curve.copy()
     kept = 0
@@ -806,6 +862,13 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             beam_intervals[basis] = observed.dropna(subset=["temp", "wind"]) if weather_hourly is None else observed
     if trustworthy is None:
         trustworthy = sunny_intervals(observations, POSITION)
+    independent_sun = (None if trustworthy.empty else direct_exposure(
+        sun_data(quarter.index), POSITION, roofs, trustworthy, span=2 * HALF_QUARTER,
+        terrain_horizon=CFG.get("terrain_horizon")))
+    verified_sky = (None if trustworthy.empty or twilight_valid is None else pd.Series(
+        covered_spans(quarter.index, trustworthy, 2 * HALF_QUARTER), index=quarter.index))
+    has_weather_context = ((weather_hourly is not None and weather_hourly["ghi"].gt(0).any())
+                           or (observations is not None and observations["ghi"].gt(0).any()))
     observed = beam_intervals.get("satellite", beam_intervals.get("station"))
     calibration = {}
     analysing_cached_months = False
@@ -886,20 +949,36 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             user_windows &= minutes[STRING_IDS].gt(0)
             gates |= user_windows
         keep = gates.any(axis=1) | offered.any(axis=1)
+        site_sunny = None
+        if verified_sky is not None:
+            site_sunny = twilight_valid.reindex(centers,fill_value=False).set_axis(minutes.index) & ~clouds
+            site_sunny = site_sunny.mul(verified_sky.reindex(centers, fill_value=False).set_axis(minutes.index), axis=0)
+            keep |= site_sunny.any(axis=1)
         minutes = minutes.loc[keep]
         if minutes.empty:
             continue
         sun = sun_data(minutes.index + HALF_MINUTE)
         days = calendar_days(sun.index)
+        observation_dates = sun.index.tz_convert(TZ).tz_localize(None).to_numpy(dtype="datetime64[D]")
         slots = np.floor(solar_minutes(sun)).astype(int)
         gates = gates.loc[minutes.index]
         offered = offered.loc[minutes.index]
         if user_windows is not None:
             user_windows = user_windows.loc[minutes.index]
+        kept_quarters = centers[keep.to_numpy()]
         if weather_hourly is not None:
             minutes = normalize_at(minutes, sun, user_windows)
         for scope in STRING_IDS:
             in_range = minutes[scope].between(0,1_000_000)
+            if site_sunny is not None:
+                seen = site_sunny[scope].reindex(minutes.index) & in_range
+                if user_windows is not None:
+                    seen &= ~user_windows[scope]
+                if seen.any():
+                    spool.append(("observed_sky", scope), pd.DataFrame({
+                        "calendar_day": days[seen], "date": observation_dates[seen.to_numpy()],
+                        "minute": slots[seen], "watts": minutes.loc[seen, scope].to_numpy(),
+                    }))
             offer = offered[scope] & in_range
             if offer.any():
                 spool.append(("candidates", scope), pd.DataFrame({
@@ -908,15 +987,20 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             valid = gates[scope] & in_range
             if not valid.any():
                 continue
-            dates = sun.index[valid.to_numpy()].tz_convert(TZ).date
+            dates = observation_dates[valid.to_numpy()]
             training_dates[scope].update(dates)
             fitted = pd.DataFrame({
-                "calendar_day": days[valid], "minute": slots[valid], "watts": minutes[scope][valid].to_numpy(),
+                "calendar_day": days[valid], "date": dates, "minute": slots[valid],
+                "watts": minutes[scope][valid].to_numpy(),
             })
+            fitted_quarters = kept_quarters[valid.to_numpy()]
+            if independent_sun is not None and scope in independent_sun:
+                fitted["irradiance_confirmed"] = independent_sun[scope].reindex(
+                    fitted_quarters, fill_value=False).to_numpy()
             if user_windows is not None:
                 used = user_windows.loc[valid, scope]
                 fitted["reported"] = used.to_numpy()
-                weighted_quarters[scope].update(centers[keep.to_numpy()][valid.to_numpy()][used.to_numpy()])
+                weighted_quarters[scope].update(fitted_quarters[used.to_numpy()])
             spool.append(("confirmed", scope), fitted)
     profile = {"published":pd.Timestamp.now(tz="UTC").isoformat(),
                "train_from":CFG["train_from"],"trained_until":quarter.index[-1].date().isoformat(),
@@ -956,8 +1040,9 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             continue
         dates = training_dates[scope]
         candidates = spool.combine(("candidates", scope))
-        matrix, measured_days, raised, restored, protected = day_grid(valid,candidates)
-        del candidates
+        observed_sky = spool.combine(("observed_sky", scope))
+        matrix, measured_days, raised, restored, protected = day_grid(valid, candidates, observed_sky)
+        del candidates, observed_sky
         applied_quarters.update(weighted_quarters[scope])
         profile["strings"][scope] = {
             "training_periods": scope_windows,"training_minutes":len(valid),
@@ -971,7 +1056,17 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             profile["strings"][scope]["clear_report_days"] = sorted({
                 stamp.tz_convert(TZ).date().isoformat() for stamp in weighted_quarters[scope]
             })
-        profile["strings"][scope]["tiles"]["coverage_pct"] = support_grid(valid).tolist()
+        tiles = profile["strings"][scope]["tiles"]
+        coverage = support_grid(valid)
+        if not has_weather_context:
+            # PV alone can teach a provisional shape, including persistent
+            # cloud effects that look like the strongest reading in a short record.
+            coverage = np.minimum(coverage, 60)
+            if "reported" in valid:
+                coverage = np.maximum(coverage, support_grid(valid.loc[valid["reported"]]))
+        tiles["coverage_pct"] = coverage.tolist()
+        if "irradiance_confirmed" in valid:
+            tiles["irradiance_coverage_pct"] = support_grid(valid.loc[valid["irradiance_confirmed"]]).tolist()
         profile["strings"][scope].update(beam_model)
         logging.info("%s: %s sonnige PV-Minuten an %s Tagen",scope,len(valid),len(dates))
         del valid, matrix
@@ -1184,7 +1279,7 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
                     logging.info("Temperatur und Schnee für Schönwettermeldung nicht verfügbar: %s", error)
                 else:
                     thermal = fresh_thermal if thermal is None else thermal.combine_first(fresh_thermal)
-            manual = reported_training_selection(all_rows, history, spans, met, thermal)
+            manual = reported_training_selection(all_rows, history, spans, met, thermal, measured_sun=trustworthy)
             report_windows = {scope: [int(stamp.timestamp()) for stamp in manual.index[manual[scope]]]
                               for scope in manual}
             report_outcome({

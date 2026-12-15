@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import PchipInterpolator
 
-from shade_settings import annual_day, compatible_training_entries
+from shade_settings import PROFILE_VERSION, annual_day, compatible_training_entries
 from beam_shade import transmission_at
 from terrain_horizon import direct_visibility
 from start_profile import MINUTES_PER_QUARTER, limit_inverter_power, physical_components, thermal_factor
@@ -145,6 +145,7 @@ def model_entries(config, profile):
     learned = compatible_training_entries(profile, config)
     return {source["id"]: {**learned.get(source["id"], {}),
                            "geometry": source.get("geometry"),
+                           "measured_clear_priority": profile.get("profile_version") == PROFILE_VERSION,
                            "temperature_normalized": profile.get("temperature_reference_c") == 25}
             for source in config["strings"] if source.get("geometry") or source["id"] in learned}
 
@@ -202,6 +203,13 @@ def terrain_baseline(values, diffuse, visible):
     return np.where(visible.to_numpy(), values, np.minimum(values, diffuse.to_numpy()))
 
 
+def blend_clear_power(learned, beam, diffuse, transmission, beam_weight, support, *, measured_priority):
+    """Use solar-position cells where confirmed watt measurements are sparse."""
+    clear_weight = beam_weight * (1 - support) if measured_priority else beam_weight
+    physical = beam.to_numpy() * transmission + diffuse.to_numpy()
+    return learned * (1 - clear_weight) + physical * clear_weight
+
+
 def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None, *, terrain_horizon=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
@@ -225,10 +233,11 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                                   clear_diffuse.get(scope), visible)
         cells = model.get("beam_transmission") if scope in roofs else None
         transmission, beam_weight = transmission_at(sun, cells)
+        measured_priority = model.get("measured_clear_priority", False)
         base = legacy
         if cells:
-            physical = clear_beam[scope].to_numpy()*transmission + clear_diffuse[scope].to_numpy()
-            base = legacy*(1-beam_weight) + physical*beam_weight
+            base = blend_clear_power(legacy, clear_beam[scope], clear_diffuse[scope], transmission, beam_weight,
+                                     weight, measured_priority=measured_priority)
         correction = (overrides or {}).get(scope)
         recurring = period_points((periods or {}).get(scope, []))
         twilight = model.get("tiles", {}).get("twilight_w")
@@ -246,8 +255,8 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                 if not cells:
                     return legacy_anchor
                 factor, verified = transmission_at(anchor_sun, cells)
-                actual = anchor_beam[scope].to_numpy()*factor + anchor_diffuse[scope].to_numpy()
-                return legacy_anchor*(1-verified) + actual*verified
+                return blend_clear_power(legacy_anchor, anchor_beam[scope], anchor_diffuse[scope], factor, verified,
+                                         support, measured_priority=measured_priority)
 
             def with_periods(anchor_sun):
                 return apply_overrides(anchor_sun, position, timezone, at_anchors(anchor_sun),

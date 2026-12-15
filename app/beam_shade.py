@@ -16,8 +16,11 @@
 # along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
 
 """Learn effective transmission of direct light from matched PV and weather data."""
+from itertools import combinations
+
 import numpy as np
 import pandas as pd
+from pvlib.irradiance import aoi_projection
 
 from start_profile import physical_components
 from terrain_horizon import direct_visibility
@@ -29,7 +32,8 @@ FIELDS = ["ghi", "dhi", "temp", "wind"]
 
 def stable_intervals(observations, position, *, archive=False):
     """Match consecutive station averages or consistently clear reanalysis hours."""
-    rows = observations.loc[observations.ghi.notna() & observations.dhi.notna(), FIELDS].copy()
+    unique = ~observations.index.duplicated(keep=False)
+    rows = observations.loc[unique & observations.ghi.notna() & observations.dhi.notna(), FIELDS].sort_index()
     if rows.empty:
         return rows.assign(dni=np.nan, duration=np.nan)
     sun = position.get_solarposition(rows.index)
@@ -51,7 +55,35 @@ def stable_intervals(observations, position, *, archive=False):
     if archive:
         clouds = observations.cloud_cover.reindex(rows.index).rolling(3, center=True).max()
         stable &= clouds.le(25) & index.between(.80, 1.12) & sun.elevation.ge(12)
-    return rows.assign(duration=duration).loc[stable & duration.notna()]
+        return rows.assign(duration=duration).loc[stable & duration.eq(60)]
+
+    if "source" in observations:
+        sources = observations.source.reindex(rows.index)
+        stable &= sources.eq(sources.shift()) & sources.eq(sources.shift(-1))
+    fine = duration.between(1, 15) & duration.mod(1).eq(0)
+    ordinary = rows.assign(duration=duration).loc[stable & fine]
+
+    # Keep direct-light evidence consistent with historical and nightly training.
+    # Import locally because the sunlight classifier uses matched_minutes().
+    from solar_training_windows import sunny_intervals
+
+    confirmed = sunny_intervals(observations, position)
+    measured = rows.loc[confirmed.index].assign(dni=confirmed.dni, duration=confirmed.duration)
+    return pd.concat([ordinary.loc[~ordinary.index.isin(measured.index)], measured]).sort_index()
+
+
+def roof_separation(roofs):
+    """Return pairs of module planes at least 15° apart."""
+    limit = np.cos(np.radians(15))
+    return [(first, second) for (first, a), (second, b) in combinations(roofs.items(), 2)
+            if aoi_projection(a["tilt"], a["azimuth"], b["tilt"], b["azimuth"]) < limit]
+
+
+def _distinct_directions(present, pairs):
+    distinct = pd.Series(False, index=present.index)
+    for first, second in pairs:
+        distinct |= present[first] & present[second]
+    return distinct
 
 
 def matched_minutes(times, intervals):
@@ -157,12 +189,14 @@ def transmission_samples(power, valid, sun, weather, intervals, labels, position
                           for scope, roof in roofs.items()})
     illuminated = direct.where(measured.notna()).groupby(labels).mean().ge(min_beam) & enough
     supports_station = mean.div(expected_mean.where(illuminated)).ge(.74).any(axis=1)
-    sibling_interval_ok = (illuminated.sum(axis=1).lt(2) | supports_station).reindex(labels).set_axis(sun.index)
-    # A short drop on several illuminated roofs is evidence of moving cloud.
+    pairs = roof_separation(roofs)
+    corroborated_interval = ~_distinct_directions(illuminated, pairs) | supports_station
+    sibling_interval_ok = corroborated_interval.reindex(labels, fill_value=False).set_axis(sun.index)
+    # Similar planes can share a local obstruction and count as one direction.
     residual = measured.div(expected.where(direct.ge(min_beam)))
     center = residual.rolling("5min", center=True, min_periods=3).median()
     dropped = residual.lt(center-.14)
-    shared = dropped.sum(axis=1).ge(2) & dropped.sum(axis=1).mul(2).ge(center.notna().sum(axis=1))
+    shared = _distinct_directions(dropped, pairs)
     peak = residual.gt(center+.16)
     enough_light = direct.ge(min_beam) & direct.ge(diffuse*.50)
     corroborated = sibling_interval_ok & ~shared
@@ -209,17 +243,23 @@ def transmission_at(sun, cells):
         return np.ones(len(sun)), np.zeros(len(sun))
     known, values = np.asarray(cells, dtype=int).T
     az = sun.azimuth.to_numpy() / DEGREES
-    el = (sun.elevation.to_numpy() / DEGREES).clip(0, 180)
+    elevation = sun.elevation.to_numpy()
+    el = (elevation / DEGREES).clip(0, 180)
     left = np.floor(az).astype(int)
     low = np.floor(el).astype(int)
     dx, dy = az-left, el-low
     contribution = np.zeros(len(sun))
     support = np.zeros(len(sun))
+    # Gradually reduce confidence toward the lowest verified observation angle.
+    from solar_training_windows import MEASURED_SUN_MIN_ELEVATION, MODELED_SUN_MIN_ELEVATION
+
+    fade = ((elevation - MEASURED_SUN_MIN_ELEVATION)
+            / (MODELED_SUN_MIN_ELEVATION - MEASURED_SUN_MIN_ELEVATION)).clip(0, 1)
     for ix, iy, weight in ((0, 0, (1-dx)*(1-dy)), (1, 0, dx*(1-dy)),
                            (0, 1, (1-dx)*dy), (1, 1, dx*dy)):
         cell = (low+iy)*AZIMUTH_CELLS + (left+ix) % AZIMUTH_CELLS
         index = np.searchsorted(known, cell).clip(max=len(known)-1)
-        used = weight * (known[index] == cell) * sun.elevation.ge(8).to_numpy()
+        used = weight * (known[index] == cell) * fade
         support += used
         contribution += used * values[index] / 1000
     return np.divide(contribution, support, out=np.ones_like(support), where=support>0), support

@@ -42,10 +42,10 @@ class ClearSky:
                              "azimuth": self.azimuth}, index=index)
 
     def get_clearsky(self, index, solar_position=None):
-        return pd.DataFrame({"ghi": 600., "dni": 800.}, index=index)
+        return pd.DataFrame({"ghi": 600., "dni": 800., "dhi": 85.77}, index=index)
 
 
-def select_readings(rows, position, plans, observations=None, reference=1000.):
+def select_readings(rows, position, plans, observations=None, reference=1000., archive=None):
     # Exercise the production selection with a fixed historical reference so
     # a measurement cannot corroborate the same fixture through the PV envelope.
     specs = [{"id": name, "geometry": {**roof, "kwp": 5.}} for name, roof in plans.items()]
@@ -53,7 +53,7 @@ def select_readings(rows, position, plans, observations=None, reference=1000.):
     with (patch.multiple(pv_model, STRINGS=specs, MEASURED=specs, STRING_IDS=list(plans),
                          POSITION=position, CFG={}, TZ="UTC"),
           patch.object(pv_model, "local_reference", return_value=history)):
-        return pv_model.training_selection(rows, None, observations)
+        return pv_model.training_selection(rows, archive, observations)
 
 
 class SunnyWindowTest(unittest.TestCase):
@@ -111,6 +111,64 @@ class SunnyWindowTest(unittest.TestCase):
         self.assertTrue(sunny_intervals(invalid, self.position).empty)
         self.assertTrue(sunny_intervals(weather[["ghi"]], self.position).empty)
         self.assertTrue(sunny_intervals(None, self.position).empty)
+
+    def test_sustained_low_sun_does_not_depend_on_the_horizontal_model(self):
+        position = ClearSky(elevation=7)
+        when = pd.date_range("2025-12-15T12:52:30Z", periods=10, freq="15min")
+        observed = pd.DataFrame({"ghi": 95., "dhi": 23., "temp": 10., "wind": 2., "duration": 15,
+                                 "source": "satellite"}, index=when)
+        observed.loc[when[5], "dhi"] = 83.
+        observed.loc[when[8], "ghi"] = 200.
+        windows = sunny_intervals(observed, position)
+        pd.testing.assert_index_equal(windows.index, when[[1, 2, 3]])
+        self.assertTrue(sunny_intervals(observed, ClearSky(elevation=3)).empty)
+
+        # Both genuine local shade and high output are useful in the same
+        # independently confirmed sun window. The opposite roof has no beam.
+        rows = pd.DataFrame({"east": 200., "count_east": 15, "west": 400., "count_west": 15}, index=when)
+        rows.loc[when[2], "east"] = 1400.
+        _, _, selected, candidates, _, _ = select_readings(rows, position, self.roofs, observed, reference=5000.)
+        pd.testing.assert_index_equal(selected.index[selected.east], windows.index)
+        pd.testing.assert_index_equal(candidates.index[candidates.east], windows.index)
+        self.assertFalse(selected.west.any())
+        sun = position.get_solarposition(when)
+        terrain = {"points": [[0, 0], [90, 8], [180, 0], [270, 0]]}
+        self.assertFalse(direct_exposure(sun, position, self.roofs, windows, terrain_horizon=terrain).east.any())
+
+    def test_coarse_sunlight_can_corroborate_only_a_sustained_existing_pv_signal(self):
+        position = ClearSky(elevation=7)
+        observed_times = pd.date_range("2025-12-25T12:15Z", periods=8, freq="30min")
+        observed = pd.DataFrame({"ghi": 95., "dhi": 23., "temp": 10., "wind": 2., "duration": 30,
+                                 "source": "satellite"}, index=observed_times)
+        when = pd.date_range("2025-12-25T12:07:30Z", periods=16, freq="15min")
+        pv = pd.DataFrame({"east": 200., "count_east": 15}, index=when)
+        pv.loc[when[4:8], "east"] = 1100.
+        pv.loc[when[10], "east"] = 1100.
+        archive = pd.DataFrame({"ghi": 70., "dhi": 50., "dni": 150., "temp": 10., "wind": 2.,
+                                "snow": 0., "cloud_cover": 25.}, index=when)
+        _, _, selected, candidates, _, fine = select_readings(pv, position, {"east": EAST}, observed, archive=archive)
+        self.assertTrue(fine.empty)
+        pd.testing.assert_index_equal(selected.index[selected.east], when[4:8])
+        self.assertFalse(selected.loc[when[10], "east"])
+        self.assertFalse(candidates.loc[when[10], "east"])
+        _, _, snowy, _, _, _ = select_readings(pv, position, {"east": EAST}, observed,
+                                               archive=archive.assign(snow=.02))
+        self.assertFalse(snowy.east.any())
+
+    def test_strong_stable_beam_can_confirm_a_shaded_roof_above_early_sun(self):
+        position = ClearSky(elevation=19)
+        when = pd.date_range("2026-07-12T05:07:30Z", periods=12, freq="15min")
+        observed = pd.DataFrame({"ghi": 300., "dhi": 90., "temp": 18., "wind": 1.,
+                                 "duration": 15, "source": "satellite"}, index=when)
+        observed.loc[when[5], "dhi"] = 275.
+        observed.loc[when[9:], ["ghi", "dhi"]] = (145., 50.)
+        pv = pd.DataFrame({"east": 350., "count_east": 15}, index=when)
+        modeled = pd.DataFrame({"ghi": 218., "dni": 800.}, index=when)
+        with patch.object(position, "get_clearsky", return_value=modeled):
+            _, _, accepted, _, _, _ = select_readings(pv, position, {"east": EAST}, observed, reference=2000.)
+        self.assertTrue(accepted.loc[when[2], "east"])
+        self.assertFalse(accepted.loc[when[5], "east"])
+        self.assertFalse(accepted.loc[when[10], "east"])
 
     def test_sibling_on_wrong_roof_cannot_corroborate_a_drop(self):
         sun = self.position.get_solarposition(self.morning[:1])

@@ -68,6 +68,59 @@ class DirectShadeTest(unittest.TestCase):
                                        labels, self.site, self.roofs, "UTC")["south"]
         self.assertEqual(len(samples), 20)
 
+    def test_stable_winter_beam_can_establish_shade_under_eight_degrees(self):
+        mid = pd.date_range("2025-12-25 13:45", periods=7, freq="10min", tz="UTC")
+        observed_sun = self.site.get_solarposition(mid)
+        cosine = np.cos(np.radians(observed_sun.apparent_zenith))
+        observed = pd.DataFrame({"ghi": 650 * cosine + 22, "dhi": 22., "temp": 2., "wind": 2.,
+                                 "duration": 10, "source": "observed"}, index=mid)
+        intervals = stable_intervals(observed, self.site)
+        self.assertIn(mid[4], intervals.index)
+        self.assertLess(float(observed_sun.elevation.iloc[4]), 8)
+        self.assertLess(float(observed.ghi.iloc[4]), 110)
+        high_diffuse = observed.assign(dhi=observed.ghi * .85)
+        self.assertTrue(stable_intervals(high_diffuse, self.site).empty)
+
+        times = pd.date_range("2025-12-25 14:20:30", periods=10, freq="min", tz="UTC")
+        labels = matched_minutes(times, intervals)
+        sun = self.site.get_solarposition(times)
+        weather = intervals.reindex(labels).set_axis(times)
+        beam, diffuse = physical_components(sun, self.site, self.roofs, weather)
+        power = beam * .30 + diffuse
+        samples = transmission_samples(power, power.notna(), sun, weather, intervals,
+                                       labels, self.site, self.roofs, "UTC")["south"]
+        self.assertEqual(len(samples), 10)
+        np.testing.assert_allclose(samples.transmission, .30)
+
+    def test_coarse_observed_averages_cannot_fit_minute_beam_cells(self):
+        mid = pd.date_range("2025-05-11 09:00", periods=5, freq="30min", tz="UTC")
+        observations = self.site.get_clearsky(mid).assign(temp=15., wind=2., duration=30, source="satellite")
+        self.assertTrue(stable_intervals(observations, self.site).empty)
+
+    def test_second_similar_roof_does_not_veto_recurring_common_shade(self):
+        roofs = {**self.roofs, "nearby": {"azimuth": 187, "tilt": 47, "kwp": 5}}
+        mid = pd.date_range("2025-05-11 09:55", periods=5, freq="h", tz="UTC")
+        archive = self.site.get_clearsky(mid).assign(temp=15., wind=2., cloud_cover=0.)
+        intervals = stable_intervals(archive, self.site, archive=True)
+        times = pd.date_range(mid[1] - pd.Timedelta(minutes=29.5), periods=60, freq="min")
+        labels = matched_minutes(times, intervals)
+        sun = self.site.get_solarposition(times)
+        weather = intervals.reindex(labels).set_axis(times)
+        beam, diffuse = physical_components(sun, self.site, roofs, weather)
+        power = beam*.35 + diffuse
+        samples = transmission_samples(power, power.notna(), sun, weather, intervals,
+                                       labels, self.site, roofs, "UTC")
+        for result in samples.values():
+            self.assertEqual(len(result), 60)
+            np.testing.assert_allclose(result.transmission, .35)
+
+    def test_beam_cells_fade_to_zero_confidence_at_lowest_sun_angle(self):
+        sun = pd.DataFrame({"azimuth": [210., 210., 210.], "elevation": [3.5, 6., 8.]})
+        cells = [[int(cell), 250] for cell in angle_cells(sun)]
+        factor, weight = transmission_at(sun, cells)
+        np.testing.assert_allclose(factor, [1., .25, .25])
+        np.testing.assert_allclose(weight, [0., .5, 1.])
+
     def test_held_out_day_and_diffuse_light(self):
         time = pd.DatetimeIndex(["2025-05-11T11:00:00Z"])
         sun = self.site.get_solarposition(time)
