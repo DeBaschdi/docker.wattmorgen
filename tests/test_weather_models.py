@@ -23,6 +23,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
 import pandas as pd
 
 import data_sources
@@ -37,7 +38,7 @@ from weather_benchmark import (SCHEMA, UNRANKED, archive_completed_days, expecte
                                ranking_points, ranking_tables, refresh, save_predictions, scores)
 from data_sources import STRINGS
 from weather_models import MODELS, catalog, weather_choices
-from weather_models import ilmeteo, kachelmann
+from weather_models import geosphere, ilmeteo, kachelmann
 from weather_models.paid_quota import PaidQuota
 from weather_schedule import plan_for
 
@@ -68,6 +69,35 @@ class WeatherModelTest(unittest.TestCase):
                 self.assertEqual(rows[key]["step"], model.step)
                 self.assertEqual(rows[key]["ensemble_step"], model.ensemble.step if model.ensemble else None)
                 self.assertGreater(rows[key]["horizon_hours"], 0)
+
+    def test_claef_irradiance_quantiles_preserve_horizontal_radiation(self):
+        now = pd.Timestamp("2026-03-15T10:00:00Z")
+        quarter_center = pd.Timedelta(minutes=7.5)
+        centers = pd.date_range(now + quarter_center, periods=2, freq="15min")
+        weather = pd.DataFrame({"weather_model": ["geosphere_claef_austria", "icon_d2"],
+                                "temp": [8., 9.], "wind": [2., 3.]}, index=centers)
+        values = {key: {"data": [value]} for key, value in zip(geosphere.FIELDS, (150., 300., 450.))}
+        response = {"reference_time": "2026-03-15T06:00:00Z", "timestamps": ["2026-03-15T11:00:00Z"],
+                    "features": [{"properties": {"parameters": values}}]}
+        zenith = 70.
+        sun = pd.DataFrame({"zenith": [zenith]}, index=centers[:1])
+        with (patch.object(data_sources, "get_json", return_value=response),
+              patch("pv_model.sun_data", return_value=sun) as sun_data):
+            samples, _, run = geosphere.radiation_quantiles(
+                {"latitude": 47.8, "longitude": 13.}, weather, now, now + pd.Timedelta(hours=1), 10)
+        self.assertEqual(run, pd.Timestamp(response["reference_time"]))
+        pd.testing.assert_index_equal(sun_data.call_args.args[0], centers[:1], check_names=False)
+        beam = []
+        for sample, expected_ghi in zip(samples, (150., 300., 450.), strict=True):
+            self.assertEqual(sample.index.tolist(), [now])
+            row = sample.iloc[0]
+            self.assertEqual(row.ghi, expected_ghi)
+            self.assertGreater(row.dni, 0.)
+            self.assertGreater(row.dhi, 0.)
+            self.assertAlmostEqual(row.dhi + row.dni * np.cos(np.deg2rad(zenith)), row.ghi)
+            beam.append(row.dni)
+        self.assertLess(beam[0], beam[1])
+        self.assertLess(beam[1], beam[2])
 
     def test_ifs_025_preserves_short_range_coverage_when_extended_request_times_out(self):
         import requests

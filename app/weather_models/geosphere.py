@@ -46,7 +46,7 @@ def radiation_quantiles(grid, weather, now, stop, percentile):
     samples = []
     for field in FIELDS:
         ghi = radiation[field].clip(lower=0).to_numpy()
-        parts = erbs(zenith, ghi, radiation.index + quarter / 2)
+        parts = erbs(ghi=ghi, zenith=zenith, datetime_or_doy=radiation.index + quarter / 2)
         samples.append(base.loc[radiation.index].assign(
             ghi=ghi, dni=parts["dni"].to_numpy(), dhi=parts["dhi"].to_numpy()))
     return samples, {"request": query, "response": response, "source": ENSEMBLE_POINT}, run
