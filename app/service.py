@@ -119,8 +119,10 @@ def save_daily(model, data, day, end, minutes, issued=None):
 
 def publish_clear(now, profile, climate_revision=0):
     stop = FORECAST["clear_days"]+1
-    for first in range(0,stop,14):
-        last = min(stop,first+14)
+    # Refresh the whole three-day comparison with the active profile. Keep
+    # yesterday in its own batch so a clock change cannot shift today's bins.
+    batches = [(-1, 0)] + [(first, min(stop, first + 14)) for first in range(0, stop, 14)]
+    for first, last in batches:
         start = day_boundaries(now,first)[0]
         end = day_boundaries(now,last-1)[1]
         index = pd.date_range(start,end,freq="15min",inclusive="left")

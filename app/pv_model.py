@@ -608,6 +608,64 @@ def reconcile_shape(curve, observed_sky, ordinary, kwp):
     return result
 
 
+def reconcile_calendar(curve, observed_sky, ordinary, kwp):
+    """Repair abrupt calendar-day changes that nearby sunny days contradict."""
+    fine = shape_observations(observed_sky.loc[observed_sky.fine]) if not observed_sky.empty else pd.DataFrame()
+    if "irradiance_confirmed" in ordinary:
+        ordinary = ordinary.loc[ordinary.irradiance_confirmed]
+    measured = shape_observations(ordinary) if "date" in ordinary else pd.DataFrame()
+    sources = [(frame.index.get_level_values("calendar_day").to_numpy(), frame.to_numpy(), minimum)
+               for frame, minimum in ((fine, 3), (measured, 5)) if not frame.empty]
+    if not sources:
+        return curve
+
+    result = curve.copy()
+    noise = max(15., 10 * kwp)
+    offsets = np.arange(1, 4)
+    centers = np.arange(2, MINUTES, 5)
+    minute = np.arange(MINUTES)
+    for day, current in enumerate(curve):
+        before = np.median(curve[(day-offsets) % CALENDAR_DAYS], axis=0)
+        after = np.median(curve[(day+offsets) % CALENDAR_DAYS], axis=0)
+        reference = (before+after)/2
+        delta = reference - current
+        # A shadow edge moving steadily through the year gives different
+        # readings on the two sides. Restrict changes to stable flanks.
+        stable = ((np.abs(before-after) <= np.maximum(noise, reference*.12)) &
+                  (current > noise) & (reference > 2*noise))
+        for direction in (-1, 1):
+            anomalous = stable & (direction*delta >= np.maximum(noise, reference*.08))
+            if not np.any(_sustained_bins(anomalous, 15)):
+                continue
+            votes = np.zeros(len(centers), dtype=bool)
+            protected = np.zeros_like(votes)
+            expected = reference[centers]
+            change = direction*delta[centers]
+            for dates, values, minimum in sources:
+                days = (dates-day+CALENDAR_DAYS//2) % CALENDAR_DAYS - CALENDAR_DAYS//2
+                close = np.abs(days) <= 14
+                if close.sum() < minimum:
+                    continue
+                samples, distance = values[close], days[close]
+                valid = np.isfinite(samples) & (samples > noise)
+                supporting = (valid & (direction*(samples-current[centers]) >= change*.5) &
+                              (np.abs(samples-expected) <= np.maximum(2*noise,expected*.22)))
+                exact = valid & (distance[:, None] == 0)
+                contrary = direction*(samples-current[centers]) <= change*.33
+                protected |= (exact & contrary).sum(axis=0) >= 2
+                votes |= ((supporting.sum(axis=0) >= minimum) &
+                          ((supporting & (distance[:, None] < 0)).any(axis=0)) &
+                          ((supporting & (distance[:, None] > 0)).any(axis=0)) &
+                          (supporting.sum(axis=0)*4 >= (valid & (distance[:, None] != 0)).sum(axis=0)*3))
+            supported = _sustained_bins(votes & ~protected & anomalous[centers], 3)
+            taper = np.interp(minute, centers, supported, left=0, right=0)
+            proportional = ((direction*delta-np.maximum(noise,reference*.04)) /
+                            np.maximum(noise,reference*.04)).clip(0,1)
+            weight = np.where(stable & (direction*delta > 0), taper * proportional, 0.)
+            result[day] = np.rint(result[day] + delta*weight).astype(np.int32)
+    return result
+
+
 def apply_clear_reports(curve, reported, ordinary, *, certainty=1.):
     """Blend a report into its local seasonal neighborhood."""
     if reported.empty:
@@ -698,7 +756,8 @@ def day_grid(samples, candidates=None, observed_sky=None, *, roof_kwp=None):
     if roof_kwp is not None and observed_sky is not None:
         rounded = reconcile_observations(rounded, observed_sky, roof_kwp, reported)
         ordinary = samples.loc[~samples.reported] if "reported" in samples else samples
-        shaped = reconcile_shape(rounded, observed_sky, ordinary, roof_kwp)
+        continuous = reconcile_calendar(rounded, observed_sky, ordinary, roof_kwp)
+        shaped = reconcile_shape(continuous, observed_sky, ordinary, roof_kwp)
         adjusted = np.count_nonzero(shaped != rounded)
         if adjusted:
             logging.info("Profilform: %d Minuten durch unabhängige Sonnentage abgeglichen", adjusted)

@@ -26,6 +26,7 @@ from pv_model import (
     MINUTES,
     cap_unconfirmed_peaks,
     interpolate_daylight,
+    reconcile_calendar,
     reconcile_observations,
     reconcile_shape,
     unsupported_peak_interiors,
@@ -185,6 +186,32 @@ class ShadowSmoothingTest(unittest.TestCase):
         incomplete = incomplete.loc[~incomplete.calendar_day.isin([163, 166]) | ~incomplete.minute.between(685, 714)]
         provisional = reconcile_shape(curve, incomplete, pd.DataFrame(), 6)
         self.assertEqual(provisional[160, 699], candidate[699])
+
+    def test_calendar_repair_preserves_recurring_and_moving_shadows(self):
+        curve = np.tile(self.baseline, (CALENDAR_DAYS, 1))
+        day = 0
+        curve[day, 660:790] -= 700
+        # A steep, seasonally moving shadow that straddles the year boundary.
+        for offset in range(-9, 10):
+            edge = 820+3*offset
+            curve[offset % CALENDAR_DAYS, edge:880] -= 950
+        rows = []
+        for offset in (-8, -5, -2, 1, 4, 7):
+            date = pd.Timestamp("2024-01-01") + pd.Timedelta(days=offset)
+            for minute in range(650, 860):
+                rows.append((offset % CALENDAR_DAYS, date, minute, curve[offset, minute], True))
+        observed = pd.DataFrame(rows, columns=["calendar_day", "date", "minute", "watts", "fine"])
+        result = reconcile_calendar(curve, observed, pd.DataFrame(), 6)
+        self.assertAlmostEqual(result[day, 720], self.baseline[720], delta=15)
+        np.testing.assert_array_equal(result[day, 810:840], curve[day, 810:840])
+
+        explicitly_repeated = pd.DataFrame([
+            (day, f"{year}-01-01", minute, curve[day, minute], True)
+            for year in (2024, 2025) for minute in range(650, 840)
+        ], columns=observed.columns).assign(date=lambda data: pd.to_datetime(data.date))
+        with_repeat = reconcile_calendar(curve, pd.concat([observed, explicitly_repeated]), pd.DataFrame(), 6)
+        self.assertEqual(with_repeat[day, 720], curve[day, 720])
+
 
 if __name__ == "__main__":
     unittest.main()

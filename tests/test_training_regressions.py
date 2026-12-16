@@ -34,7 +34,7 @@ from output_config import FORECAST_POWER, WEATHER
 from shade_profile import model_entries, power_curves, preview
 from shade_settings import (PROFILE_VERSION, compatible_training_entries, training_signature,
                             training_source_signatures)
-from start_profile import cap_inverter_quantiles, limit_inverter_power
+from start_profile import cap_inverter_quantiles, limit_inverter_power, physical_components
 
 
 class HistoricalTrainingTest(unittest.TestCase):
@@ -86,6 +86,33 @@ class HistoricalTrainingTest(unittest.TestCase):
         current = {**previous,"profile_version":PROFILE_VERSION}
         self.assertFalse(pv_model.profile_needs_training(current,self.original))
         self.assertFalse(pv_model.profile_needs_training(previous,{**self.original,"strings":[]}))
+
+    def test_confirmed_watts_shape_the_clear_curve_and_preserve_weather_beam_fit(self):
+        source = self.config["strings"][0]
+        scope, geometry = source["id"], source["geometry"]
+        config = {**self.config, "strings": [source]}
+        site = pvlib.location.Location(config["latitude"], config["longitude"], tz="UTC")
+        times = pd.DatetimeIndex(["2026-06-15T12:15:00Z"])
+        sun = site.get_solarposition(times)
+        weather = pd.DataFrame({"ghi": 140., "dni": 0., "dhi": 140., "temp": 18., "wind": 1.}, index=times)
+        entry = {"beam_transmission": [[0, 0]], "tiles": {"power_w": np.full((366, 1440), 750.),
+                                                          "coverage_pct": np.full((366, 96), 100)}}
+        profile = {"profile_version": PROFILE_VERSION, "training_signature": training_signature(config),
+                   "strings": {scope: entry}}
+        previous = {**profile, "profile_version": 11}
+        compatible = {**profile, "profile_version": 12}
+        with patch("shade_profile.transmission_at", return_value=(np.zeros(1), np.ones(1))):
+            clear, forecast, _, _ = power_curves(sun, model_entries(config, profile), site, "UTC", weather=weather)
+            old_clear, old_weather, _, _ = power_curves(sun, model_entries(config, previous), site, "UTC",
+                                                        weather=weather)
+            compatible_clear, _, _, _ = power_curves(sun, model_entries(config, compatible), site, "UTC",
+                                                    weather=weather)
+        _, diffuse = physical_components(sun, site, {scope: geometry}, weather)
+        self.assertAlmostEqual(clear.at[times[0], scope], 750.)
+        self.assertNotAlmostEqual(old_clear.at[times[0], scope], 750.)
+        pd.testing.assert_frame_equal(compatible_clear, clear)
+        self.assertAlmostEqual(forecast.at[times[0], scope], diffuse.at[times[0], scope])
+        pd.testing.assert_frame_equal(forecast, old_weather)
 
     def test_old_profile_matches_each_unchanged_measured_string(self):
         changed = self.config["strings"][0]
@@ -156,7 +183,8 @@ class InverterCapTest(unittest.TestCase):
         times = pd.DatetimeIndex([pd.Timestamp("2026-06-05T11:30Z")])
         sun = position.get_solarposition(times)
         weather = position.get_clearsky(times, solar_position=sun).assign(temp=20., wind=1.)
-        clear, forecast, _, _ = power_curves(sun, model_entries(config, {}), position, "UTC", overrides, weather)
+        clear, forecast, _, _ = power_curves(sun, model_entries(config, {}), position, "UTC", overrides, weather,
+                                              manual_context=(config, None))
         self.assertAlmostEqual(clear.iloc[0].sum(), 6000)
         self.assertAlmostEqual(forecast.iloc[0].sum(), 6000)
         self.assertAlmostEqual(
@@ -197,6 +225,38 @@ class InverterCapTest(unittest.TestCase):
 
 
 class LocalDayEnergyTest(unittest.TestCase):
+    def test_publish_clear_refreshes_yesterday_at_its_own_midnight(self):
+        zone = "Australia/Lord_Howe"
+        now = pd.Timestamp("2026-04-06T01:15Z")
+        profile = {"published": "current"}
+
+        def curves(grid, active_profile, *, clear):
+            self.assertIs(active_profile, profile)
+            self.assertTrue(clear)
+            power = pd.DataFrame({"roof": 1000.}, index=grid.index)
+            return power, power, power / 10, power * 0
+
+        with (patch.dict(service.FORECAST, clear_step=60, clear_days=1),
+              patch.object(service, "TZ", zone), patch.object(service, "STRING_IDS", ["roof"]),
+              patch.object(service, "prediction_curves", side_effect=curves),
+              patch.object(service, "write") as write):
+            yesterday, today = service.day_boundaries(now, -1)
+            tomorrow, stop = service.day_boundaries(now, 1)
+            service.publish_clear(now, profile)
+
+        rows = [point for call in write.call_args_list for point in call.args[0]
+                if point.tags["scope"] == "gesamt"]
+        daily = {point.timestamp: point.fields["kwh"] for point in rows if point.measurement == "clear_daily"}
+        self.assertEqual(daily, {int(yesterday.timestamp()): 24.5,
+                                 int(today.timestamp()): 24., int(tomorrow.timestamp()): 24.})
+        times = pd.to_datetime([point.timestamp for point in rows if point.measurement == "clear_power"],
+                               unit="s", utc=True)
+        expected = pd.date_range(yesterday, today, freq="h", inclusive="left").append(
+            pd.date_range(today, stop, freq="h", inclusive="left"))
+        pd.testing.assert_index_equal(times, expected)
+        self.assertEqual({point.measurement for point in rows}, {"clear_power", "clear_daily"})
+        self.assertTrue(all(call.args[1] == service.POLICY for call in write.call_args_list))
+
     def test_daily_output_prorates_a_lord_howe_transition_and_marks_gaps(self):
         zone = "Australia/Lord_Howe"
         with patch.object(service, "TZ", zone):
