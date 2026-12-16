@@ -419,13 +419,50 @@ def minute_measurements(start, end, progress=lambda *_: None, *, refresh_pv=Fals
         yield load(window)
 
 
+def newer_shade_slots(nearby, centers, floor):
+    """Find persistent changes backed by distinct sunny days in the latest season."""
+    measured = nearby.loc[nearby.fine_minutes.ge(3)]
+    latest = measured.season.max()
+    recent = measured.loc[measured.season.eq(latest)]
+    # Older, coarser irradiance can corroborate the previous level. Only
+    # fine evidence can set the new shape and the position of its edges.
+    older = nearby.loc[nearby.season.lt(latest)]
+    if recent.date.nunique() < 4 or older.date.nunique() < 4:
+        return []
+
+    def consensus(rows):
+        group = rows.groupby("slot")
+        center = group.watts.transform("median")
+        agreeing = rows.loc[rows.watts.sub(center).abs().le(np.maximum(floor, center*.15))]
+        agreeing = agreeing.groupby("slot")
+        summary = agreeing.agg(watts=("watts", "median"), exposure=("exposure", "median"),
+                               count=("date", "nunique"), before=("distance", "min"), after=("distance", "max"))
+        supported = summary["count"].ge(4) & summary["count"].ge(group.size().mul(.75))
+        return summary.loc[supported]
+
+    current = consensus(recent)
+    previous = consensus(older).reindex(current.index)
+    bracketed = current.before.lt(0) & current.after.gt(0)
+    difference = current.watts - previous.watts
+    exposure_change = current.exposure - previous.exposure
+    change_floor = np.maximum(2*floor, np.maximum(current.watts, previous.watts)*.18)
+    slots = np.arange(len(centers))
+    evolved = np.zeros(len(slots), dtype=bool)
+    for sign, shaded in ((-1, current), (1, previous)):
+        confirmed = (bracketed & difference.mul(sign).gt(change_floor)
+                     & exposure_change.mul(sign).ge(.15) & shaded.exposure.lt(.78))
+        evolved |= _sustained_bins(confirmed.reindex(slots, fill_value=False).to_numpy(), 4)
+    return slots[evolved]
+
+
 def reconcile_observations(curve, samples, kwp, reported):
     """Keep long discrepancies from surviving corroborated, irradiance-matched readings."""
     if samples.empty:
         return curve
-    points = samples.assign(slot=samples.minute // 5)
+    points = samples.assign(slot=samples.minute // 5, fine_minute=samples.minute.where(samples.fine))
     daily = points.groupby(["calendar_day", "date", "slot"]).agg(
         watts=("watts", "median"), count=("minute", "nunique"), fine=("fine", "max"),
+        fine_minutes=("fine_minute", "nunique"),
         exposure=("exposure", "median")).reset_index()
     daily = daily.loc[daily["count"].ge(3)].copy()
     daily["year"] = pd.to_datetime(daily.date).dt.year
@@ -440,23 +477,28 @@ def reconcile_observations(curve, samples, kwp, reported):
         if nearby.empty:
             continue
         nearby["distance"] = distance.loc[nearby.index]
-        # A persistent shift has to be present in two recent annual cycles.
-        # A single exceptional year cannot establish a changed obstruction.
-        latest = nearby.year.max()
-        recent = nearby.loc[nearby.year.ge(latest - 1) & nearby.fine]
-        older = nearby.loc[nearby.year.lt(latest - 1) & nearby.fine]
+        # December and January readings can belong to the same seasonal window.
+        nearby["season"] = nearby.year - (day + nearby.distance) // CALENDAR_DAYS
+        latest = nearby.season.max()
+        latest_slots = newer_shade_slots(nearby, centers, floor)
+        if len(latest_slots):
+            fine_days = nearby.fine_minutes.ge(3)
+            newest_fine = fine_days & nearby.season.eq(nearby.loc[fine_days, "season"].max())
+            nearby = nearby.loc[~nearby.slot.isin(latest_slots) | newest_fine]
+        recent = nearby.loc[nearby.season.ge(latest - 1) & nearby.fine]
+        older = nearby.loc[nearby.season.lt(latest - 1) & nearby.fine]
         if not recent.empty and not older.empty:
             recent_group = recent.groupby("slot")
             recent_center = recent_group.watts.median()
             old_center = older.groupby("slot").watts.median()
             changed = recent_center.sub(old_center).abs().gt(recent_center.mul(.23).clip(lower=2*floor))
-            changed &= recent_group.year.nunique().ge(2) & recent_group.size().ge(4)
+            changed &= recent_group.season.nunique().ge(2) & recent_group.size().ge(4)
             changed &= older.groupby("slot").size().ge(4)
-            latest_center = recent.loc[recent.year.eq(latest)].groupby("slot").watts.median()
-            previous_center = recent.loc[recent.year.eq(latest - 1)].groupby("slot").watts.median()
+            latest_center = recent.loc[recent.season.eq(latest)].groupby("slot").watts.median()
+            previous_center = recent.loc[recent.season.eq(latest - 1)].groupby("slot").watts.median()
             changed &= latest_center.sub(previous_center).abs().le(recent_center.mul(.18).clip(lower=floor))
             changed_slots = changed.index[changed.fillna(False)]
-            nearby = nearby.loc[~nearby.slot.isin(changed_slots) | nearby.year.ge(latest - 1)]
+            nearby = nearby.loc[~nearby.slot.isin(changed_slots) | nearby.season.ge(latest - 1)]
 
         grouped = nearby.groupby("slot").watts
         counts = grouped.size()
@@ -471,7 +513,7 @@ def reconcile_observations(curve, samples, kwp, reported):
         observed = accepted.groupby("slot")
         observed_count = observed.size()
         fine_count = observed.fine.sum()
-        years = observed.year.nunique()
+        years = observed.season.nunique()
         absolute_day = observed.distance.agg(["min", "max"])
         bracketed = absolute_day["min"].lt(0) & absolute_day["max"].gt(0)
         exact = accepted.loc[accepted.distance.eq(0)].groupby("slot").size()

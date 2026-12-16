@@ -159,6 +159,49 @@ class ShadowSmoothingTest(unittest.TestCase):
         uncertain = samples.loc[samples.date.dt.year < 2026]
         self.assertEqual(reconcile_observations(profile, uncertain, 5, reported)[102, 512], 500)
 
+    def test_four_fine_days_can_confirm_a_new_pattern_in_one_season(self):
+        older_days = pd.date_range("2025-04-10", periods=4, freq="2D")
+        recent_days = pd.date_range("2026-04-10", periods=4, freq="2D")
+        reported = pd.Series([900.], index=pd.MultiIndex.from_tuples([(102, 512)]))
+        for older_watts, newer_watts in ((1350, 420), (420, 1350)):
+            with self.subTest(older_watts=older_watts, newer_watts=newer_watts):
+                profile = np.full((CALENDAR_DAYS, MINUTES), older_watts, dtype=np.int32)
+                samples = pd.DataFrame([
+                    (calendar_day, date, minute, watts, True, watts / 1400)
+                    for dates, watts in ((older_days, older_watts), (recent_days, newer_watts))
+                    for calendar_day, date in zip((99, 101, 103, 105), dates)
+                    for minute in range(500, 530)
+                ], columns=["calendar_day", "date", "minute", "watts", "fine", "exposure"])
+                changed = reconcile_observations(profile, samples, 5, reported)
+                self.assertLess(abs(changed[102, 517] - newer_watts), abs(older_watts - newer_watts) / 2)
+                self.assertEqual(changed[102, 512], older_watts)
+                self.assertEqual(changed[102, 540], older_watts)
+                self.assertEqual(changed[130, 517], older_watts)
+
+                diminished = samples.copy()
+                diminished.loc[diminished.date.eq(recent_days[0]) & diminished.minute.mod(5).ne(0), "fine"] = False
+                self.assertEqual(reconcile_observations(profile, diminished, 5, reported)[102, 517], older_watts)
+                coarse_past = samples.copy()
+                coarse_past.loc[coarse_past.date.isin(older_days), "fine"] = False
+                np.testing.assert_array_equal(reconcile_observations(profile, coarse_past, 5, reported), changed)
+                no_shade_change = samples.assign(exposure=.94)
+                self.assertEqual(reconcile_observations(profile, no_shade_change, 5, reported)[102, 517], older_watts)
+                brief = samples.loc[samples.minute.lt(515)]
+                self.assertEqual(reconcile_observations(profile, brief, 5, reported)[102, 507], older_watts)
+
+    def test_fine_days_on_both_sides_of_new_year_are_one_season(self):
+        profile = np.full((CALENDAR_DAYS, MINUTES), 1350, dtype=np.int32)
+        dates = [("2024-12-29", 363), ("2024-12-31", 365), ("2025-01-02", 1), ("2025-01-04", 3),
+                 ("2025-12-29", 363), ("2025-12-31", 365), ("2026-01-02", 1), ("2026-01-04", 3)]
+        samples = pd.DataFrame([
+            (day, date, minute, watts, True, watts / 1400)
+            for index, (date, day) in enumerate(dates)
+            for watts in (1350 if index < 4 else 420,)
+            for minute in range(500, 530)
+        ], columns=["calendar_day", "date", "minute", "watts", "fine", "exposure"])
+        fit = reconcile_observations(profile, samples, 5, pd.Series(dtype=float))
+        self.assertLess(fit[0, 517], 750)
+
     def test_final_shape_removes_training_artifacts_and_preserves_measured_shade(self):
         minutes = np.arange(MINUTES)
         baseline = np.maximum(0, 3600 - (minutes-800)**2 / 70).astype(int)

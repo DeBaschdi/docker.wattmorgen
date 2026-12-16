@@ -23,7 +23,7 @@ import re
 
 from settings import ROOT, numeric
 
-PROFILE_VERSION = 16
+PROFILE_VERSION = 17
 
 
 def manual_shade_signature(config):
