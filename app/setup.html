@@ -419,47 +419,6 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <ul id="checks"></ul>
 </div>
 </section>
-<section class="card" id="clear-report" aria-labelledby="clear-report-title" hidden>
-<h2 id="clear-report-title">Schönwettertag melden</h2>
-<p class="muted">Wähle einen Tag, um die Auswirkung der Meldung auf dein Schattenprofil zu prüfen.</p>
-<p id="clear-report-period" class="muted note">Eine Meldung für heute reicht bis zur letzten vollständigen Viertelstunde und lässt sich später verlängern. Eine Meldung für gestern umfasst den ganzen Tag.</p>
-<div class="actions">
-<button type="button" data-clear-report="today" disabled>Heute prüfen</button>
-<button type="button" data-clear-report="yesterday" disabled>Gestern prüfen</button>
-</div>
-<p class="muted note" id="clear-report-feedback" role="status" tabindex="-1" hidden></p>
-<section id="clear-report-preview" aria-labelledby="clear-report-preview-title" hidden>
-<h3 id="clear-report-preview-title" tabindex="-1">Vergleich der Schattenprofile</h3>
-<p id="clear-report-preview-period" class="muted"></p>
-<p id="clear-report-preview-status" class="muted note" role="status"></p>
-<div id="clear-report-preview-result" hidden>
-<label class="field">PV-String<select id="clear-report-preview-scope"></select></label>
-<div id="clear-report-preview-frame" hidden>
-<canvas id="clear-report-preview-chart" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Vergleich der Profilkurven. Mit den Pfeiltasten Minuten auswählen." aria-describedby="clear-report-preview-key clear-report-preview-readings"></canvas>
-<div id="clear-report-preview-cursor" hidden></div>
-<div class="shade-key" id="clear-report-preview-key"><span>Bisheriges Schönwetterprofil</span><span>Profil mit Meldung (Vorschau)</span><span id="clear-report-preview-measured" hidden>Gemessene PV-Leistung</span></div>
-<div id="clear-report-preview-readings"></div>
-<p id="clear-report-preview-difference" class="muted note"></p>
-<p id="clear-report-preview-no-measured" class="muted note" hidden>Für diese Dachfläche sind keine Messwerte abrufbar.</p>
-</div>
-<div class="clear-report-notice" id="clear-report-preview-confirmation" hidden>
-<p class="muted note">Die Vorschau schätzt die Änderung aus dem aktiven Profil und den Messwerten. Nach dem Bestätigen berechnet das Training das Jahresprofil neu.</p>
-<p id="clear-report-effect" class="muted">Geeignete Messwerte aus der Meldung zählen dreifach gegenüber vergleichbaren historischen Messwerten. Ihr Einfluss auf benachbarte Tage nimmt innerhalb einer Woche ab. Falsche Meldungen können das Profil verfälschen.</p>
-<label class="check"><input type="checkbox" id="clear-report-confirm" aria-describedby="clear-report-effect clear-report-preview-period">
-<span>Ich bestätige, dass es am Anlagenstandort im gemeldeten Zeitraum keine nennenswerte Bewölkung gab und dass weder Schnee auf den Modulen noch andere Störungen die PV-Leistung beeinträchtigt haben.</span></label>
-</div>
-</div>
-<div class="actions">
-<button type="button" id="clear-report-approve" class="primary" hidden disabled>Meldung übernehmen</button>
-<button type="button" id="clear-report-retry-curve" hidden>Kurven erneut laden</button>
-<button type="button" id="clear-report-cancel">Vorschau verwerfen</button>
-</div>
-</section>
-<details class="advanced" id="clear-report-history" open hidden>
-<summary>Gemeldete Schönwettertage</summary>
-<ul id="clear-report-days" class="training-queue-days clear-report-days"></ul>
-</details>
-</section>
 <section class="card" id="training-station" hidden>
 <div class="settings-heading"><h2>Historisches Wetter fürs Training</h2><a class="doc-link" data-admin="weather-data-for-shade-training wetterdaten-fürs-schattentraining" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Für den Einstieg empfehlen wir Satellitenstrahlung am Anlagenstandort. Sie hilft, Wolken und Schatten am Dach auseinanderzuhalten, besonders bei einem oder zwei Strings oder ähnlich ausgerichteten Modulflächen.</p>
@@ -709,8 +668,9 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <a class="support-link" href="https://www.paypal.com/donate/?hosted_button_id=CZLBELZ8NE9L4" target="_blank" rel="noopener noreferrer">Über PayPal spenden</a>
 </footer>
 </section>
-<section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
-<div class="settings-heading"><h2>Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
+<div role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
+<section class="card" aria-labelledby="shade-manual-title">
+<div class="settings-heading"><h2 id="shade-manual-title">Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Wähle einen String und den Tag der Beobachtung. Deine Wattwerte erhalten beim Lernen mehr Gewicht. Die Korrektur wiederholt sich jedes Jahr und kann auch benachbarte Tage beeinflussen.</p>
 <div class="fields shade-fields">
 <label class="field">PV-String<select id="shade-scope"></select></label>
@@ -741,6 +701,47 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 <p id="shade-status" role="status"></p>
 <div class="actions"><button type="button" data-open-tab="tab-training">Zum Schattentraining</button></div>
 </section>
+<section class="card" id="clear-report" aria-labelledby="clear-report-title" hidden>
+<div class="settings-heading"><h2 id="clear-report-title">Schönwettertag melden</h2><a class="doc-link" data-admin="reporting-a-clear-day einen-schönwettertag-melden" target="_blank" rel="noopener">Anleitung</a></div>
+<p class="muted">Geeignete PV-Messwerte aus dem gemeldeten Zeitraum bekommen beim Training mehr Gewicht. Prüfe die Änderung am Profil in der Vorschau.</p>
+<p id="clear-report-period" class="muted note">Eine Meldung für heute reicht bis zur letzten vollständigen Viertelstunde und lässt sich später verlängern. Eine Meldung für gestern umfasst den ganzen Tag.</p>
+<div class="actions">
+<button type="button" data-clear-report="today" disabled>Heute prüfen</button>
+<button type="button" data-clear-report="yesterday" disabled>Gestern prüfen</button>
+</div>
+<p class="muted note" id="clear-report-feedback" role="status" tabindex="-1" hidden></p>
+<section id="clear-report-preview" aria-labelledby="clear-report-preview-title" hidden>
+<h3 id="clear-report-preview-title" tabindex="-1">Vergleich der Schattenprofile</h3>
+<p id="clear-report-preview-period" class="muted"></p>
+<p id="clear-report-preview-status" class="muted note" role="status"></p>
+<div id="clear-report-preview-result" hidden>
+<label class="field">PV-String<select id="clear-report-preview-scope"></select></label>
+<div id="clear-report-preview-frame" hidden>
+<canvas id="clear-report-preview-chart" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-label="Vergleich der Profilkurven. Mit den Pfeiltasten Minuten auswählen." aria-describedby="clear-report-preview-key clear-report-preview-readings"></canvas>
+<div id="clear-report-preview-cursor" hidden></div>
+<div class="shade-key" id="clear-report-preview-key"><span>Bisheriges Schönwetterprofil</span><span>Profil mit Meldung (Vorschau)</span><span id="clear-report-preview-measured" hidden>Gemessene PV-Leistung</span></div>
+<div id="clear-report-preview-readings"></div>
+<p id="clear-report-preview-difference" class="muted note"></p>
+<p id="clear-report-preview-no-measured" class="muted note" hidden>Für diese Dachfläche sind keine Messwerte abrufbar.</p>
+</div>
+<div class="clear-report-notice" id="clear-report-preview-confirmation" hidden>
+<p class="muted note">Die Vorschau schätzt die Änderung aus dem aktiven Profil und den Messwerten. Nach dem Bestätigen berechnet das Training das Jahresprofil neu.</p>
+<p id="clear-report-effect" class="muted">Geeignete Messwerte aus der Meldung zählen dreifach gegenüber vergleichbaren historischen Messwerten. Gibt es für denselben Kalendertag und dieselbe Sonnenzeit Meldungen aus mehreren Jahren, haben geeignete Messwerte aus dem jüngsten dieser Jahre Vorrang. Der Einfluss auf benachbarte Tage nimmt innerhalb einer Woche ab. Falsche Meldungen können das Profil verfälschen.</p>
+<label class="check"><input type="checkbox" id="clear-report-confirm" aria-describedby="clear-report-effect clear-report-preview-period">
+<span>Ich bestätige, dass es am Anlagenstandort im gemeldeten Zeitraum keine nennenswerte Bewölkung gab und dass weder Schnee auf den Modulen noch andere Störungen die PV-Leistung beeinträchtigt haben.</span></label>
+</div>
+<div class="actions">
+<button type="button" id="clear-report-approve" class="primary" hidden disabled>Meldung übernehmen</button>
+<button type="button" id="clear-report-retry-curve" hidden>Kurven erneut laden</button>
+<button type="button" id="clear-report-cancel">Vorschau verwerfen</button>
+</div>
+</section>
+<details class="advanced" id="clear-report-history" open hidden>
+<summary>Gemeldete Schönwettertage</summary>
+<ul id="clear-report-days" class="training-queue-days clear-report-days"></ul>
+</details>
+</section>
+</div>
 <section class="card" role="tabpanel" id="panel-debug" aria-labelledby="tab-debug" hidden>
 <div class="settings-heading"><h2>Debug-Protokoll</h2><a class="doc-link" data-admin="debug-log debug-protokoll" target="_blank" rel="noopener">Anleitung</a></div>
 <p class="muted note">Zeigt die Vorgänge rund um Datenabruf, Training, Prognose und Ausgabe. Die Aufbewahrungsdauer gilt für alle gespeicherten Einträge.</p>
@@ -2683,7 +2684,7 @@ const shadeAddPeriod=document.querySelector("#shade-add-period");
 const shadeMeasuredKey=document.querySelector("#shade-measured-key");
 const shadeMeasuredNote=document.querySelector("#shade-measured-note");
 let shadeCurve=[], shadeSelection={}, shadeReady=false, shadeDirty=false;
-let shadeMeasured=[], shadeMeasuredScopes=[], reportedShadeDay;
+let shadeMeasured=[], shadeMeasuredScopes=[];
 let shadeRevision=0, shadeTimer, shadeSaving=false;
 let shadePlot=null, shadeHoverIndex=null, retrainSubmitting=false, trainingState=null;
 const wattFormats = {
@@ -2975,24 +2976,17 @@ function initializeShade(data) {
 }
 function openReportedShade(day) {
   if (shadeSaving || (shadeDirty && !window.confirm(uiText("Ungespeicherte Korrekturen verwerfen?")))) return;
-  const tab=document.querySelector("#tab-shade");
-  reportedShadeDay=day;
-  openTab(tab,setupTabs,setupTabChanged);
-  tab.focus({preventScroll:true});
-  document.querySelector("#setup-tabs").scrollIntoView({block:"start"});
+  if (shadeMeasuredScopes.length && !shadeMeasuredScopes.includes(shadeScope.value)) shadeScope.value=shadeMeasuredScopes[0];
+  shadeDate.value=day;
+  shadeDirty=false;
+  selectShade();
+  shadeChart.focus({preventScroll:true});
+  shadeChart.scrollIntoView({block:"start"});
 }
 shadeScope.addEventListener("change",selectShade);
 shadeDate.addEventListener("change",selectShade);
 document.addEventListener("wattmorgen-tab-change",event=>{
   if (event.detail!=="tab-shade") return;
-  if (reportedShadeDay) {
-    if (shadeMeasuredScopes.length && !shadeMeasuredScopes.includes(shadeScope.value)) shadeScope.value=shadeMeasuredScopes[0];
-    shadeDate.value=reportedShadeDay;
-    reportedShadeDay=null;
-    shadeDirty=false;
-    selectShade();
-    return;
-  }
   if (!shadeReady) selectShade(); else drawShade();
 });
 new ResizeObserver(drawShade).observe(shadeChart);
