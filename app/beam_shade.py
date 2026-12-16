@@ -163,6 +163,79 @@ def calibrated_gain(samples):
     return {"gain": round(float(gain), 4), "days": int(supporting.date.nunique()), "intervals": len(supporting)}
 
 
+def diffuse_intervals(observations):
+    """Select contiguous, steady, measured sky intervals for diffuse calibration."""
+    rows = observations.loc[~observations.index.duplicated(keep=False)].sort_index()
+    steps = rows.index.to_series().diff().dt.total_seconds().div(60)
+    duration = rows.get("duration", steps)
+    stable = rows.dhi.between(45, 600) & rows.ghi.between(rows.dhi, 1250)
+    stable &= duration.between(1, 15) & duration.eq(steps) & duration.eq(steps.shift(-1))
+    if "source" in rows:
+        stable &= rows.source.eq(rows.source.shift()) & rows.source.eq(rows.source.shift(-1))
+    change = rows.dhi.diff().abs()
+    tolerance = (rows.dhi * .25).clip(lower=25)
+    return rows.assign(duration=duration).loc[stable & change.le(tolerance) & change.shift(-1).le(tolerance)]
+
+
+def diffuse_calibration_samples(power, valid, sun, weather, intervals, labels, position, roofs,
+                                timezone, *, terrain_horizon=None):
+    """Use roof intervals where only diffuse and reflected light can explain power."""
+    weather = weather.copy()
+    cosine = np.cos(np.radians(sun.apparent_zenith)).where(sun.elevation.ge(8))
+    weather["dni"] = weather.ghi.sub(weather.dhi).clip(lower=0).div(cosine).clip(upper=1250)
+    direct, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+    if terrain_horizon:
+        direct = direct.mul(direct_visibility(sun, terrain_horizon), axis=0)
+    thermal = weather[["temp", "wind"]].notna().all(axis=1)
+    overcast = weather.dhi.ge(weather.ghi * .85)
+    samples = {}
+    for scope, roof in roofs.items():
+        # A shaded string cannot tell us whether direct light existed.
+        eligible = (valid[scope] & thermal & sun.elevation.ge(8) & direct[scope].le(diffuse[scope]*.10)
+                    & diffuse[scope].ge(roof["kwp"]*35))
+        ratio = power[scope].div(diffuse[scope]).where(eligible)
+        ratio = ratio.where(ratio.between(.20, 1.35))
+        groups = ratio.groupby(labels)
+        quartiles = groups.quantile([.25, .50, .75]).unstack()
+        enough = groups.count().ge(intervals.duration.reindex(quartiles.index)*.8)
+        reliable = enough & quartiles[.75].sub(quartiles[.25]).le(.18)
+        medians = quartiles.loc[reliable, .50]
+        samples[scope] = pd.DataFrame({
+            "date": medians.index.tz_convert(timezone).date,
+            "overcast": overcast.groupby(labels).all().reindex(medians.index),
+            "ratio": medians,
+        })
+    return samples
+
+
+def calibrated_diffuse(samples):
+    """Fit separate diffuse gains where multiple days give consistent ratios."""
+    result = {}
+    for overcast, group in samples.groupby("overcast"):
+        days = group.groupby("date").ratio
+        valid = days.median().where(days.size().ge(3)).dropna()
+        if len(valid) < 6:
+            continue
+        center = valid.median()
+        agreement = valid.sub(center).abs().le(.14)
+        if agreement.sum() < max(6, len(valid)*.65):
+            continue
+        # Shrink a limited sample toward the physical diffuse term.
+        weight = min(.85, agreement.sum() / 15)
+        gain = 1 + weight*(float(valid[agreement].median()) - 1)
+        result["overcast" if overcast else "clear"] = round(float(np.clip(gain, .4, 1.18)), 4)
+    return result
+
+
+def diffuse_scale(calibration, weather=None, *, default=1.):
+    clear = calibration.get("clear", default)
+    if weather is None:
+        return clear
+    ratio = weather.dhi.div(weather.ghi.where(weather.ghi.gt(0))).fillna(0)
+    overcast = ((ratio - .45) / .40).clip(0, 1)
+    return clear + (calibration.get("overcast", default) - clear) * overcast
+
+
 def transmission_samples(power, valid, sun, weather, intervals, labels, position, roofs, timezone,
                          *, gains=None, trust_observation=None, terrain_horizon=None):
     """Check time-matched interval means and keep the original minute positions."""

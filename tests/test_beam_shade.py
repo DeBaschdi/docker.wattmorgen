@@ -23,9 +23,9 @@ import numpy as np
 import pandas as pd
 from pvlib.location import Location
 
-from beam_shade import (angle_cells, confirmed_transmission, matched_minutes,
+from beam_shade import (angle_cells, calibrated_diffuse, confirmed_transmission, matched_minutes,
                         stable_intervals, transmission_at, transmission_samples)
-from shade_profile import power_curves
+from shade_profile import blend_clear_power, power_curves
 from start_profile import physical_components
 
 
@@ -67,6 +67,44 @@ class DirectShadeTest(unittest.TestCase):
         samples = transmission_samples(power, valid, sun, weather, intervals,
                                        labels, self.site, self.roofs, "UTC")["south"]
         self.assertEqual(len(samples), 20)
+
+    def test_diffuse_fit_requires_repeated_days_and_keeps_sky_conditions_separate(self):
+        days = pd.date_range("2025-01-01", periods=12)
+        samples = pd.DataFrame([
+            (day, overcast, ratio)
+            for day in days
+            for overcast, ratio in ((False, .55), (True, .85))
+            for _ in range(3)
+        ], columns=["date", "overcast", "ratio"])
+        self.assertEqual(calibrated_diffuse(samples.loc[samples.date == days[0]]), {})
+        fitted = calibrated_diffuse(samples)
+        self.assertAlmostEqual(fitted["clear"], .64)
+        self.assertAlmostEqual(fitted["overcast"], .88)
+
+    def test_overcast_calibration_changes_diffuse_only_and_manual_keeps_priority(self):
+        times = pd.DatetimeIndex(["2025-05-11 12:00", "2025-05-11 12:15"], tz="UTC")
+        sun = self.site.get_solarposition(times)
+        weather = pd.DataFrame({"ghi": 200., "dhi": 200., "dni": 0., "temp": 20., "wind": 1.}, index=times)
+        roof = self.roofs["south"]
+        fit = {"south": {"geometry": roof, "diffuse_calibration": {"overcast": .7}}}
+        _, diffuse = physical_components(sun, self.site, self.roofs, weather)
+        clear, expected, _, _ = power_curves(sun, fit, self.site, "UTC", weather=weather)
+        np.testing.assert_allclose(expected.south, diffuse.south * .7)
+        manual = {"south": {"05-11": [{"time": "12:00", "w": 1234}]}}
+        corrected, _, _, _ = power_curves(sun, fit, self.site, "UTC", overrides=manual, weather=weather)
+        self.assertAlmostEqual(corrected.south.iat[0], 1234.)
+        plain, _, _, _ = power_curves(sun, {"south": {"geometry": roof}}, self.site, "UTC")
+        pd.testing.assert_frame_equal(clear, plain)
+
+    def test_confirmed_direct_shade_can_outweigh_an_inconsistent_watt_profile(self):
+        beam = pd.Series([800., 800.])
+        diffuse = pd.Series([300., 300.])
+        transmission = np.array([.25, .25])
+        support = np.ones(2)
+        clear = blend_clear_power(np.array([1400., 1400.]), beam, diffuse, transmission, support, support,
+                                  measured_priority=True, observed_cells=np.array([1., 0.]))
+        self.assertLess(clear[0], 900.)
+        self.assertEqual(clear[1], 1400.)
 
     def test_stable_winter_beam_can_establish_shade_under_eight_degrees(self):
         mid = pd.date_range("2025-12-25 13:45", periods=7, freq="10min", tz="UTC")

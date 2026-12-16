@@ -22,8 +22,8 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import PchipInterpolator
 
-from shade_settings import PROFILE_VERSION, annual_day, compatible_training_entries
-from beam_shade import transmission_at
+from shade_settings import annual_day, compatible_training_entries
+from beam_shade import diffuse_scale, transmission_at
 from terrain_horizon import direct_visibility
 from start_profile import MINUTES_PER_QUARTER, limit_inverter_power, physical_components, thermal_factor
 
@@ -143,9 +143,10 @@ def period_points(periods):
 
 def model_entries(config, profile):
     learned = compatible_training_entries(profile, config)
+    version = profile.get("profile_version", 0)
     return {source["id"]: {**learned.get(source["id"], {}),
                            "geometry": source.get("geometry"),
-                           "measured_clear_priority": profile.get("profile_version") == PROFILE_VERSION,
+                           "measured_clear_priority": isinstance(version, int) and version >= 12,
                            "temperature_normalized": profile.get("temperature_reference_c") == 25}
             for source in config["strings"] if source.get("geometry") or source["id"] in learned}
 
@@ -203,14 +204,37 @@ def terrain_baseline(values, diffuse, visible):
     return np.where(visible.to_numpy(), values, np.minimum(values, diffuse.to_numpy()))
 
 
-def blend_clear_power(learned, beam, diffuse, transmission, beam_weight, support, *, measured_priority):
+def blend_clear_power(learned, beam, diffuse, transmission, beam_weight, support, *, measured_priority,
+                      observed_cells=None, diffuse_calibrated=False):
     """Use solar-position cells where confirmed watt measurements are sparse."""
     clear_weight = beam_weight * (1 - support) if measured_priority else beam_weight
     physical = beam.to_numpy() * transmission + diffuse.to_numpy()
+    if observed_cells is not None:
+        # Repeated, measured beam attenuation can diagnose a disagreement
+        # that a count of learned watt samples alone cannot resolve.
+        upper = physical * 1.25
+        disagreement = ((learned - upper) / (physical + 30)).clip(0, .85)
+        clear_weight = np.maximum(clear_weight, observed_cells * (1 - transmission) * disagreement)
+    if diffuse_calibrated:
+        total = beam.to_numpy() + diffuse.to_numpy()
+        share = np.divide(beam, total, out=np.zeros_like(total), where=total > 0)
+        clear_weight = np.maximum(clear_weight, ((.20 - share) / .20).clip(0, .75))
     return learned * (1 - clear_weight) + physical * clear_weight
 
 
-def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None, *, terrain_horizon=None):
+def calibrated_diffuse_power(diffuse, models, weather=None):
+    for scope in diffuse:
+        model = models[scope]
+        if calibration := model.get("diffuse_calibration"):
+            generic = model.get("calibration", {}).get("gain", 1.)
+            if not isinstance(generic, (int, float)) or not .85 <= generic <= 1.15:
+                generic = 1.
+            diffuse[scope] *= diffuse_scale(calibration, weather, default=generic) / generic
+    return diffuse
+
+
+def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None, *, terrain_horizon=None,
+                 report_preview=None):
     """Return clear power, weather power and the two fractions of its basis."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
     for scope, roof in roofs.items():
@@ -218,26 +242,37 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         if isinstance(gain, (int, float)) and .85 <= gain <= 1.15:
             roofs[scope] = {**roof, "kwp": roof["kwp"] * gain}
     direct_clear, clear_diffuse = physical_components(sun, position, roofs, clip_inverter=False)
+    estimated_diffuse = calibrated_diffuse_power(clear_diffuse.copy(), models)
     visible = direct_visibility(sun, terrain_horizon) if terrain_horizon else None
     clear_beam = direct_clear.mul(visible, axis=0) if visible is not None else direct_clear
     calculated = clear_beam + clear_diffuse
     if weather is not None:
         direct_weather, diffuse = physical_components(sun, position, roofs, weather, clip_inverter=False)
+        measured_diffuse = calibrated_diffuse_power(diffuse.copy(), models, weather)
+        radiation_ratio = weather.dhi.div(weather.ghi.where(weather.ghi.gt(0))).fillna(0)
+        overcast = ((radiation_ratio - .85) / .12).clip(0, 1)
         beam = direct_weather.mul(visible, axis=0) if visible is not None else direct_weather
 
     clear, expected, learned, manual = {}, {}, {}, {}
     for scope, model in models.items():
         weight = learned_fraction(sun, model, position, timezone)
         roof_power = calculated.get(scope)
-        legacy = terrain_baseline(baseline(sun, model, position, timezone, roof_power, weight),
-                                  clear_diffuse.get(scope), visible)
+        watts = baseline(sun, model, position, timezone, roof_power, weight)
+        if report_preview is not None and scope in report_preview:
+            watts = watts + report_preview[scope] * np.maximum(weight, 1/3)
+        legacy = terrain_baseline(watts, clear_diffuse.get(scope), visible)
         cells = model.get("beam_transmission") if scope in roofs else None
+        independent_cells = set(model.get("observed_beam_cells", ()))
+        measured_cells = [(cell, value) for cell, value in (cells or ()) if cell in independent_cells]
         transmission, beam_weight = transmission_at(sun, cells)
         measured_priority = model.get("measured_clear_priority", False)
+        diffuse_calibrated = "clear" in model.get("diffuse_calibration", {})
         base = legacy
-        if cells:
-            base = blend_clear_power(legacy, clear_beam[scope], clear_diffuse[scope], transmission, beam_weight,
-                                     weight, measured_priority=measured_priority)
+        if cells or diffuse_calibrated:
+            observed_weight = transmission_at(sun, measured_cells)[1] if measured_cells else None
+            base = blend_clear_power(legacy, clear_beam[scope], estimated_diffuse[scope], transmission, beam_weight,
+                                     weight, measured_priority=measured_priority, observed_cells=observed_weight,
+                                     diffuse_calibrated=diffuse_calibrated)
         correction = (overrides or {}).get(scope)
         recurring = period_points((periods or {}).get(scope, []))
         twilight = model.get("tiles", {}).get("twilight_w")
@@ -245,6 +280,7 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         if correction or recurring:
             def at_anchors(anchor_sun):
                 anchor_beam, anchor_diffuse = physical_components(anchor_sun, position, roofs, clip_inverter=False)
+                anchor_estimated_diffuse = calibrated_diffuse_power(anchor_diffuse.copy(), models)
                 anchor_visible = direct_visibility(anchor_sun, terrain_horizon) if terrain_horizon else None
                 if anchor_visible is not None:
                     anchor_beam = anchor_beam.mul(anchor_visible, axis=0)
@@ -252,11 +288,13 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                 support = learned_fraction(anchor_sun, model, position, timezone)
                 legacy_anchor = terrain_baseline(baseline(anchor_sun, model, position, timezone, watts, support),
                                                  anchor_diffuse.get(scope), anchor_visible)
-                if not cells:
+                if not cells and not diffuse_calibrated:
                     return legacy_anchor
                 factor, verified = transmission_at(anchor_sun, cells)
-                return blend_clear_power(legacy_anchor, anchor_beam[scope], anchor_diffuse[scope], factor, verified,
-                                         support, measured_priority=measured_priority)
+                observed_weight = transmission_at(anchor_sun, measured_cells)[1] if measured_cells else None
+                return blend_clear_power(legacy_anchor, anchor_beam[scope], anchor_estimated_diffuse[scope], factor, verified,
+                                         support, measured_priority=measured_priority, observed_cells=observed_weight,
+                                         diffuse_calibrated=diffuse_calibrated)
 
             def with_periods(anchor_sun):
                 return apply_overrides(anchor_sun, position, timezone, at_anchors(anchor_sun),
@@ -277,6 +315,10 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
             if cells:
                 physical = beam[scope]*transmission + diffuse[scope]
                 estimate = estimate*(1-beam_weight) + physical*beam_weight
+            if "overcast" in model.get("diffuse_calibration", {}):
+                # The overcast fit is independent of the direct-light fit.
+                calibrated = beam[scope]*transmission + measured_diffuse[scope]
+                estimate = estimate*(1-overcast) + calibrated*overcast
             if changed.any():
                 # Explicit watt edits can correct a terrain estimate for an elevated roof.
                 manual_estimate = weather_power(pd.Series(value, index=sun.index), direct_clear[scope],

@@ -154,7 +154,7 @@ const english = {
   "Ausstehende Trainingsprüfungen": "Pending training checks",
   "Schönwettertag melden": "Report a sunny day",
   "Wähle einen Tag, um die Auswirkung der Meldung auf dein Schattenprofil zu prüfen.": "Select a day to see how the report would affect your shade profile.",
-  "Wattmorgen gewichtet geeignete PV-Messungen aus dem gemeldeten Zeitraum deutlich stärker. Falsche Meldungen können das gelernte Schattenprofil verfälschen.": "Wattmorgen gives substantially more weight to eligible PV readings from the reported period. An inaccurate report can distort the learned shade profile.",
+  "Geeignete Messwerte aus der Meldung zählen dreifach gegenüber vergleichbaren historischen Messwerten. Ihr Einfluss auf benachbarte Tage nimmt innerhalb einer Woche ab. Falsche Meldungen können das Profil verfälschen.": "Eligible readings from the report carry three times the weight of comparable historical readings. Their influence on nearby days fades within one week. Inaccurate reports can distort the profile.",
   "Eine Meldung für heute reicht bis zur letzten vollständigen Viertelstunde und lässt sich später verlängern. Eine Meldung für gestern umfasst den ganzen Tag.": "A report for today covers the time up to the last complete 15-minute interval. You can extend it later. A report for yesterday covers the whole day.",
   "Ich bestätige, dass es am Anlagenstandort im gemeldeten Zeitraum keine nennenswerte Bewölkung gab und dass weder Schnee auf den Modulen noch andere Störungen die PV-Leistung beeinträchtigt haben.": "I confirm that there was no significant cloud cover at the PV site during the reported period and that neither snow on the panels nor other disruptions affected PV output.",
   "Heute prüfen": "Preview today",

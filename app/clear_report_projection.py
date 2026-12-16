@@ -20,7 +20,8 @@ import numpy as np
 import pandas as pd
 
 
-REPORTED_DAY_WEIGHT = 2
+REPORTED_DAY_WEIGHT = 3
+REPORT_INFLUENCE_DAYS = 7
 HALF_WINDOW = 7
 
 

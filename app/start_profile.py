@@ -26,7 +26,7 @@ MINUTES_PER_QUARTER = 15
 CALENDAR_DAYS = 366
 
 
-def support_grid(samples):
+def support_grid(samples, *, radius=21):
     """Use separately covered observation dates to weigh each solar quarter."""
     by_slot = samples.assign(quarter=samples["minute"] // MINUTES_PER_QUARTER)
     counts = by_slot.groupby(["calendar_day", "date", "quarter"])["minute"].nunique()
@@ -36,8 +36,8 @@ def support_grid(samples):
     grid[days, quarters] = covered.to_numpy()
     # Three well-covered observations in the vicinity support the learned
     # profile. The tapered seasonal window and time filter soften boundaries.
-    days_away = np.arange(-21, 22)
-    seasonal = (1 - abs(days_away) / 22) ** 2
+    days_away = np.arange(-radius, radius+1)
+    seasonal = (1 - abs(days_away) / (radius+1)) ** 2
     coverage = convolve1d(grid, seasonal, axis=0, mode="wrap")
     coverage = np.clip(coverage / 3, 0, 1)
     return np.rint(convolve1d(coverage, [.15, .7, .15], axis=1, mode="nearest") * 100).astype(np.uint8)

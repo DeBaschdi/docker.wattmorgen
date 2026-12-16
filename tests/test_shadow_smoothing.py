@@ -19,12 +19,14 @@
 import unittest
 
 import numpy as np
+import pandas as pd
 
 from pv_model import (
     CALENDAR_DAYS,
     MINUTES,
     cap_unconfirmed_peaks,
     interpolate_daylight,
+    reconcile_observations,
     unsupported_peak_interiors,
 )
 
@@ -84,6 +86,76 @@ class ShadowSmoothingTest(unittest.TestCase):
         self.assertTrue(np.all(np.diff(corrected[165, 805:827]) <= 0))
         self.assertGreater(corrected[165, 814] - corrected[165, 815], 500)
 
+    def test_repeated_low_power_shadow_is_preserved_and_small_noise_is_removed(self):
+        clear = np.zeros(MINUTES, dtype=int)
+        clear[580:870] = 250
+        measurements = np.tile(clear, (CALENDAR_DAYS, 1))
+        measurements[:, 721:731] = 175
+        measurements[:, 775] = 244
+        fit, protected = interpolate_daylight(measurements, measurements)
+        self.assertGreater(protected, 0)
+        self.assertEqual(fit[349, 725], 175)
+        self.assertEqual(fit[349, 775], 250)
+
+    def test_many_sunny_days_protect_broad_shade_against_a_high_candidate(self):
+        profile = np.full((CALENDAR_DAYS, MINUTES), 1100, dtype=np.int32)
+        dates = [(150, "2024-05-30"), (151, "2025-05-31"), (155, "2025-06-04"),
+                 (156, "2026-06-05"), (156, "2024-06-05")]
+        samples = pd.DataFrame([
+            (day, date, minute, 1100 if number == 4 or minute >= 670 else 300 + number * 10)
+            for number, (day, date) in enumerate(dates) for minute in range(610, 700)
+        ], columns=["calendar_day", "date", "minute", "watts"]).assign(fine=True, exposure=.4)
+        reported = pd.Series(dtype=float)
+        fit = reconcile_observations(profile, samples, 5, reported)
+        self.assertLess(fit[153, 640], 520)
+        self.assertEqual(fit[153, 680], 1100)
+        self.assertEqual(fit[170, 640], 1100)
+        self.assertEqual(reconcile_observations(profile, samples[samples.calendar_day < 155], 5, reported)[153, 640],
+                         1100)
+
+    def test_independent_days_can_fix_both_directions_and_keep_reported_points(self):
+        profile = np.full((CALENDAR_DAYS, MINUTES), 1500, dtype=np.int32)
+        dates = pd.date_range("2025-08-01", periods=6, freq="D")
+        samples = pd.DataFrame([
+            (100 + i, day, minute, value, True)
+            for i, day in enumerate(dates)
+            for start, value in ((500, 300 if i < 5 else 1400), (600, 2400 if i < 5 else 1500))
+            for minute in range(start, start+30)
+        ], columns=["calendar_day", "date", "minute", "watts", "fine"]).assign(exposure=.4)
+        manual = pd.Series([1500], index=pd.MultiIndex.from_tuples([(102, 512)]))
+        fit = reconcile_observations(profile, samples, 5, manual)
+        self.assertLess(fit[102, 510], 600)
+        self.assertGreater(fit[102, 610], 2000)
+        self.assertEqual(fit[102, 512], 1500)
+        self.assertEqual(fit[102, 570], 1500)
+
+    def test_coarse_irradiance_can_only_support_sustained_lowering(self):
+        profile = np.full((CALENDAR_DAYS, MINUTES), 1200, dtype=np.int32)
+        dates = pd.date_range("2025-08-01", periods=6, freq="D")
+        samples = pd.DataFrame([
+            (100+i, day, minute, value, i in (0, 5))
+            for i, day in enumerate(dates)
+            for start, length, value in ((500, 40, 350), (600, 10, 350), (700, 40, 2300))
+            for minute in range(start, start+length)
+        ], columns=["calendar_day", "date", "minute", "watts", "fine"]).assign(exposure=.4)
+        fit = reconcile_observations(profile, samples, 4, pd.Series(dtype=float))
+        self.assertLess(fit[102, 520], 600)
+        self.assertEqual(fit[102, 605], 1200)
+        self.assertEqual(fit[102, 720], 1200)
+
+    def test_recent_pattern_requires_agreement_in_two_years(self):
+        profile = np.full((CALENDAR_DAYS, MINUTES), 500, dtype=np.int32)
+        samples = pd.DataFrame([
+            (day, pd.Timestamp(year, 7, index+1), minute, watts, True, .95)
+            for year, watts in ((2023, 400), (2024, 400), (2025, 1200), (2026, 1250))
+            for index, day in enumerate((101, 103))
+            for minute in range(500, 530)
+        ], columns=["calendar_day", "date", "minute", "watts", "fine", "exposure"])
+        reported = pd.Series(dtype=float)
+        fit = reconcile_observations(profile, samples, 5, reported)
+        self.assertGreater(fit[102, 512], 980)
+        uncertain = samples.loc[samples.date.dt.year < 2026]
+        self.assertEqual(reconcile_observations(profile, uncertain, 5, reported)[102, 512], 500)
 
 if __name__ == "__main__":
     unittest.main()

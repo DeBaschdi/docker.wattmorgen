@@ -91,24 +91,22 @@ class ClearReportTest(unittest.TestCase):
 
     def test_projection_reads_only_reported_day_and_leaves_clipping_and_future_untouched(self):
         source = {"id":"south", "db":"solar", "measurement":"inverter", "field":"Watts", "unit":"W",
-                  "geometry":{"kwp":5., "tilt":40, "azimuth":180}, "inverter_limit_w":3000,
+                  "geometry":{"kwp":3., "tilt":40, "azimuth":180}, "inverter_limit_w":3000,
                   "ac_measurement":"feed", "ac_field":"ac"}
         config = {**CONFIG, "latitude":52.5, "longitude":13.4, "elevation_m":36,
                   "influx":{"url":"http://unit.test"}, "strings":[source]}
         start = int(datetime(2026, 6, 15, 10, tzinfo=UTC).timestamp())
         through = "2026-06-15T11:00:00+00:00"
-        baseline = [["12:00", 600., 600., 100., 0.]] * 1440
         minutes = {"values":[[start + 60 * i, 1200.] for i in range(60)]}
         quarters = {"values":[[start, 1000.], [start + 900, 2999.],
                               [start + 1800, 1000.], [start + 2700, 1000.]]}
-        with (patch("shade_profile.preview", return_value=baseline),
-              patch("settings.influx_query", side_effect=[[minutes], [quarters]]) as query):
+        with patch("settings.influx_query", side_effect=[[minutes], [quarters]]) as query:
             output = report_projection(config, source, {}, date(2026, 6, 15), through)
         self.assertEqual(output["quarters"], 3)
-        self.assertGreater(output["curve"][728][2], 700)
-        self.assertEqual(output["curve"][741][2], 600)
+        self.assertLess(output["curve"][728][2], output["curve"][728][1])
+        self.assertEqual(output["curve"][741][2], output["curve"][741][1])
         self.assertEqual(output["measured"][741], 1200)
-        self.assertEqual(output["curve"][787][2], 600)
+        self.assertEqual(output["curve"][787][2], output["curve"][787][1])
         self.assertIsNone(output["measured"][787])
         for call in query.call_args_list:
             self.assertIn(f"time < {start + 3600}s", call.args[1])

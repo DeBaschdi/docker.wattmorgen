@@ -107,19 +107,19 @@ def measured_preview(config, source, day, through):
 
 def report_projection(config, source, profile, day, through):
     """Estimate the local shape adjustment using only this date's PV measurements."""
+    import numpy as np
     import pandas as pd
     import pvlib
 
     from clear_report_projection import project_clear_report
     from settings import influx_query, quoted
-    from shade_profile import learned_fraction, learned_power, model_entries, preview, preview_times, transmission_at
+    from shade_profile import learned_power, model_entries, power_curves, preview_times
     from solar_training_windows import direct_exposure
     from start_profile import thermal_factor
     from training_quality import QUARTER_LIMIT
 
     zone = config["timezone"]
     times = preview_times(day, zone)
-    curve = preview(profile, config, source["id"], day, [])
     measured = measured_preview(config, source, day, through)
     rating = source["geometry"]["kwp"] * 1000
     power = pd.Series(measured, index=times, dtype=float)
@@ -142,30 +142,27 @@ def report_projection(config, source, profile, day, through):
     exposed = direct_exposure(sun, position, {source["id"]:source["geometry"]},
                               terrain_horizon=config.get("terrain_horizon"))
     valid &= exposed[source["id"]].to_numpy()
-    before = [row[1] for row in curve]
-    model = model_entries(config, profile)[source["id"]]
+    scope = source["id"]
+    models = model_entries(config, profile)
+    model = models[scope]
     tiles = model.get("tiles", {})
-    # A report changes the learned minute grid. Keep the existing direct-light
-    # transmission model in the estimate, just as the report leaves it intact.
-    # One new day's readings can contribute up to one third of full support.
     grid_sun = position.get_solarposition(times)
+    terrain = config.get("terrain_horizon")
+    before, _, _, _ = power_curves(grid_sun, models, position, zone, terrain_horizon=terrain)
+    before = before[scope].clip(lower=0, upper=source.get("inverter_limit_w"))
+    reference = before.to_numpy()
     if "power_w" in tiles:
-        import numpy as np
-
         reference = learned_power(grid_sun, np.asarray(tiles["power_w"]), position, zone, tiles.get("twilight_w"))
         if model.get("temperature_normalized"):
             radiation = position.get_clearsky(times, solar_position=grid_sun)
             reference = reference * thermal_factor(grid_sun, model["geometry"], radiation, 20, 1).to_numpy()
-        weight = learned_fraction(grid_sun, model, position, zone)
-    else:
-        reference = before
-        weight = 1 / 3
-    _, beam_weight = transmission_at(grid_sun, model.get("beam_transmission"))
     adjusted, used = project_clear_report(reference, measured, valid.to_numpy())
-    after = pd.Series(before) + (pd.Series(adjusted) - reference) * weight * (1 - beam_weight)
-    after = after.clip(lower=0, upper=source.get("inverter_limit_w")).round(1)
+    after, _, _, _ = power_curves(grid_sun, models, position, zone, terrain_horizon=terrain,
+                                  report_preview={scope: np.asarray(adjusted) - reference})
+    after = after[scope].clip(lower=0, upper=source.get("inverter_limit_w")).round(1)
+    labels = times.tz_convert(zone).strftime("%H:%M")
     return {
-        "curve": [[row[0], row[1], value] for row, value in zip(curve, after)],
+        "curve": [[label, old, new] for label, old, new in zip(labels, before.round(1), after)],
         "measured": measured,
         "quarters": len(quarter[used].unique()),
     }
