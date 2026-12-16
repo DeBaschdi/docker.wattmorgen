@@ -163,7 +163,7 @@ class SunnyWindowTest(unittest.TestCase):
         observed.loc[when[5], "dhi"] = 275.
         observed.loc[when[9:], ["ghi", "dhi"]] = (145., 50.)
         pv = pd.DataFrame({"east": 350., "count_east": 15}, index=when)
-        modeled = pd.DataFrame({"ghi": 218., "dni": 800.}, index=when)
+        modeled = pd.DataFrame({"ghi": 218., "dni": 800., "dhi": 35.}, index=when)
         with patch.object(position, "get_clearsky", return_value=modeled):
             _, _, accepted, _, _, _ = select_readings(pv, position, {"east": EAST}, observed, reference=2000.)
         self.assertTrue(accepted.loc[when[2], "east"])

@@ -23,8 +23,8 @@ import pandas as pd
 from scipy.interpolate import PchipInterpolator
 
 from shade_settings import annual_day, compatible_training_entries, site_directory
-from beam_shade import diffuse_scale, transmission_at
-from terrain_horizon import direct_visibility
+from beam_shade import diffuse_scale, guard_attenuation_islands, transmission_at
+from terrain_horizon import crossing_minutes, direct_visibility
 from climate_reference import local_weather
 from clear_report_projection import REPORT_INFLUENCE_DAYS, report_adjustment, report_taper
 from manual_shade import exact_anchors, nearest_anchors, recorded_watts
@@ -258,6 +258,25 @@ def terrain_baseline(values, diffuse, visible):
     return np.where(visible.to_numpy(), values, np.minimum(values, diffuse.to_numpy()))
 
 
+def beam_projection(sun, model, position, timezone, cells, observed_cells, coverage, horizon):
+    factor, weight = transmission_at(sun, cells)
+    observed = transmission_at(sun, observed_cells)[1] if observed_cells else None
+    tiles = model.get("tiles", {})
+    if observed is not None and model.get("measured_clear_priority") and {"power_w", "coverage_pct"}.issubset(tiles):
+        watts = None
+
+        def watt_reference(sample_sun):
+            nonlocal watts
+            if watts is None:
+                watts = np.asarray(tiles["power_w"])
+            measured = learned_power(sample_sun, watts, position, timezone, tiles.get("twilight_w"))
+            return measured, learned_fraction(sample_sun, model, position, timezone)
+
+        factor = guard_attenuation_islands(sun, position, horizon, cells, factor, weight, observed,
+                                           coverage, watt_reference)
+    return factor, weight, observed
+
+
 def blend_clear_power(learned, beam, diffuse, transmission, beam_weight, support, *, measured_priority,
                       observed_cells=None, diffuse_calibrated=False):
     """Use solar-position cells where confirmed watt measurements are sparse."""
@@ -292,8 +311,8 @@ def calibrated_diffuse_power(diffuse, models, weather=None):
 
 
 def power_curves(sun, models, position, timezone, overrides=None, weather=None, periods=None, *, terrain_horizon=None,
-                 report_preview=None, climate=None, manual_context=None):
-    """Return clear power, weather power and the two fractions of its basis."""
+                 report_preview=None, climate=None, manual_context=None, clear_interval_minutes=1):
+    """Return clear power, weather power and source fractions at the given interval centres."""
     roofs = {scope: model["geometry"] for scope, model in models.items() if model.get("geometry")}
     for scope, roof in roofs.items():
         gain = models[scope].get("calibration", {}).get("gain", 1.)
@@ -327,12 +346,12 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
         cells = model.get("beam_transmission") if scope in roofs else None
         independent_cells = set(model.get("observed_beam_cells", ()))
         measured_cells = [(cell, value) for cell, value in (cells or ()) if cell in independent_cells]
-        transmission, beam_weight = transmission_at(sun, cells)
+        transmission, beam_weight, observed_weight = beam_projection(
+            sun, model, position, timezone, cells, measured_cells, weight, terrain_horizon)
         measured_priority = model.get("measured_clear_priority", False)
         diffuse_calibrated = "clear" in model.get("diffuse_calibration", {})
         base = legacy
         if cells or diffuse_calibrated:
-            observed_weight = transmission_at(sun, measured_cells)[1] if measured_cells else None
             base = blend_clear_power(legacy, clear_beam[scope], estimated_diffuse[scope], transmission, beam_weight,
                                      weight, measured_priority=measured_priority, observed_cells=observed_weight,
                                      diffuse_calibrated=diffuse_calibrated)
@@ -382,8 +401,8 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                                                  anchor_diffuse.get(scope), anchor_visible)
                 if not cells and not diffuse_calibrated:
                     return legacy_anchor
-                factor, verified = transmission_at(anchor_sun, cells)
-                observed_weight = transmission_at(anchor_sun, measured_cells)[1] if measured_cells else None
+                factor, verified, observed_weight = beam_projection(
+                    anchor_sun, model, position, timezone, cells, measured_cells, support, terrain_horizon)
                 return blend_clear_power(legacy_anchor, anchor_beam[scope], anchor_estimated_diffuse[scope], factor, verified,
                                          support, measured_priority=measured_priority, observed_cells=observed_weight,
                                          diffuse_calibrated=diffuse_calibrated)
@@ -421,11 +440,23 @@ def power_curves(sun, models, position, timezone, overrides=None, weather=None, 
                 estimate = estimate.where(~changed, manual_estimate)
             expected[scope] = estimate
     clear = limit_inverter_power(pd.DataFrame(clear, index=sun.index), roofs)
+    learned = pd.DataFrame(learned, index=sun.index)
+    manual = pd.DataFrame(manual, index=sun.index)
     if weather is not None:
         expected = limit_inverter_power(pd.DataFrame(expected, index=sun.index), roofs)
     else:
+        if terrain_horizon and clear_interval_minutes > 1 and report_preview is None and not sun.empty:
+            rows, sub_sun = crossing_minutes(sun.index, clear_interval_minutes, position, terrain_horizon)
+            if len(rows):
+                sub_clear, _, sub_learned, sub_manual = power_curves(
+                    sub_sun, models, position, timezone, overrides, periods=periods, terrain_horizon=terrain_horizon,
+                    climate=climate, manual_context=manual_context)
+                for frame, samples in ((clear, sub_clear), (learned, sub_learned), (manual, sub_manual)):
+                    # Calculate power and its source fractions over the same minutes.
+                    frame.iloc[rows] = samples.to_numpy().reshape(
+                        len(rows), clear_interval_minutes, frame.shape[1]).mean(axis=1)
         expected = clear
-    return clear, expected, pd.DataFrame(learned, index=sun.index), pd.DataFrame(manual, index=sun.index)
+    return clear, expected, learned, manual
 
 
 def preview_times(day, timezone):

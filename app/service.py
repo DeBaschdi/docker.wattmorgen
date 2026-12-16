@@ -127,7 +127,7 @@ def publish_clear(now, profile, climate_revision=0):
         end = day_boundaries(now,last-1)[1]
         index = pd.date_range(start,end,freq="15min",inclusive="left")
         clear, _, learned, manual = prediction_curves(
-            pd.DataFrame(index=index+pd.Timedelta(minutes=7.5)), profile, clear=True)
+            pd.DataFrame(index=index+pd.Timedelta(minutes=7.5)), profile, clear=True, clear_interval_minutes=15)
         volume = with_total(clear).set_axis(index)
         rule = f'{FORECAST["clear_step"]}min'
         display = volume.resample(rule,origin=start).mean()

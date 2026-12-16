@@ -134,7 +134,19 @@ def _describe(reason, scopes, index, timezone):
     )
 
 
-def inspect_history(rows, specs, timezone):
+def _projection_faults(values, clear, rated):
+    """Find sustained excess power that disagrees with the specified roof plane."""
+    high = values.gt(clear * 1.65 + rated * .12)
+    if high.sum() < 5:
+        return values.index[:0]
+    # Allow for cold modules, uncertain geometry and short irradiance peaks.
+    # A sustained departure can also contaminate its immediate shoulders.
+    sustained = high.rolling("105min", center=True).sum().ge(5)
+    adjacent = sustained.rolling("75min", center=True).max().eq(1)
+    return values.index[adjacent & values.gt(clear * 1.4 + rated * .08)]
+
+
+def inspect_history(rows, specs, timezone, *, clear_power=None):
     """Build training-only exclusions from the original, centered PV quarters."""
     roofs = {spec["id"]: spec["geometry"] for spec in specs if spec["id"] in rows and spec.get("geometry")}
     ratings = {scope: roof["kwp"] * 1000 for scope, roof in roofs.items()}
@@ -163,4 +175,11 @@ def inspect_history(rows, specs, timezone):
         if len(invalid):
             blocked[scope] = blocked.get(scope, invalid).union(invalid)
             all_events.extend(_describe("implausible_power", (scope,), invalid, timezone))
+        if clear_power is not None and scope in clear_power:
+            trusted = values.where(rows[f"count_{scope}"].ge(6)) if f"count_{scope}" in rows else values
+            known = _projection_faults(trusted, clear_power[scope], watts).difference(
+                blocked.get(scope, rows.index[:0]))
+            if len(known):
+                blocked[scope] = blocked.get(scope, known).union(known)
+                all_events.extend(_describe("inconsistent_roof_power", (scope,), known, timezone))
     return TrainingHistory(ratings, blocked, tuple(all_events))

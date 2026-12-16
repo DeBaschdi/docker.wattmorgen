@@ -23,7 +23,7 @@ import pandas as pd
 from pvlib.irradiance import aoi_projection
 
 from start_profile import physical_components
-from terrain_horizon import direct_visibility
+from terrain_horizon import crossing_minutes, direct_visibility
 
 AZIMUTH_CELLS = 720
 DEGREES = .5
@@ -336,3 +336,45 @@ def transmission_at(sun, cells):
         support += used
         contribution += used * values[index] / 1000
     return np.divide(contribution, support, out=np.ones_like(support), where=support>0), support
+
+
+def guard_attenuation_islands(sun, position, horizon, cells, factor, support, observed_support, watt_support,
+                              watt_reference):
+    """Use a well-supported watt trace to resolve conflicting short beam losses."""
+    loss = (1 - factor) * support
+    candidates = np.flatnonzero((loss >= .40) & (observed_support >= .35) & (watt_support >= .70))
+    if not candidates.size:
+        return factor
+
+    centers = sun.iloc[candidates]
+    offsets = (-10, -7.5, -5, 5, 7.5, 10)
+    times = [centers.index + pd.Timedelta(minutes=offset) for offset in offsets]
+    shoulders = position.get_solarposition(times[0].append(times[1:]))
+    neighbor_factor, neighbor_support = transmission_at(shoulders, cells)
+    neighbor_loss = ((1 - neighbor_factor) * neighbor_support).reshape(2, 3, -1)
+    stronger_loss = np.median(neighbor_loss, axis=1).max(axis=0)
+    isolated = loss[candidates] - stronger_loss >= .31
+    if not isolated.any():
+        return factor
+
+    center_watts, _ = watt_reference(centers)
+    shoulder_watts, shoulder_coverage = watt_reference(shoulders)
+    weaker_power = np.median(shoulder_watts.reshape(2, 3, -1), axis=1).min(axis=0)
+    weaker_coverage = np.median(shoulder_coverage.reshape(2, 3, -1), axis=1).min(axis=0)
+    # A dip in the independent watt curve can confirm a short genuine shadow.
+    # Sparse or near-zero watt readings cannot contradict the directional fit.
+    isolated &= (weaker_coverage >= .70) & (weaker_power > 0) & (center_watts >= .88 * weaker_power)
+    if not isolated.any():
+        return factor
+
+    # Terrain edges can cause a steep drop and recovery within the same window.
+    if horizon is not None:
+        isolated &= direct_visibility(centers, horizon).to_numpy()
+        daylight = np.flatnonzero(isolated)
+        if daylight.size:
+            crossing, _ = crossing_minutes(centers.index[daylight], 41, position, horizon)
+            isolated[daylight[crossing]] = False
+    change = candidates[isolated]
+    safe_factor = factor.copy()
+    safe_factor[change] = 1 - stronger_loss[isolated] / support[change]
+    return safe_factor

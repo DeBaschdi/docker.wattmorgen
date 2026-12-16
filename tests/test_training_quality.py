@@ -99,6 +99,23 @@ class TrainingQualityTest(unittest.TestCase):
         cleaned = history.minutes(power)
         self.assertEqual(cleaned.east.notna().tolist(), [True, True, False, False])
 
+    def test_sustained_power_from_a_different_roof_is_excluded_with_one_string(self):
+        centers = pd.date_range("2025-07-12T08:07:30Z", periods=16, freq="15min")
+        # A long run from the wrong roof includes two shoulders. A shorter
+        # bright period later can be genuine even above the same threshold.
+        rows = pd.DataFrame({"east": [900., 2300., 4100., 4200., 4300., 4350., 4300., 2500.,
+                                      900., 1200., 1300., 5200., 5400., 5200., 2800., 3000.],
+                             "count_east": 15}, index=centers)
+        clear = pd.DataFrame({"east": [1300.] * 8 + [2200.] * 8}, index=centers)
+        filtered = inspect_history(rows, (EAST,), ZONE, clear_power=clear)
+        observed = filtered.quarters(rows)
+        self.assertEqual(observed.east.isna().tolist(),
+                         [False] + [True] * 7 + [False] * 8)
+        self.assertEqual(filtered.events, ({"reason": "inconsistent_roof_power", "scopes": ["east"],
+                                            "from": "2025-07-12", "through": "2025-07-12", "samples": 7},))
+        minutes = rows.set_axis(centers - pd.Timedelta(minutes=2.5))
+        self.assertEqual(filtered.minutes(minutes).east.notna().tolist(), observed.east.notna().tolist())
+
 
 if __name__ == "__main__":
     unittest.main()

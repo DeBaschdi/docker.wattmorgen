@@ -116,3 +116,13 @@ def direct_visibility(sun, horizon):
     terrain = np.interp(sun["azimuth"].to_numpy(dtype=float, na_value=np.nan), angles, heights, period=360)
     elevation = sun["apparent_elevation"] if "apparent_elevation" in sun else sun["elevation"]
     return elevation.gt(terrain).fillna(False)
+
+
+def crossing_minutes(centres, interval_minutes, position, horizon):
+    """Return row indices and minute centres for intervals that cross the terrain horizon."""
+    offsets = (np.arange(interval_minutes) - (interval_minutes - 1) / 2) * 60
+    minutes = centres.repeat(interval_minutes) + pd.to_timedelta(np.tile(offsets, len(centres)), unit="s")
+    sun = position.get_solarposition(minutes)
+    visible = direct_visibility(sun, horizon).to_numpy().reshape(len(centres), interval_minutes)
+    crossing = visible.any(axis=1) & ~visible.all(axis=1)
+    return np.flatnonzero(crossing), sun.iloc[np.repeat(crossing, interval_minutes)]

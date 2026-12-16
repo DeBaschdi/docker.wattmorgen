@@ -23,7 +23,9 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import pandas as pd
+from pvlib.location import Location
 
+from shade_profile import power_curves
 from terrain_horizon import direct_visibility, fetch_horizon, normalise_horizon
 
 
@@ -91,6 +93,55 @@ class TerrainHorizonTest(unittest.TestCase):
                                                         name="apparent_elevation"))
         self.assertTrue(direct_visibility(solar, None).all())
         self.assertFalse(direct_visibility(solar.drop(columns="apparent_elevation"), SNAPSHOT).iloc[3])
+
+    def test_only_crossing_intervals_use_minute_means_with_half_hour_timezone(self):
+        zone = "Australia/Adelaide"
+        site = Location(-34.93, 138.6, tz=zone)
+        centre = pd.Timestamp("2026-06-21 08:07:30", tz=zone)
+        height = float(site.get_solarposition(centre - pd.Timedelta(minutes=1)).apparent_elevation.iloc[0])
+        horizon = {"points": [[angle, height] for angle in range(0, 360, 90)]}
+        models = {
+            "east": {"geometry": {"kwp": 4, "tilt": 35, "azimuth": 65}},
+            "north": {"geometry": {"kwp": 2.5, "tilt": 22, "azimuth": 0}},
+        }
+
+        def display_climate(index):
+            return pd.DataFrame({"temp": 9., "wind": 2.}, index=index)
+
+        for minutes in (5, 15):
+            with self.subTest(minutes=minutes):
+                interval = pd.Timedelta(minutes=minutes)
+                times = pd.DatetimeIndex([centre - interval, centre, centre + interval])
+                solar = site.get_solarposition(times)
+                minutes_sun = site.get_solarposition(pd.date_range(
+                    centre - interval / 2 + pd.Timedelta(seconds=30), periods=minutes, freq="min"))
+                visible = direct_visibility(minutes_sun, horizon)
+                self.assertGreater(visible.sum(), 0)
+                self.assertLess(visible.sum(), minutes)
+                options = {"terrain_horizon": horizon, "climate": display_climate}
+                midpoint = power_curves(solar, models, site, zone, **options)
+                minute = power_curves(minutes_sun, models, site, zone, **options)
+                interval_curves = power_curves(solar, models, site, zone, **options, clear_interval_minutes=minutes)
+                for actual, single, sampled in zip(interval_curves, midpoint, minute):
+                    pd.testing.assert_index_equal(actual.index, times)
+                    pd.testing.assert_frame_equal(actual.iloc[[0, 2]], single.iloc[[0, 2]], check_exact=True)
+                    pd.testing.assert_series_equal(actual.iloc[1], sampled.mean(), check_names=False)
+                self.assertLess(interval_curves[0].at[centre, "east"], midpoint[0].at[centre, "east"])
+                self.assertGreater(interval_curves[0].at[centre, "east"], 0)
+
+    def test_no_horizon_and_weather_keep_their_point_values(self):
+        site = Location(*SITE, tz="UTC")
+        times = pd.date_range("2026-03-21 07:07:30Z", periods=4, freq="15min")
+        sun = site.get_solarposition(times)
+        height = float(sun.apparent_elevation.iloc[1])
+        horizon = {"points": [[angle, height] for angle in range(0, 360, 90)]}
+        models = {"roof": {"geometry": {"kwp": 4, "tilt": 35, "azimuth": 65}}}
+        weather = site.get_clearsky(times, solar_position=sun).assign(temp=7., wind=1.)
+        for kwargs in ({}, {"weather": weather, "terrain_horizon": horizon}):
+            midpoint = power_curves(sun, models, site, "UTC", **kwargs)
+            intervals = power_curves(sun, models, site, "UTC", **kwargs, clear_interval_minutes=15)
+            for unchanged, actual in zip(midpoint, intervals):
+                pd.testing.assert_frame_equal(actual, unchanged, check_exact=True)
 
 
 if __name__ == "__main__":

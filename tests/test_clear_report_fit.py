@@ -80,6 +80,19 @@ class ClearReportFitTest(unittest.TestCase):
         self.assertGreater(ordinary_matrix[42, 600], 900)
         self.assertEqual(len(records), 4 * len(slots))
 
+    def test_newest_clear_report_replaces_old_watts_and_thermal_confidence_only_where_measured(self):
+        baseline = pd.DataFrame({"calendar_day": 42, "minute": range(500, 741),
+                                 "watts": 1000., "reported": False,
+                                 "date": pd.Timestamp("2024-02-12"), "report_certainty": 1.})
+        older = baseline.assign(watts=900., date=pd.Timestamp("2025-02-12"), reported=True)
+        newer = baseline.loc[baseline.minute.between(570, 610)].assign(
+            watts=600., date=pd.Timestamp("2026-02-12"), report_certainty=.8, reported=True)
+        trained, *_ = pv_model.day_grid(pd.concat([newer, baseline, older], ignore_index=True))
+        self.assertEqual(trained[42, 600], 760)
+        self.assertEqual(trained[42, 620], 925)
+        after_removal, *_ = pv_model.day_grid(pd.concat([baseline, older], ignore_index=True))
+        self.assertEqual(after_removal[42, 600], 925)
+
     def test_large_calendar_gaps_do_not_spread_a_report_across_the_season(self):
         baseline = pd.DataFrame([
             (day, slot, 800., False) for day in (20, 200) for slot in range(500, 741)

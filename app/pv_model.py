@@ -242,8 +242,19 @@ def one_solar_view(roofs):
     return not roof_separation(roofs)
 
 
+def measure_training_quality(rows):
+    if rows.empty:
+        return inspect_history(rows, MEASURED, TZ)
+    # Compare against an open horizon and a common cell temperature. The
+    # allowance in the quality filter covers rough roof settings and cold weather.
+    roofs = {spec["id"]: {**spec["geometry"], "temperature_coefficient_pct": 0.}
+             for spec in MEASURED}
+    beam, diffuse = physical_components(sun_data(rows.index), POSITION, roofs, clip_inverter=False)
+    return inspect_history(rows, MEASURED, TZ, clear_power=beam + diffuse)
+
+
 def training_selection(rows, weather_hourly, observations, *, history=None):
-    history = history or inspect_history(rows, MEASURED, TZ)
+    history = history or measure_training_quality(rows)
     rows = history.quarters(rows)
     selected, candidates = training_windows(rows, weather_hourly, observations)
     valid = pd.DataFrame({spec["id"]:quality(rows,spec) for spec in STRINGS})
@@ -608,15 +619,41 @@ def reconcile_shape(curve, observed_sky, ordinary, kwp):
     return result
 
 
+def bracketed_sun_gain(exposed, distance, current, expected, eligible, noise):
+    """Suggest increases supported by repeated power measurements on both sides."""
+    close = (np.abs(distance) <= 14) & (distance != 0)
+    values = exposed[close]
+    distance = distance[close]
+    change = expected - current
+    valid = np.isfinite(values)
+    brighter = valid & (values-current >= np.maximum(2*noise, change*.35)) & (values <= expected*1.25)
+    earlier = distance < 0
+    later = distance > 0
+    enough = ((brighter[earlier].sum(axis=0) >= 2) & (brighter[later].sum(axis=0) >= 2)
+              & (brighter.sum(axis=0)*3 >= valid.sum(axis=0)*2) & eligible)
+    use = _sustained_bins(enough, 3) | _sustained_bins(enough & (change >= expected*.30), 2)
+    gain = np.zeros_like(expected)
+    if use.any():
+        # A low anchor can be wrong even when the neighboring profile sits
+        # higher than measurements. Use the observed level as a second ceiling.
+        agreeing = np.where(brighter[:, use], values[:, use], np.nan)
+        observed_level = (np.nanquantile(agreeing[earlier], .40, axis=0)
+                          + np.nanquantile(agreeing[later], .40, axis=0)) / 2
+        gain[use] = np.minimum(expected[use], observed_level) - current[use]
+    return gain
+
+
 def reconcile_calendar(curve, observed_sky, ordinary, kwp):
     """Repair abrupt calendar-day changes that nearby sunny days contradict."""
     fine = shape_observations(observed_sky.loc[observed_sky.fine]) if not observed_sky.empty else pd.DataFrame()
+    exposed = (shape_observations(observed_sky.loc[observed_sky.exposure.ge(.78)])
+               if "exposure" in observed_sky else pd.DataFrame())
     if "irradiance_confirmed" in ordinary:
         ordinary = ordinary.loc[ordinary.irradiance_confirmed]
     measured = shape_observations(ordinary) if "date" in ordinary else pd.DataFrame()
     sources = [(frame.index.get_level_values("calendar_day").to_numpy(), frame.to_numpy(), minimum)
                for frame, minimum in ((fine, 3), (measured, 5)) if not frame.empty]
-    if not sources:
+    if not sources and exposed.empty:
         return curve
 
     result = curve.copy()
@@ -624,6 +661,8 @@ def reconcile_calendar(curve, observed_sky, ordinary, kwp):
     offsets = np.arange(1, 4)
     centers = np.arange(2, MINUTES, 5)
     minute = np.arange(MINUTES)
+    exposed_days = exposed.index.get_level_values("calendar_day").to_numpy() if not exposed.empty else np.empty(0)
+    exposed_power = exposed.to_numpy()
     for day, current in enumerate(curve):
         before = np.median(curve[(day-offsets) % CALENDAR_DAYS], axis=0)
         after = np.median(curve[(day+offsets) % CALENDAR_DAYS], axis=0)
@@ -635,7 +674,11 @@ def reconcile_calendar(curve, observed_sky, ordinary, kwp):
                   (current > noise) & (reference > 2*noise))
         for direction in (-1, 1):
             anomalous = stable & (direction*delta >= np.maximum(noise, reference*.08))
-            if not np.any(_sustained_bins(anomalous, 15)):
+            tolerance = np.where(delta >= reference*.30, .20, .16)
+            stronger = ((direction > 0) & (current > noise) & (reference > 2*noise)
+                        & (np.abs(before-after) <= np.maximum(noise, reference*tolerance))
+                        & (delta >= np.maximum(2*noise, reference*.14)))
+            if not np.any(_sustained_bins(anomalous, 15) | _sustained_bins(stronger, 10)):
                 continue
             votes = np.zeros(len(centers), dtype=bool)
             protected = np.zeros_like(votes)
@@ -657,12 +700,18 @@ def reconcile_calendar(curve, observed_sky, ordinary, kwp):
                           ((supporting & (distance[:, None] < 0)).any(axis=0)) &
                           ((supporting & (distance[:, None] > 0)).any(axis=0)) &
                           (supporting.sum(axis=0)*4 >= (valid & (distance[:, None] != 0)).sum(axis=0)*3))
-            supported = _sustained_bins(votes & ~protected & anomalous[centers], 3)
+            supported = _sustained_bins(votes & anomalous[centers] & ~protected, 3)
             taper = np.interp(minute, centers, supported, left=0, right=0)
             proportional = ((direction*delta-np.maximum(noise,reference*.04)) /
                             np.maximum(noise,reference*.04)).clip(0,1)
-            weight = np.where(stable & (direction*delta > 0), taper * proportional, 0.)
-            result[day] = np.rint(result[day] + delta*weight).astype(np.int32)
+            correction = np.where(stable & (direction*delta > 0), delta * taper * proportional, 0.)
+            if not exposed.empty and np.any(stronger):
+                distance = (exposed_days - day + CALENDAR_DAYS//2) % CALENDAR_DAYS - CALENDAR_DAYS//2
+                gain = bracketed_sun_gain(exposed_power, distance, current[centers], expected,
+                                          stronger[centers] & ~protected, noise)
+                gained = np.interp(minute, centers, gain, left=0, right=0)
+                correction = np.maximum(correction, np.where(stronger, np.minimum(delta, gained), 0.))
+            result[day] = np.rint(result[day] + correction).astype(np.int32)
     return result
 
 
@@ -708,7 +757,11 @@ def day_grid(samples, candidates=None, observed_sky=None, *, roof_kwp=None):
     reported = reduced.iloc[:0]
     report_certainty = 1.
     if "reported" in samples:
-        explicit = samples.loc[samples.reported].groupby(key)
+        reported_rows = samples.loc[samples.reported]
+        if "date" in reported_rows:
+            latest = reported_rows.groupby(key).date.transform("max")
+            reported_rows = reported_rows.loc[latest.isna() | reported_rows.date.eq(latest)]
+        explicit = reported_rows.groupby(key)
         reported = explicit.watts.median()
         if "report_certainty" in samples:
             report_certainty = explicit.report_certainty.median().reindex(reported.index).fillna(1.).to_numpy()
@@ -1570,7 +1623,7 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
         thermal = None
         thermal_failed = False
         if not recent.empty:
-            history = inspect_history(all_rows, MEASURED, TZ)
+            history = measure_training_quality(all_rows)
             trustworthy = sunny_intervals(observations, POSITION)
             new_sun = trustworthy.loc[trustworthy.index >= recent_first]
             if rows.empty:
@@ -1595,7 +1648,7 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
                     references.append("Open-Meteo · Temperatur, Wind und Schnee")
                     logging.info("Bestätigte neue Sonnenfenster nach ERA5 · %s", eligible_end(confirmed))
         elif manual_parts:
-            history = inspect_history(all_rows, MEASURED, TZ)
+            history = measure_training_quality(all_rows)
             if rows.empty:
                 selected = pd.DataFrame(False, index=all_rows.index[:0], columns=STRING_IDS)
                 candidates = twilight_valid = selected
@@ -1648,7 +1701,8 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
         names = {source["id"]:source["name"] for source in MEASURED}
         for event in history.events:
             reason = {"duplicate_power": "fast identische Messreihen",
-                      "implausible_power": "unplausible Leistung"}[event["reason"]]
+                      "implausible_power": "unplausible Leistung",
+                      "inconsistent_roof_power": "anhaltend zu hohe Leistung für die Modulfläche"}[event["reason"]]
             logging.getLogger("wattmorgen.training").warning(
                 "PV-Messwerte vom Training ausgeschlossen · %s · %s · %s bis %s · %s Viertelstunden",
                 reason, ", ".join(names[scope] for scope in event["scopes"]),
@@ -1713,12 +1767,12 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
         raise
 
 
-def prediction_curves(weather, profile, clear=False, *, use_climate=True):
+def prediction_curves(weather, profile, clear=False, *, use_climate=True, clear_interval_minutes=1):
     return power_curves(sun_data(weather.index), model_entries(CFG, profile), POSITION, TZ,
                         profile.get("shade_overrides"), None if clear else weather, profile.get("shade_periods"),
                         terrain_horizon=CFG.get("terrain_horizon"),
                         climate=(lambda times: local_weather(times, CFG)) if use_climate else None,
-                        manual_context=(CFG, STATE))
+                        manual_context=(CFG, STATE), clear_interval_minutes=clear_interval_minutes)
 
 
 def predict(weather, profile, clear=False, *, use_climate=True):

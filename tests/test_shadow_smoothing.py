@@ -212,6 +212,36 @@ class ShadowSmoothingTest(unittest.TestCase):
         with_repeat = reconcile_calendar(curve, pd.concat([observed, explicitly_repeated]), pd.DataFrame(), 6)
         self.assertEqual(with_repeat[day, 720], curve[day, 720])
 
+    def test_single_dim_calendar_anchor_needs_support_when_bracketed_by_bright_pv(self):
+        curve = np.full((CALENDAR_DAYS, MINUTES), 3000, dtype=np.int32)
+        curve[97:100] = 3200
+        curve[101:104] = 2800
+        curve[100, 670:705] = 1300
+        curve[100, 725:741] = 1300
+        rows = []
+        for day, date, watts, exposure, fine in (
+                (94, "2024-04-04", 3200, .95, False), (98, "2025-04-08", 3160, .96, True),
+                (100, "2025-04-10", 1350, .45, True), (101, "2024-04-11", 3000, .86, False),
+                (104, "2025-04-14", 2775, .82, True)):
+            for minute in range(660, 710):
+                rows.append((day, date, minute, watts, exposure, fine))
+        observed = pd.DataFrame(rows, columns=["calendar_day", "date", "minute", "watts", "exposure", "fine"])
+        result = reconcile_calendar(curve, observed, pd.DataFrame(), 6)
+        self.assertEqual(result[100, 687], 3000)
+        self.assertEqual(result[100, 733], 1300)
+
+        repeat = observed.loc[observed.calendar_day.eq(100)].assign(date="2024-04-10")
+        repeated = reconcile_calendar(curve, pd.concat([observed, repeat]), pd.DataFrame(), 6)
+        self.assertEqual(repeated[100, 687], 1300)
+
+        # A ten-minute dip can be corrected when both sides agree, but its
+        # replacement must stay near the corroborated power.
+        curve[100, 670:705] = 3000
+        curve[100, 680:690] = 1300
+        observed["watts"] = observed.watts.clip(upper=2275)
+        capped = reconcile_calendar(curve, observed, pd.DataFrame(), 6)
+        self.assertEqual(capped[100, 687], 2275)
+
 
 if __name__ == "__main__":
     unittest.main()

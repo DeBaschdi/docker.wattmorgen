@@ -230,9 +230,10 @@ class LocalDayEnergyTest(unittest.TestCase):
         now = pd.Timestamp("2026-04-06T01:15Z")
         profile = {"published": "current"}
 
-        def curves(grid, active_profile, *, clear):
+        def curves(grid, active_profile, *, clear, clear_interval_minutes):
             self.assertIs(active_profile, profile)
             self.assertTrue(clear)
+            self.assertEqual(clear_interval_minutes, 15)
             power = pd.DataFrame({"roof": 1000.}, index=grid.index)
             return power, power, power / 10, power * 0
 

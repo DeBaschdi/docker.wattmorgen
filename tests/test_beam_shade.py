@@ -23,9 +23,9 @@ import numpy as np
 import pandas as pd
 from pvlib.location import Location
 
-from beam_shade import (angle_cells, calibrated_diffuse, confirmed_transmission, matched_minutes,
+from beam_shade import (AZIMUTH_CELLS, angle_cells, calibrated_diffuse, confirmed_transmission, matched_minutes,
                         stable_intervals, transmission_at, transmission_samples)
-from shade_profile import blend_clear_power, power_curves
+from shade_profile import beam_projection, blend_clear_power, power_curves, solar_minutes
 from start_profile import physical_components
 
 
@@ -105,6 +105,67 @@ class DirectShadeTest(unittest.TestCase):
                                   measured_priority=True, observed_cells=np.array([1., 0.]))
         self.assertLess(clear[0], 900.)
         self.assertEqual(clear[1], 1400.)
+
+    def narrow_shadow_model(self, sun):
+        corners = (0, 1, AZIMUTH_CELLS, AZIMUTH_CELLS + 1)
+        cells = sorted({int(cell) + corner for cell in angle_cells(sun) for corner in corners})
+        return {"geometry": self.roofs["south"], "beam_transmission": [[cell, 100] for cell in cells],
+                "observed_beam_cells": cells, "measured_clear_priority": True,
+                "tiles": {"power_w": np.full((366, 1440), 4000), "coverage_pct": np.full((366, 96), 100)}}
+
+    def test_isolated_beam_cell_cannot_override_clear_watt_history(self):
+        times = pd.date_range("2025-05-11 10:50", periods=5, freq="5min", tz="UTC")
+        sun = self.site.get_solarposition(times)
+        model = self.narrow_shadow_model(sun.iloc[2:3])
+        cells = model["beam_transmission"]
+        raw, support = transmission_at(sun, cells)
+        self.assertAlmostEqual(raw[2], .10)
+        self.assertAlmostEqual(support[2], 1.)
+
+        unshaded = {**model, "beam_transmission": [[cell, 1000] for cell, _ in cells]}
+        weather = self.site.get_clearsky(times).assign(temp=20., wind=1.)
+        clear, forecast, _, _ = power_curves(sun, {"south": model}, self.site, "UTC", weather=weather)
+        expected = power_curves(sun, {"south": unshaded}, self.site, "UTC", weather=weather)
+        pd.testing.assert_frame_equal(clear, expected[0])
+        pd.testing.assert_frame_equal(forecast, expected[1])
+        single = power_curves(sun.iloc[2:3], {"south": model}, self.site, "UTC", weather=weather.iloc[2:3])
+        self.assertAlmostEqual(single[0].south.iat[0], clear.south.iat[2])
+        self.assertAlmostEqual(single[1].south.iat[0], forecast.south.iat[2])
+
+    def test_direct_shade_survives_when_watts_confirm_it_or_evidence_is_incomplete(self):
+        times = pd.date_range("2025-05-11 10:50", periods=5, freq="5min", tz="UTC")
+        sun = self.site.get_solarposition(times)
+        center = sun.iloc[2:3]
+        model = self.narrow_shadow_model(center)
+        cells = model["beam_transmission"]
+        minute = int(solar_minutes(center, self.site.longitude)[0])
+        model["tiles"]["power_w"][:, minute-2:minute+3] = 900
+        corrected, _, _ = beam_projection(center, model, self.site, "UTC", cells, cells, np.ones(1), None)
+        np.testing.assert_allclose(corrected, [.1])
+
+        model["tiles"]["power_w"].fill(4000)
+        model["tiles"]["coverage_pct"].fill(20)
+        corrected, _, _ = beam_projection(center, model, self.site, "UTC", cells, cells, np.full(1, .2), None)
+        np.testing.assert_allclose(corrected, [.1])
+        # A supported center is insufficient when the two shoulders have sparse PV history.
+        corrected, _, _ = beam_projection(center, model, self.site, "UTC", cells, cells, np.ones(1), None)
+        np.testing.assert_allclose(corrected, [.1])
+
+    def test_beam_projection_preserves_one_supported_shoulder_and_terrain_crossing(self):
+        times = pd.date_range("2025-05-11 06:30", periods=5, freq="2.5min", tz="UTC")
+        sun = self.site.get_solarposition(times)
+        center = sun.iloc[-1:]
+        model = self.narrow_shadow_model(sun)
+        cells = model["beam_transmission"]
+        corrected, _, _ = beam_projection(center, model, self.site, "UTC", cells, cells, np.ones(1), None)
+        np.testing.assert_allclose(corrected, [.1])
+
+        model = self.narrow_shadow_model(center)
+        cells = model["beam_transmission"]
+        height = (sun.apparent_elevation.iat[0] + center.apparent_elevation.iat[0]) / 2
+        horizon = {"points": [[angle, height] for angle in range(0, 360, 90)]}
+        corrected, _, _ = beam_projection(center, model, self.site, "UTC", cells, cells, np.ones(1), horizon)
+        np.testing.assert_allclose(corrected, [.1])
 
     def test_stable_winter_beam_can_establish_shade_under_eight_degrees(self):
         mid = pd.date_range("2025-12-25 13:45", periods=7, freq="10min", tz="UTC")
