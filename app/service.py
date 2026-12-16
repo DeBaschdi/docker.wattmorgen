@@ -34,6 +34,7 @@ import pandas as pd
 
 from debug_log import LOGGER as EVENTS, configure as configure_debug, credentials, log_operation, private_identifiers
 from clear_reports import locked_report_state, read_report_state
+from climate_reference import has_climate, refresh_climate
 from settings import ROOT
 from data_sources import CFG, DB, FORECAST, MEASURED, SETTINGS, STATE, atomic_json, STRINGS, TZ, WEATHER_META, WeatherUnavailable, actual, flush_custom_export, frame, line, live_weather, time_filter, write
 from output_config import (DAILY_CURVES, FORECAST_BOUNDS, FORECAST_DAILY, FORECAST_DAILY_CURVES, FORECAST_OVERVIEW,
@@ -116,7 +117,7 @@ def save_daily(model, data, day, end, minutes, issued=None):
     write(plot_points("daily", total, model, "kwh", issued))
 
 
-def publish_clear(now, profile):
+def publish_clear(now, profile, climate_revision=0):
     stop = FORECAST["clear_days"]+1
     for first in range(0,stop,14):
         last = min(stop,first+14)
@@ -137,7 +138,7 @@ def publish_clear(now, profile):
             day_points.extend(plot_points("clear_daily",total,"klar","kwh",now))
         write(plot_points("clear_power",display,"klar","w",now,basis=basis),POLICY)
         write(day_points,POLICY)
-    return (now.tz_convert(TZ).date(),profile["published"])
+    return (now.tz_convert(TZ).date(), profile["published"], climate_revision)
 
 
 def check_satellite():
@@ -170,7 +171,9 @@ def refresh_dwd(profile, comparison=False):
     now = pd.Timestamp.now(tz="UTC")
     local = now.tz_convert(TZ)
     runs = [raw, *raw.get("fallback_runs", ())]
-    version = (tuple(item["received_at"] for item in runs), profile["published"], local.date(), local.hour >= 6)
+    climate_available = weather["temp"].isna().any() and has_climate(CFG)
+    version = (tuple(item["received_at"] for item in runs), profile["published"], local.date(), local.hour >= 6,
+               climate_available)
     if APPLIED_WEATHER.get(source) == version:
         return None
     profile_id = audit.model_checkpoint(profile, now)
@@ -256,7 +259,7 @@ def apply_live_power(now, targets, weather, base, latest, profile):
     half_minute = pd.Timedelta(seconds=30)
     local_times = current.index.union(targets[active]) + half_minute
     local_weather = on_index(weather.drop(columns=WEATHER_META), local_times)
-    _, clear = predict(local_weather, profile, clear=True)
+    _, clear = predict(local_weather, profile, clear=True, use_climate=False)
     clear.index -= half_minute
     recent_clear = clear.reindex(current.index)
     nominal_total = recent_clear[MEASURED_IDS].sum(axis=1, min_count=len(MEASURED_IDS))
@@ -651,6 +654,7 @@ def supervise(publisher=None):
     needs_full_publish = False
     last_had_live_sample = None
     last_clear = None
+    climate_revision = 0
     scored_minutes = set()
     schedule_path = STATE / "training-schedule.json"
     schedule = TrainingSchedule(TZ, read_training_schedule(schedule_path), basis=training_source_signatures(CFG))
@@ -664,7 +668,8 @@ def supervise(publisher=None):
                        "satellite": (5 * 60, check_satellite, ()),
                        "satellite_radiation": (10 * 60, audit.audit_satellite_radiation, (now,)),
                        "station_weather": (15 * 60, audit.audit_station, (now,)),
-                       "archive_maintenance": (24 * 60 * 60, audit.prune, (now,))}
+                       "archive_maintenance": (24 * 60 * 60, audit.prune, (now,)),
+                       "climate_reference": (6 * 60 * 60, refresh_climate, (CFG,))}
             if SETTINGS["export"]["mode"] == "custom":
                 methods["influx_custom_export"] = (15, flush_custom_export, ())
             if FORECAST.get("weather_benchmark"):
@@ -675,8 +680,8 @@ def supervise(publisher=None):
                 methods.update(sma=(5 * 60, audit.audit_sma, (now,)),
                                sma_complete_day=(60 * 60, audit.reconcile_sma, (now,)),
                                tageswerte=(60 * 60, save_actual_day, (now,)))
-            if last_clear != (local_now.date(),profile["published"]):
-                methods["clear"] = (20 * 60, publish_clear, (now,profile))
+            if last_clear != (local_now.date(), profile["published"], climate_revision):
+                methods["clear"] = (20 * 60, publish_clear, (now, profile, climate_revision))
             if CFG["forecast_weather_grid"] != {key:CFG[key] for key in ("latitude","longitude","elevation_m")}:
                 methods["dwd_comparison"] = (60, refresh_dwd, (profile, True))
             if local_audit:
@@ -697,6 +702,10 @@ def supervise(publisher=None):
                     elif name == "clear":
                         last_clear = result
                         next_check["clear"] = clock
+                    elif name == "climate_reference" and result:
+                        climate_revision += 1
+                        for output in ("clear", "dwd", "dwd_comparison", "weather_ensemble"):
+                            next_check[output] = clock
                     elif name == "training":
                         result, training_complete, clear_report_result = result
                         if (result and (result["strings"] or "clear_reports" in result)

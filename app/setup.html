@@ -711,7 +711,7 @@ main:has(#tab-training[aria-selected=true]) #training-box{display:none}
 </section>
 <section class="card" role="tabpanel" id="shade-panel" aria-labelledby="tab-shade" hidden>
 <div class="settings-heading"><h2>Schattenprofil korrigieren</h2><a class="doc-link" data-admin="editing-the-shade-profile-manually schattenprofil-von-hand-korrigieren" target="_blank" rel="noopener">Anleitung</a></div>
-<p class="muted note">Wähle einen String und einen Tag. Gespeicherte Wattwerte an diesen Uhrzeiten haben Vorrang vor dem berechneten oder gelernten Profil und gelten jedes Jahr.</p>
+<p class="muted note">Wähle einen String und den Tag der Beobachtung. Deine Wattwerte erhalten beim Lernen mehr Gewicht. Die Korrektur wiederholt sich jedes Jahr und kann auch benachbarte Tage beeinflussen.</p>
 <div class="fields shade-fields">
 <label class="field">PV-String<select id="shade-scope"></select></label>
 <label class="field">Kalendertag<input id="shade-date" type="date"></label>
@@ -2780,12 +2780,12 @@ function shadePoints() {
 }
 function shadePeriodPayload() {
   return [...shadePeriods.children].map(row=>{
-    const groups=[...row.querySelectorAll("fieldset")].map(group=>({
-      date:group.querySelector("input[type=date]").value.slice(5),
-      points:[...group.querySelectorAll("input[type=time]")].map(time=>({
-        time:time.value,w:time.closest(".shade-row").querySelector("input[type=number]").value
-      }))
-    }));
+    const groups=[...row.querySelectorAll("fieldset")].map(group=>{
+      const date=group.querySelector("input[type=date]").value;
+      return {date:date.slice(5), points:[...group.querySelectorAll("input[type=time]")].map(time=>({
+        time:time.value,w:time.closest(".shade-row").querySelector("input[type=number]").value,date
+      }))};
+    });
     return {first:groups[0].date,last:groups[1].date,at_start:groups[0].points,at_end:groups[1].points};
   });
 }
@@ -2827,7 +2827,7 @@ function addShadePeriod(value={}) {
     group.innerHTML='<legend>'+label+'</legend>'+
       '<label class="field">Datum<input type="date" data-help="period_date" required></label>';
     const year=day==="02-29"?"2000":shadeDate.value.slice(0,4);
-    group.querySelector("input[type=date]").value=day?year+"-"+day:shadeDate.value;
+    group.querySelector("input[type=date]").value=points?.find(point=>point.date)?.date || (day?year+"-"+day:shadeDate.value);
     addAnchor(group,points?.[0],"Schattenbeginn");
     const end=addAnchor(group,points?.at(-1),"Schattenende");
     end.dataset.periodEnd="";

@@ -23,7 +23,15 @@ import re
 
 from settings import ROOT, numeric
 
-PROFILE_VERSION = 13
+PROFILE_VERSION = 14
+
+
+def manual_shade_signature(config):
+    corrections = [config.get(key, {}) for key in ("shade_overrides", "shade_periods")]
+    if not any(corrections):
+        return None
+    payload = json.dumps(corrections, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def training_signature(config):
@@ -91,7 +99,8 @@ def profile_needs_training(profile, config):
         return False
     if (not profile.get("strings") or profile.get("retrain_after_change")
             or profile.get("profile_version") != PROFILE_VERSION
-            or profile.get("training_signature") != training_signature(config)):
+            or profile.get("training_signature") != training_signature(config)
+            or profile.get("manual_shade_signature") != manual_shade_signature(config)):
         return True
     return "training_sources" in profile and bool(profile["strings"].keys() - compatible_training_entries(profile, config))
 
@@ -158,8 +167,12 @@ def correction_points(points):
         when = point["time"]
         if when in checked:
             raise ValueError(f"Uhrzeit {when} ist doppelt eingetragen.")
-        checked[when] = numeric(point.get("w"), "Leistung in Watt", 0, 1_000_000)
-    return [{"time": when, "w": power} for when, power in sorted(checked.items())]
+        validated = {"time": when, "w": numeric(point.get("w"), "Leistung in Watt", 0, 1_000_000)}
+        if point.get("date") is not None:
+            recorded = date.fromisoformat(point["date"])
+            validated["date"] = recorded.isoformat()
+        checked[when] = validated
+    return [point for _, point in sorted(checked.items())]
 
 
 def normalize_overrides(raw, string_ids):

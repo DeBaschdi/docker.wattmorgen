@@ -96,11 +96,15 @@ def cap_inverter_quantiles(power, parameters):
     return result
 
 
-def physical_components(sun, position, parameters, weather=None, *, clip_inverter=True):
+def physical_components(sun, position, parameters, weather=None, *, clip_inverter=True,
+                        clear_weather=None, fallback_temperature=20):
     """Return direct and diffuse electrical power, including reflected light."""
     radiation = position.get_clearsky(sun.index, solar_position=sun) if weather is None else weather
-    ambient = 20 if weather is None else weather["temp"].fillna(20)
-    wind = 1 if weather is None else weather["wind"].fillna(1).clip(lower=0)
+    if weather is None:
+        ambient, wind = (20, 1) if clear_weather is None else (clear_weather["temp"], clear_weather["wind"])
+    else:
+        ambient = weather["temp"].fillna(fallback_temperature)
+        wind = weather["wind"].fillna(1).clip(lower=0)
     power = {}
     beam_fraction = {}
     for scope, roof in parameters.items():

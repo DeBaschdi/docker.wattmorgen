@@ -24,7 +24,8 @@ import logging
 import numpy as np
 import pandas as pd
 
-from data_sources import STRINGS, FORECAST, FORECAST_GRID, TZ, WEATHER_COLUMNS, get_json, line, weather_params
+from climate_reference import has_climate
+from data_sources import CFG, STRINGS, FORECAST, FORECAST_GRID, FORECAST_REQUIRED, TZ, WEATHER_COLUMNS, get_json, line, weather_params
 import forecast_audit as audit
 from output_config import ENSEMBLE_MEAN_LIVE, EXTENDED_LEADS, FORECAST_BOUNDS, SHORT_LEADS, WEATHER, WEATHER_LIVE
 from pv_model import on_weather_grid, predict
@@ -65,7 +66,8 @@ def member_weather(block, step, expected_members=None):
     frame = pd.DataFrame(block)
     frame.index = pd.to_datetime(frame.pop("time"), unit="s", utc=True) - pd.Timedelta(minutes=step)
     members = [frame.reindex(columns=[field + suffix for field in fields])
-               .set_axis(list(WEATHER_COLUMNS.values()), axis=1).dropna() for suffix in suffixes]
+               .set_axis(list(WEATHER_COLUMNS.values()), axis=1).dropna(subset=FORECAST_REQUIRED)
+               for suffix in suffixes]
     complete = pd.concat([pd.Series(1, index=member.index) for member in members], axis=1).count(axis=1)
     if not complete.ge(minimum).any():
         raise ValueError("Keine Ensembleintervalle mit genügend vollständigen Mitgliedern")
@@ -189,7 +191,8 @@ def read_band(now, stop, profile, weather, params, model, source, percentile):
     if result is None:
         return None
     members, raw, run, received = result
-    version = (received, profile.get("published"), percentile)
+    climate_available = any(member["temp"].isna().any() for member in members) and has_climate(CFG)
+    version = (received, profile.get("published"), percentile, climate_available)
     previous = BAND_CACHE.get(key)
     if previous is not None and previous[0] == version:
         return previous[1]

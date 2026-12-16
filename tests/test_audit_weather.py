@@ -44,7 +44,7 @@ class WeatherAuditTest(unittest.TestCase):
                 values = [10. + index, 10. + index, 10. + index]
                 if field == "wind_speed_10m" and index == 3:
                     values[2] = None
-                if field == "temperature_2m" and index == 4:
+                if field == "shortwave_radiation" and index == 4:
                     values[1:] = [None, None]
                 suffix = f"_member{index:02d}" if index else ""
                 data[field + suffix] = values

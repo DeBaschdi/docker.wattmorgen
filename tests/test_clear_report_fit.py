@@ -76,9 +76,31 @@ class ClearReportFitTest(unittest.TestCase):
         candidates = ordinary.assign(watts=1100.)
         ordinary_matrix, *_ = pv_model.day_grid(records.assign(reported=False), candidates)
         weighted_matrix, *_ = pv_model.day_grid(records, candidates)
-        self.assertEqual(weighted_matrix[42, 600], 700)
+        self.assertEqual(weighted_matrix[42, 600], 662)
         self.assertGreater(ordinary_matrix[42, 600], 900)
         self.assertEqual(len(records), 4 * len(slots))
+
+    def test_large_calendar_gaps_do_not_spread_a_report_across_the_season(self):
+        baseline = pd.DataFrame([
+            (day, slot, 800., False) for day in (20, 200) for slot in range(500, 741)
+        ], columns=["calendar_day", "minute", "watts", "reported"])
+        report = baseline.loc[baseline.calendar_day.eq(20)].assign(calendar_day=100, watts=400., reported=True)
+        fit, *_ = pv_model.day_grid(pd.concat([baseline, report]))
+        self.assertEqual(fit[100, 600], 500)
+        self.assertGreater(fit[103, 600], 500)
+        self.assertEqual(fit[107, 600], 800)
+        self.assertEqual(fit[70, 600], 800)
+
+    def test_report_tapers_to_the_nearest_independent_observation(self):
+        baseline = pd.DataFrame([
+            (day, slot, 800., False) for day in (20, 102, 200) for slot in range(500, 741)
+        ], columns=["calendar_day", "minute", "watts", "reported"])
+        report = baseline.loc[baseline.calendar_day.eq(20)].assign(calendar_day=100, watts=400., reported=True)
+        fit, *_ = pv_model.day_grid(pd.concat([baseline, report]))
+        self.assertEqual(fit[100, 600], 500)
+        self.assertEqual(fit[101, 600], 650)
+        self.assertEqual(fit[102, 600], 800)
+        self.assertEqual(fit[103, 600], 800)
 
     def test_build_counts_only_stable_real_report_minutes(self):
         baseline = pd.date_range("2025-03-29T08:00Z", periods=600, freq="min")
@@ -98,7 +120,7 @@ class ClearReportFitTest(unittest.TestCase):
             learned = pv_model.build_profile(quarter, eligible, iter([minutes]), reported=manual)
         scope = learned["strings"]["a"]
         row = pv_model.calendar_days(confirmed[:1])[0]
-        self.assertEqual(scope["tiles"]["power_w"][row][600], 700)
+        self.assertEqual(scope["tiles"]["power_w"][row][600], 764)
         self.assertEqual(scope["clear_report_days"], ["2026-03-29"])
         self.assertEqual(learned["clear_report_quarters"], {"2026-03-29": 39})
         self.assertLess(scope["training_minutes"], 1200)

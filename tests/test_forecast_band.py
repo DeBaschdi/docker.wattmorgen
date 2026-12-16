@@ -233,7 +233,7 @@ class ForecastBandTest(unittest.TestCase):
         measurement = pd.DataFrame(100., index=[now - pd.Timedelta(minutes=1)],
                                    columns=service.STRING_IDS)
 
-        def clear_curve(local_weather, profile, clear=False):
+        def clear_curve(local_weather, profile, clear=False, *, use_climate=True):
             return None, pd.DataFrame(1000., index=local_weather.index, columns=service.STRING_IDS)
 
         with patch.object(service, "predict", side_effect=clear_curve):
@@ -255,7 +255,7 @@ class ForecastBandTest(unittest.TestCase):
                    for watts in (100., 200., 400.)]
         profile = {}
 
-        def modeled_power(weather_input, received_profile, clear=False):
+        def modeled_power(weather_input, received_profile, clear=False, *, use_climate=True):
             self.assertIs(received_profile, profile)
             watts = pd.Series(1000., index=weather_input.index) if clear else weather_input["ghi"]
             return None, pd.DataFrame({scope:watts for scope in strings})

@@ -17,12 +17,16 @@
 
 """Check cold start, published ancestry and mixed historical strings."""
 from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 import pvlib
 
+import pv_model
 from settings import normalize
 from shade_profile import model_entries, period_points, power_curves, preview, weather_power
 from shade_settings import correction_periods, site_directory
@@ -78,8 +82,9 @@ class StartProfileTest(unittest.TestCase):
         self.assertAlmostEqual(curves[1].east.iat[0],diffuse.east.iat[0])
         manual = {"east":{"06-05":[{"time":"07:00","w":1100}]}}
         corrected = power_curves(sun,model,self.site,"UTC",manual,weather,terrain_horizon=horizon)
-        self.assertAlmostEqual(corrected[0].east.iat[0],1100.)
-        self.assertAlmostEqual(corrected[1].east.iat[0],1100.)
+        blended = .75 * 1100 + .25 * diffuse.east.iat[0]
+        self.assertAlmostEqual(corrected[0].east.iat[0],blended)
+        self.assertAlmostEqual(corrected[1].east.iat[0],blended)
 
     def test_new_measured_configuration_presets_satellite_and_respects_opt_out(self):
         plant = {**self.plant, "influx": {"url": "http://measurements:8086"},
@@ -133,7 +138,9 @@ class StartProfileTest(unittest.TestCase):
         self.assertGreater(east[9*60][1], west[9*60][1])
         self.assertGreater(west[18*60][1], east[18*60][1])
         changed = preview({}, cfg, "east", date(2026, 6, 5), [{"time": "12:00", "w": 1234}])
-        self.assertEqual(changed[12*60][2:], [1234, 0, 100])
+        learned, adjusted, learned_pct, manual_pct = changed[12*60][1:]
+        self.assertAlmostEqual(adjusted, learned + .7 * (1234 - learned), delta=.15)
+        self.assertEqual([learned_pct, manual_pct], [0, 100])
         older_profile = {"strings": {"east": {"tiles": {"daily": [[1]], "season": [[1]]}}}}
         self.assertEqual(preview(older_profile, cfg, "east", date(2026, 6, 5), []), east)
 
@@ -149,12 +156,13 @@ class StartProfileTest(unittest.TestCase):
         self.assertEqual(dates["06-15"],points("10:30","13:30",500))
         cfg = normalize({**self.plant, "strings": [self.east]})
         rows = preview({},cfg,"east",date(2027,6,15),[],intervals)
-        self.assertEqual(rows[630][2:], [500,0,100])
-        self.assertEqual(rows[810][2:], [600,0,100])
+        self.assertAlmostEqual(rows[630][2], rows[630][1] + .7 * (500 - rows[630][1]), delta=.15)
+        self.assertAlmostEqual(rows[810][2], rows[810][1] + .7 * (600 - rows[810][1]), delta=.15)
+        self.assertEqual(rows[630][3:], [0, 100])
         self.assertEqual(rows[720][4], 100)
         self.assertEqual(rows[900][4], 0)
         fixed = preview({},cfg,"east",date(2027,6,15),[{"time":"10:30","w":350}],intervals)
-        self.assertEqual(fixed[630][2],350)
+        self.assertAlmostEqual(fixed[630][2], rows[630][2] + .7 * (350 - rows[630][2]), delta=.15)
         period = correction_periods([{**options[0],"first":"12-29","last":"01-04"}])
         self.assertEqual(len(period_points(period)),7)
         three = {"first":"06-01", "last":"06-29",
@@ -162,7 +170,8 @@ class StartProfileTest(unittest.TestCase):
                  "at_end":[options[0]["at_end"][0],{"time":"12:00","w":170},options[0]["at_end"][1]]}
         extra = correction_periods([three])
         curve = preview({},cfg,"east",date(2027,6,15),[],extra)
-        self.assertEqual(curve[690][2:], [150,0,100])
+        self.assertAlmostEqual(curve[690][2], curve[690][1] + .7 * (150 - curve[690][1]), delta=.15)
+        self.assertEqual(curve[690][3:], [0, 100])
         with self.assertRaisesRegex(ValueError, "gleich viele"):
             correction_periods([{**three,"at_end":options[0]["at_end"]}])
         with self.assertRaisesRegex(ValueError, "überschneiden"):
@@ -235,6 +244,47 @@ class StartProfileTest(unittest.TestCase):
         self.assertEqual(list(power["archive"]), [2000, 2000])
         self.assertEqual(power["east"].iloc[0], 2000)
         self.assertGreater(power["east"].iloc[1], 0)
+
+    def test_support_counts_distinct_years_and_does_not_pool_partial_days(self):
+        minutes = np.arange(600, 615)
+        dates = pd.to_datetime(["2023-12-15", "2024-12-15", "2025-12-15"])
+        data = pd.DataFrame({"calendar_day": 349, "date": np.repeat(dates, len(minutes)),
+                             "minute": np.tile(minutes, len(dates))})
+        full = support_grid(data)
+        one_day = support_grid(data.iloc[:len(minutes)])
+        duplicate = support_grid(pd.concat([data.iloc[:len(minutes)]] * 3, ignore_index=True))
+        sparse = support_grid(data.iloc[[0, 1, 2, 18, 19, 20, 36, 37, 38]])
+        self.assertEqual(full[349, 40], 70)
+        self.assertEqual(one_day[349, 40], 23)
+        np.testing.assert_array_equal(one_day, duplicate)
+        self.assertFalse(sparse.any())
+
+    def test_pv_only_support_is_provisional_and_sunny_observations_are_recorded(self):
+        starts = pd.DatetimeIndex(["2023-12-15T08:00Z", "2024-12-15T08:00Z", "2025-12-15T08:00Z"])
+        times = starts[:0]
+        for start in starts:
+            times = times.append(pd.date_range(start, periods=300, freq="min"))
+        centers = times.floor("15min").unique() + pv_model.HALF_QUARTER
+        minutes = pd.DataFrame({"archive": 350.}, index=times)
+        quarters = pd.DataFrame({"archive": 350.}, index=centers)
+        suitable = quarters.notna()
+        measurements = pd.DataFrame({"ghi": 200., "dhi": 40., "dni": 700., "duration": 15.},
+                                    index=centers)
+        roof = {**self.archive, "geometry": {"kwp": 4, "tilt": 45, "azimuth": 180}}
+        with (TemporaryDirectory() as work,
+              patch.multiple(pv_model, STATE=Path(work), CFG={"train_from": "2023-01-01"},
+                             STRING_IDS=["archive"], MEASURED=[roof], POSITION=self.site,
+                             TZ="Europe/Berlin")):
+            provisional = pv_model.build_profile(quarters, suitable, [minutes])
+            measured = pv_model.build_profile(quarters, suitable, [minutes],
+                                               observations=measurements, trustworthy=measurements)
+        provisional_tiles = provisional["strings"]["archive"]["tiles"]
+        measured_tiles = measured["strings"]["archive"]["tiles"]
+        self.assertEqual(np.max(provisional_tiles["coverage_pct"]), 60)
+        self.assertNotIn("irradiance_coverage_pct", provisional_tiles)
+        self.assertEqual(np.max(measured_tiles["coverage_pct"]), 100)
+        self.assertEqual(np.max(measured_tiles["irradiance_coverage_pct"]), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

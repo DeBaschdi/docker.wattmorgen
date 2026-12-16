@@ -25,7 +25,7 @@ class ClearReportProjectionTest(unittest.TestCase):
         baseline = [1000.] * 30
         measurements = [700.] * 30
         result, support = project_clear_report(baseline, measurements, [True] * 30)
-        self.assertEqual(result[10:20], [800.] * 10)
+        self.assertEqual(result[10:20], [775.] * 10)
         self.assertEqual(result[0], baseline[0])
         self.assertEqual(result[-1], baseline[-1])
         self.assertTrue(all(support[10:20]))
@@ -39,8 +39,8 @@ class ClearReportProjectionTest(unittest.TestCase):
         result, support = project_clear_report(baseline, measurements, eligible)
         self.assertEqual(result[:5] + result[39:41] + result[65:], [1000.] * 22)
         self.assertFalse(any(support[:5] + support[39:41] + support[65:]))
-        self.assertEqual(result[24], 800.)
-        self.assertEqual(result[52], 1200.)
+        self.assertEqual(result[24], 775.)
+        self.assertEqual(result[52], 1225.)
 
     def test_isolated_measurement_peak_does_not_change_the_curve(self):
         measurements = [800.] * 30

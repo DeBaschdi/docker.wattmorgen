@@ -25,6 +25,7 @@ import sqlite3
 import pandas as pd
 
 from audit_privacy import ARCHIVE_NAME, checkpoint_plant, encoded, migrate_checkpoints
+from climate_reference import monthly_reference
 from data_sources import APP, CFG, STATE, STRINGS, TZ, actual, frame, get_json, time_filter
 
 ARCHIVE = STATE / ARCHIVE_NAME
@@ -120,9 +121,11 @@ def data_table(data):
 def model_checkpoint(shade, stamp):
     files = ("settings.py", "data_sources.py", "pv_model.py",
              "service.py", "forecast_band.py", "outputs.py", "output_config.py", "shade_profile.py", "start_profile.py", "shade_settings.py", "station_weather.py", "satellite_weather.py", "beam_shade.py", "solar_training_windows.py", "training_quality.py", "terrain_horizon.py", "forecast_audit.py", "requirements.lock")
-    files += ("ruc_ensemble.py", "weather_schedule.py", "audit_privacy.py", *(path.relative_to(APP).as_posix()
+    files += ("ruc_ensemble.py", "weather_schedule.py", "audit_privacy.py", "climate_reference.py",
+              "clear_reports.py", "clear_report_projection.py", "manual_shade.py", *(path.relative_to(APP).as_posix()
                for path in sorted((APP / "weather_models").glob("*.py"))))
     document = {"plant": checkpoint_plant(CFG), "shadow_profile": shade,
+                "climate_reference": monthly_reference(CFG),
                 "implementation": {file: (APP / file).read_text(encoding="utf-8") for file in files}}
     key = hashlib.sha256(encoded(document)).hexdigest()
     with connection() as conn:

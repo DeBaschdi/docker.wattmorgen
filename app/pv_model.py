@@ -35,15 +35,17 @@ from scipy.signal import find_peaks
 from beam_shade import (calibrated_diffuse, calibrated_gain, calibration_samples, confirmed_transmission,
                         diffuse_calibration_samples, diffuse_intervals, matched_minutes, roof_separation,
                         stable_intervals, transmission_samples)
-from clear_report_projection import REPORTED_DAY_WEIGHT, REPORT_INFLUENCE_DAYS, stable_power_minutes
+from clear_report_projection import REPORT_INFLUENCE_DAYS, report_adjustment, report_taper, stable_power_minutes
 from clear_reports import load_reports
+from climate_reference import local_weather
 from data_sources import (CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json,
                           recent_training_weather, training_inputs)
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
-from shade_settings import (PROFILE_VERSION, clear_report_directory, compatible_training_entries, profile_needs_training, read_profile,
+from shade_settings import (PROFILE_VERSION, clear_report_directory, compatible_training_entries, manual_shade_signature, profile_needs_training, read_profile,
                             shade_profile_path, training_signature, training_source_signatures)
 from solar_training_windows import MEASURED_SUN_MIN_ELEVATION, covered_spans, direct_exposure, sunny_intervals
 from start_profile import physical_components, support_grid, thermal_factor
+from manual_shade import align_archive, encode_anchors, fitting_weather, thermal_certainty
 from terrain_horizon import direct_visibility, normalise_horizon
 from training_quality import inspect_history
 import station_weather
@@ -514,7 +516,99 @@ def _sustained_bins(mask, minimum):
     return result
 
 
-def apply_clear_reports(curve, reported, ordinary):
+def shape_observations(samples):
+    """Keep separately measured days, with at least three readings per bin."""
+    if samples.empty:
+        return pd.DataFrame()
+    bins = samples.assign(slot=samples.minute // 5).groupby(["calendar_day", "date", "slot"])
+    values = bins.watts.median().where(bins.minute.nunique().ge(3))
+    return values.unstack("slot").reindex(columns=range(MINUTES // 5))
+
+
+def reconcile_shape(curve, observed_sky, ordinary, kwp):
+    """Bridge short reversals only where complete sunny measurements reject them."""
+    fine = shape_observations(observed_sky.loc[observed_sky.fine]) if not observed_sky.empty else pd.DataFrame()
+    if "irradiance_confirmed" in ordinary:
+        ordinary = ordinary.loc[ordinary.irradiance_confirmed]
+    measured = shape_observations(ordinary) if "date" in ordinary else pd.DataFrame()
+    references = ((fine, 3), (measured, 5))
+    if all(frame.empty for frame, _ in references):
+        return curve
+
+    result = curve.copy()
+    noise = max(8., kwp * 5)
+    for day, baseline in enumerate(curve):
+        features = []
+        for direction in (-1, 1):
+            peaks, details = find_peaks(direction * baseline, prominence=noise, wlen=81,
+                                        plateau_size=(None, 39))
+            for center, start, end, size in zip(peaks, details["left_bases"], details["right_bases"],
+                                                details["prominences"]):
+                # The extremum of a step-shaped feature can be right next to
+                # its edge. Locate both shoulders and include a whole bin on
+                # each side, without following a sloping flank for 40 minutes.
+                level = direction * baseline[center] - .94 * size
+                left = np.flatnonzero(direction * baseline[start:center] <= level)[-1] + start
+                right = np.flatnonzero(direction * baseline[center+1:end+1] <= level)[0] + center + 1
+                start = max(0, left-5)
+                end = min(MINUTES-1, right+5)
+                if baseline[start] <= 0 or baseline[end] <= 0:
+                    continue
+                shoulder = max(baseline[start], baseline[end])
+                if size >= shoulder * .04:
+                    features.append((size, direction, center, start, end, shoulder))
+        if not features:
+            continue
+        nearby = []
+        for frame, minimum in references:
+            if frame.empty:
+                continue
+            distances = (frame.index.get_level_values("calendar_day").to_numpy() - day + 183) % CALENDAR_DAYS - 183
+            seasonal = np.abs(distances) <= 14
+            if seasonal.sum() >= minimum:
+                nearby.append((frame.to_numpy()[seasonal], distances[seasonal], minimum))
+        if not nearby:
+            continue
+        rejected = []
+        supported = []
+        for size, direction, center, start, end, shoulder in features:
+            # Compare the shape, independent of each day's overall PV level.
+            left_slot, right_slot = start // 5, end // 5
+            center_slot = center // 5 - left_slot
+            for values, distance, minimum in nearby:
+                window = values[:, left_slot:right_slot + 1]
+                complete = np.isfinite(window).all(axis=1) & (window[:, [0, -1]] > 0).all(axis=1)
+                days = distance[complete]
+                if len(days) < minimum:
+                    continue
+                window = window[complete]
+                flank = (direction * window[:, [0, -1]]).max(axis=1)
+                interior = window[:, max(1, center_slot-1):min(window.shape[1]-1, center_slot+2)]
+                excursion = (direction * interior).max(axis=1) - flank
+                threshold = (size / shoulder) * .5 * window[:, [0, -1]].max(axis=1)
+                confirms = np.count_nonzero(excursion >= threshold)
+                if confirms >= 2 and confirms * 4 >= len(days):
+                    supported.append((start, end))
+                    break
+                bracketed = (np.any(days < 0) and np.any(days > 0)) or np.count_nonzero(days == 0) >= 2
+                if bracketed and confirms * 4 <= len(days) and confirms < 2:
+                    rejected.append((size, center, start, end))
+                    break
+
+        edited = np.zeros(MINUTES, dtype=bool)
+        for _, center, start, end in sorted(rejected, reverse=True):
+            # Adjacent artefacts can share a shoulder. Skip one only if its
+            # center has already been bridged or is backed by observations.
+            if any(left < center < right for left, right in supported) or edited[center]:
+                continue
+            positions = np.arange(start+1, end)
+            shoulders = np.unique([max(0, start-5), start, end, min(MINUTES-1, end+5)])
+            result[day, positions] = np.rint(PchipInterpolator(shoulders, result[day, shoulders])(positions))
+            edited[start:end+1] = True
+    return result
+
+
+def apply_clear_reports(curve, reported, ordinary, *, certainty=1.):
     """Blend a report into its local seasonal neighborhood."""
     if reported.empty:
         return curve
@@ -524,14 +618,9 @@ def apply_clear_reports(curve, reported, ordinary):
     report_slots = reported.index.get_level_values("minute").to_numpy()
     at_report = curve[report_days, report_slots]
     directly_observed = ordinary.reindex(reported.index).fillna(pd.Series(at_report, index=reported.index))
-    fraction = REPORTED_DAY_WEIGHT / (REPORTED_DAY_WEIGHT + 1)
-    target = directly_observed.to_numpy()*(1-fraction) + reported.to_numpy()*fraction
-    if not ordinary.empty:
-        # A reported reading can be the first observation at a solar minute.
-        has_background = np.isin(report_slots, ordinary.index.get_level_values("minute"))
-        target = np.where(has_background, target, reported.to_numpy())
-    else:
-        target = reported.to_numpy()
+    has_background = np.isin(report_slots, ordinary.index.get_level_values("minute"))
+    target = directly_observed.to_numpy() + report_adjustment(
+        reported, directly_observed, has_background=has_background, certainty=certainty)
     difference = target - at_report
     for sign in (-1, 1):
         edge = np.full(len(reported), REPORT_INFLUENCE_DAYS)
@@ -542,7 +631,7 @@ def apply_clear_reports(curve, reported, ordinary):
         for step in range(1, REPORT_INFLUENCE_DAYS):
             reachable = step < edge
             neighbor = (report_days[reachable] + sign * step) % CALENDAR_DAYS
-            taper = 1 - step / edge[reachable]
+            taper = report_taper(step, edge[reachable])
             indices = (neighbor, report_slots[reachable])
             np.add.at(offsets, indices, difference[reachable]*taper)
             np.add.at(weights, indices, taper)
@@ -559,8 +648,12 @@ def day_grid(samples, candidates=None, observed_sky=None, *, roof_kwp=None):
     if reduced.empty:
         raise ValueError("Keine bestätigten sonnigen SMA-Minuten")
     reported = reduced.iloc[:0]
+    report_certainty = 1.
     if "reported" in samples:
-        reported = samples.loc[samples.reported].groupby(key).watts.median()
+        explicit = samples.loc[samples.reported].groupby(key)
+        reported = explicit.watts.median()
+        if "report_certainty" in samples:
+            report_certainty = explicit.report_certainty.median().reindex(reported.index).fillna(1.).to_numpy()
         reduced = samples.loc[~samples.reported].groupby(key).watts.median()
     dates, slots = (reduced.index.get_level_values(level) for level in (0, 1))
     matrix[dates,slots] = reduced.to_numpy()
@@ -604,7 +697,13 @@ def day_grid(samples, candidates=None, observed_sky=None, *, roof_kwp=None):
     rounded, protected = interpolate_daylight(rounded,np.maximum(references,observations))
     if roof_kwp is not None and observed_sky is not None:
         rounded = reconcile_observations(rounded, observed_sky, roof_kwp, reported)
-    rounded = apply_clear_reports(rounded, reported, reduced)
+        ordinary = samples.loc[~samples.reported] if "reported" in samples else samples
+        shaped = reconcile_shape(rounded, observed_sky, ordinary, roof_kwp)
+        adjusted = np.count_nonzero(shaped != rounded)
+        if adjusted:
+            logging.info("Profilform: %d Minuten durch unabhängige Sonnentage abgeglichen", adjusted)
+        rounded = shaped
+    rounded = apply_clear_reports(rounded, reported, reduced, certainty=report_certainty)
     return rounded, days, raised, restored, protected
 
 
@@ -1031,13 +1130,31 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
     gains = {scope: stats["gain"] for scope, stats in calibration.items()}
 
     def normalize_at(values, sample_sun, user_windows=None):
-        weather = on_index(weather_hourly[["ghi","dni","dhi","temp","wind"]], sample_sun.index)
-        weather = apply_observations(weather, observations, sample_sun)
-        power = normalized_power(values.set_axis(sample_sun.index), sample_sun, weather).set_axis(values.index)
-        if user_windows is not None:
-            missing = weather[["ghi","dni","dhi","temp","wind"]].isna().any(axis=1).set_axis(values.index)
-            power = power.mask(user_windows.mul(missing, axis=0), values)
-        return power
+        fields = ["ghi", "dni", "dhi", "temp", "wind"]
+        power = values.copy()
+        certainty = pd.Series(1., index=values.index, dtype="float32")
+        if weather_hourly is not None:
+            weather = apply_observations(on_index(weather_hourly[fields], sample_sun.index), observations, sample_sun)
+            power = normalized_power(values.set_axis(sample_sun.index), sample_sun, weather).set_axis(values.index)
+        if user_windows is not None and (reported_rows := user_windows.any(axis=1)).any():
+            reported_sun = sample_sun.loc[reported_rows.to_numpy()]
+            archive = (align_archive(weather_hourly, reported_sun.index, fields) if weather_hourly is not None else
+                       pd.DataFrame(np.nan, index=reported_sun.index, columns=fields))
+            supplied = apply_observations(archive, observations, reported_sun)
+            radiation, thermal = fitting_weather(POSITION, reported_sun, CFG, STATE, observed=supplied)
+            measured = values.loc[reported_rows].set_axis(reported_sun.index)
+            normalized = normalized_power(measured, reported_sun, radiation.join(thermal[["temp", "wind"]]))
+            if weather_hourly is None:
+                reference = local_weather(reported_sun.index, CFG)
+                clear = POSITION.get_clearsky(reported_sun.index, solar_position=reported_sun).reindex(
+                    columns=["ghi", "dni", "dhi"], fill_value=0)
+                for spec in MEASURED:
+                    normalized[spec["id"]] *= thermal_factor(reported_sun, spec["geometry"], clear,
+                                                             reference.temp, reference.wind)
+            power.loc[reported_rows] = power.loc[reported_rows].mask(
+                user_windows.loc[reported_rows], normalized.set_axis(power.loc[reported_rows].index))
+            certainty.loc[reported_rows] = thermal_certainty(thermal).astype("float32")
+        return power, certainty
     for number, minutes in enumerate(months, 1):
         if stage_progress and analysing_cached_months and month_count:
             message = f"Minutenprofile auswerten · Monat {number} von {month_count}"
@@ -1069,7 +1186,7 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             bands = np.searchsorted(TWILIGHT_EDGES,elevation[mask],side="right")-1
             twilight_power = minutes.loc[mask]
             if weather_hourly is not None:
-                twilight_power = normalize_at(twilight_power, minutes_sun.loc[mask])
+                twilight_power, _ = normalize_at(twilight_power, minutes_sun.loc[mask])
             for scope in STRING_IDS:
                 observed = twilight_power[scope].to_numpy()
                 matched = twilight_valid[scope].reindex(centers[mask],fill_value=False).to_numpy()
@@ -1109,8 +1226,8 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
         if user_windows is not None:
             user_windows = user_windows.loc[minutes.index]
         kept_quarters = centers[keep.to_numpy()]
-        if weather_hourly is not None:
-            minutes = normalize_at(minutes, sun, user_windows)
+        if weather_hourly is not None or user_windows is not None:
+            minutes, report_certainty = normalize_at(minutes, sun, user_windows)
         corroborated = exposure = None
         if site_sunny is not None:
             check = site_sunny.loc[minutes.index].any(axis=1)
@@ -1153,6 +1270,7 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             if user_windows is not None:
                 used = user_windows.loc[valid, scope]
                 fitted["reported"] = used.to_numpy()
+                fitted["report_certainty"] = report_certainty.loc[valid].to_numpy()
                 weighted_quarters[scope].update(fitted_quarters[used.to_numpy()])
             spool.append(("confirmed", scope), fitted)
     profile = {"published":pd.Timestamp.now(tz="UTC").isoformat(),
@@ -1217,6 +1335,7 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
         tiles = profile["strings"][scope]["tiles"]
         reported_rows = valid.loc[valid.reported] if "reported" in valid else valid.iloc[:0]
         ordinary_rows = valid.loc[~valid.reported] if "reported" in valid else valid
+        tiles["independent_minutes"] = encode_anchors(ordinary_rows)
         coverage = support_grid(ordinary_rows)
         if not has_weather_context:
             # PV alone can teach a provisional shape, including persistent
@@ -1505,6 +1624,8 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
         incomplete = [scope for scope in inputs if "power_w" not in profile["strings"].get(scope, {}).get("tiles", {})]
         profile.update(training_signature=signature, training_sources=inputs, station_samples=observed_counts,
                        recent_windows=windows)
+        if (correction_signature := manual_shade_signature(CFG)) is not None:
+            profile["manual_shade_signature"] = correction_signature
         if reports or old_reports:
             profile.update(clear_reports=reports, clear_report_windows=report_windows)
         if incomplete:
@@ -1533,12 +1654,14 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
         raise
 
 
-def prediction_curves(weather, profile, clear=False):
+def prediction_curves(weather, profile, clear=False, *, use_climate=True):
     return power_curves(sun_data(weather.index), model_entries(CFG, profile), POSITION, TZ,
                         profile.get("shade_overrides"), None if clear else weather, profile.get("shade_periods"),
-                        terrain_horizon=CFG.get("terrain_horizon"))
+                        terrain_horizon=CFG.get("terrain_horizon"),
+                        climate=(lambda times: local_weather(times, CFG)) if use_climate else None,
+                        manual_context=(CFG, STATE))
 
 
-def predict(weather, profile, clear=False):
-    measured_sun, expected, _, _ = prediction_curves(weather, profile, clear)
+def predict(weather, profile, clear=False, *, use_climate=True):
+    measured_sun, expected, _, _ = prediction_curves(weather, profile, clear, use_climate=use_climate)
     return measured_sun, expected

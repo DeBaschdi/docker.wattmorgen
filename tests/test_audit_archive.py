@@ -87,13 +87,17 @@ class CheckpointTest(unittest.TestCase):
                "forecast": {"weather_model": "auto", "weather_chain": {"short": "ruc", "token": "never-archive"}},
                "strings": [{"db": "readings", "measurement": "power", "field": "roof", "tag": "channel",
                             "tag_value": "south", "geometry": {"kwp": 5, "token": "never-archive"}}]}
-        with patch.object(forecast_audit, "CFG", cfg):
+        climate = {"temp": [15.] * 12, "wind": [3.] * 12}
+        with patch.object(forecast_audit, "CFG", cfg), patch.object(forecast_audit, "monthly_reference", return_value=climate):
             key = forecast_audit.model_checkpoint({}, self.now)
         with forecast_audit.connection() as conn:
             payload = conn.execute("SELECT payload FROM snapshots WHERE key=?", (key,)).fetchone()[0]
         raw = gzip.decompress(payload)
         self.assertNotIn(b"never-archive", raw)
-        plant = json.loads(raw)["plant"]
+        checkpoint = json.loads(raw)
+        self.assertEqual(checkpoint["climate_reference"], climate)
+        self.assertIn("climate_reference.py", checkpoint["implementation"])
+        plant = checkpoint["plant"]
         self.assertEqual(plant["forecast"]["weather_chain"], {"short": "ruc"})
         self.assertEqual(plant["strings"][0]["tag_value"], "south")
         self.assertEqual(plant["strings"][0]["geometry"], {"kwp": 5})

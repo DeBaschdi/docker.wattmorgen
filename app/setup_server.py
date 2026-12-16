@@ -732,6 +732,7 @@ class Setup(BaseHTTPRequestHandler):
                         extra={"operation":"debug"})
 
     def shade(self, body, save):
+        from manual_shade import keep_observation_dates, keep_period_dates
         from shade_profile import preview
         with SAVE_LOCK:
             config = load()
@@ -743,10 +744,12 @@ class Setup(BaseHTTPRequestHandler):
             month_day = day.strftime("%m-%d")
             overrides = config["shade_overrides"]
             saved = overrides.get(scope, {}).get(month_day, [])
-            points = correction_points(body["points"]) if "points" in body else saved
+            points = (keep_observation_dates(correction_points(body["points"]), saved, day)
+                      if "points" in body else saved)
             all_periods = config["shade_periods"]
             saved_periods = all_periods.get(scope, [])
-            periods = correction_periods(body["periods"]) if "periods" in body else saved_periods
+            periods = (keep_period_dates(correction_periods(body["periods"]), saved_periods, day.year)
+                       if "periods" in body else saved_periods)
             directory = site_directory(config)
             profile_path = shade_profile_path(directory, config)
             profile = json.loads(profile_path.read_text(encoding="utf-8")) if profile_path.is_file() else {}
@@ -762,7 +765,7 @@ class Setup(BaseHTTPRequestHandler):
                     all_periods[scope] = periods
                 else:
                     all_periods.pop(scope, None)
-                save_config(config)
+                save_config(config, CONFIG)
             observed_through = None
             if not save and body.get("observed") is True:
                 observed_through = read_report_state(clear_report_directory(config)).get("reports", {}).get(day.isoformat())

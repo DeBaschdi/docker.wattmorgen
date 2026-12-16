@@ -90,6 +90,30 @@ class SaveAndStartTest(unittest.TestCase):
     def save(self, payload):
         return self.request("config", payload)
 
+    def test_profile_upgrade_and_removal_of_legacy_manual_observations(self):
+        scope = next(row["id"] for row in self.base["strings"] if "db" in row)
+        points = [{"time": "11:30", "w": 1600}, {"time": "12:15", "w": 2100}]
+        config = {**self.base, "shade_overrides": {scope: {"06-10": points}},
+                  "shade_periods": {scope: [{"first": "06-11", "last": "06-16",
+                                             "at_start": points, "at_end": points}]}}
+        prior = {**self.seed(config), "profile_version": shade_settings.PROFILE_VERSION-1,
+                 "clear_reports": {"2025-06-05": "2025-06-06T00:00:00+00:00"}}
+        setup_server.save_config(prior, self.profile_path(config))
+        self.assertTrue(shade_settings.profile_needs_training(prior, config))
+        self.assertEqual(shade_settings.compatible_training_entries(prior, config), prior["strings"])
+
+        completed = {**prior, "profile_version": shade_settings.PROFILE_VERSION,
+                     "manual_shade_signature": shade_settings.manual_shade_signature(config)}
+        setup_server.save_config(completed, self.profile_path(config))
+        self.assertFalse(shade_settings.profile_needs_training(shade_settings.read_profile(self.profile_path(config)), config))
+        first = self.request("shade", {"scope": scope, "date": "2026-06-10", "points": points})
+        self.assertEqual(first["points"], points)
+        self.request("shade", {"scope": scope, "date": "2026-06-10", "points": [], "periods": []})
+        revised = settings.load()
+        self.assertTrue(shade_settings.profile_needs_training(completed, revised))
+        self.assertFalse(revised["shade_overrides"] or revised["shade_periods"])
+        self.assertEqual(shade_settings.read_profile(self.profile_path(config))["clear_reports"], prior["clear_reports"])
+
     def test_identical_settings_keep_state_and_never_schedule(self):
         original = self.config_path.stat().st_mtime_ns
         result = self.save(self.base)

@@ -82,6 +82,23 @@ class NightlyTrainingTest(unittest.TestCase):
         self.assertFalse(pv_model.recent_day_ready(self.first, self.stop, rows.iloc[:-1], clouds))
         self.assertTrue(sunny_intervals(clouds, self.position).empty)
 
+    def test_low_sun_uses_observations_and_waits_for_missing_late_readings(self):
+        position = ClearSky(elevation=7)
+        rows = self.rows.set_axis(self.rows.index + pv_model.HALF_QUARTER)
+        weather = self.weather.assign(ghi=92., dhi=22.)
+        history = pv_model.inspect_history(rows, [self.spec], "UTC")
+        windows = sunny_intervals(weather, position)
+        with patch.object(pv_model, "POSITION", position):
+            flags = pv_model.recent_training_selection(rows, history, weather, self.thermal, windows)
+            self.assertTrue(flags.a.iloc[1:-1].all())
+            self.assertFalse(flags.a.iloc[0])
+            self.assertFalse(flags.a.iloc[-1])
+            self.assertTrue(pv_model.recent_day_ready(self.first, self.stop, rows, weather))
+            self.assertFalse(pv_model.recent_day_ready(self.first, self.stop, rows, weather.iloc[:-1]))
+            span = {self.first.date(): (self.first, self.stop)}
+            reported = pv_model.reported_training_selection(rows, history, span, measured_sun=windows)
+            pd.testing.assert_frame_equal(reported, flags)
+
     def test_later_arriving_valid_window_applies_once_then_leaves_queue(self):
         day = self.first.date()
         when = self.stop + pd.Timedelta(hours=2)

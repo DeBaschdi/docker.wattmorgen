@@ -111,9 +111,12 @@ def report_projection(config, source, profile, day, through):
     import pandas as pd
     import pvlib
 
+    from climate_reference import local_weather
     from clear_report_projection import project_clear_report
+    from manual_shade import archive_thermal_inputs, fitting_weather, thermal_certainty
     from settings import influx_query, quoted
     from shade_profile import learned_power, model_entries, power_curves, preview_times
+    from shade_settings import site_directory
     from solar_training_windows import direct_exposure
     from start_profile import thermal_factor
     from training_quality import QUARTER_LIMIT
@@ -148,16 +151,35 @@ def report_projection(config, source, profile, day, through):
     tiles = model.get("tiles", {})
     grid_sun = position.get_solarposition(times)
     terrain = config.get("terrain_horizon")
-    before, _, _, _ = power_curves(grid_sun, models, position, zone, terrain_horizon=terrain)
+    def climate(index):
+        return local_weather(index, config)
+
+    state = site_directory(config) if "influx" in config else None
+    options = {"terrain_horizon": terrain, "climate": climate, "manual_context": (config, state),
+               "overrides": config.get("shade_overrides"), "periods": config.get("shade_periods")}
+    before, _, _, _ = power_curves(grid_sun, models, position, zone, **options)
     before = before[scope].clip(lower=0, upper=source.get("inverter_limit_w"))
     reference = before.to_numpy()
+    roof = model["geometry"]
+    clear = position.get_clearsky(times, solar_position=grid_sun)
+    reference_weather = climate(times)
+    reference_factor = thermal_factor(grid_sun, roof, clear, reference_weather.temp, reference_weather.wind).to_numpy()
     if "power_w" in tiles:
         reference = learned_power(grid_sun, np.asarray(tiles["power_w"]), position, zone, tiles.get("twilight_w"))
         if model.get("temperature_normalized"):
-            radiation = position.get_clearsky(times, solar_position=grid_sun)
-            reference = reference * thermal_factor(grid_sun, model["geometry"], radiation, 20, 1).to_numpy()
-    adjusted, used = project_clear_report(reference, measured, valid.to_numpy())
-    after, _, _, _ = power_curves(grid_sun, models, position, zone, terrain_horizon=terrain,
+            reference = reference * reference_factor
+    matched_sun = sun.loc[valid.to_numpy()]
+    projected = power.to_numpy(copy=True)
+    certainty = np.ones(len(times))
+    if not matched_sun.empty:
+        archive = archive_thermal_inputs(matched_sun.index, state)
+        radiation, thermal = fitting_weather(position, matched_sun, config, state, archive=archive)
+        observed_factor = thermal_factor(matched_sun, roof, radiation, thermal.temp, thermal.wind).to_numpy()
+        projected[valid] *= np.divide(reference_factor[valid], observed_factor, out=np.ones(len(observed_factor)),
+                                      where=(observed_factor >= .65) & (observed_factor <= 1.4))
+        certainty[valid] = thermal_certainty(thermal)
+    adjusted, used = project_clear_report(reference, projected, valid.to_numpy(), certainty=certainty)
+    after, _, _, _ = power_curves(grid_sun, models, position, zone, **options,
                                   report_preview={scope: np.asarray(adjusted) - reference})
     after = after[scope].clip(lower=0, upper=source.get("inverter_limit_w")).round(1)
     labels = times.tz_convert(zone).strftime("%H:%M")

@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from data_sources import FORECAST_GRID
+from data_sources import FORECAST_GRID, FORECAST_REQUIRED
 from pv_model import sun_data
 from weather_models.dwd import RUC_MODEL
 from weather_models.model import minimum_members
@@ -160,7 +160,8 @@ def radiation_members(now, stop, weather, *, grid=None):
     for direct, diffuse in radiation[:, :, enough]:
         beam = direct[positions]
         dni = np.divide(beam, cosine, out=np.zeros_like(beam), where=cosine > 0.02).clip(0, 1400)
-        members.append(base.loc[keep].assign(ghi=beam + diffuse[positions], dni=dni, dhi=diffuse[positions]).dropna())
+        members.append(base.loc[keep].assign(ghi=beam + diffuse[positions], dni=dni, dhi=diffuse[positions])
+                       .dropna(subset=FORECAST_REQUIRED))
     archive_values = radiation[:, :, enough]
     raw = {"source": BASE, "grid": grid_id, "cell": cell, "run": run.isoformat(),
            "hour_start": [stamp.isoformat() for stamp in good_hours], "incomplete": not bool(complete.all()),

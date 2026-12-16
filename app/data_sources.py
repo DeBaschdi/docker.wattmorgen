@@ -51,6 +51,7 @@ MEASURED = [spec for spec in STRINGS if "db" in spec]
 FORECAST_GRID = CFG["forecast_weather_grid"]
 ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
 WEATHER_COLUMNS = dict(zip(VARS.split(","), ["ghi", "dni", "dhi", "temp", "wind"]))
+FORECAST_REQUIRED = ["ghi", "dni", "dhi", "wind"]
 TZ = CFG["timezone"]
 MQTT_OUTPUT = None
 WEATHER_POOL = ThreadPoolExecutor(max_workers=3)
@@ -169,11 +170,13 @@ def weather_from_snapshot(snapshot, first, stop):
         columns = ["ghi","dni","dhi","temp","wind","rh","low_cloud"]
         if "source_interval_min" in hourly:
             columns.append("source_interval_min")
-        hourly_weather=hourly.rename(columns=WEATHER_COLUMNS)[columns]
+        hourly_weather=hourly.rename(columns=WEATHER_COLUMNS).reindex(columns=columns)
         values=[hourly_weather.set_axis(hourly_weather.index-pd.Timedelta(minutes=minute))
                 for minute in (52.5,37.5,22.5,7.5)]
         weather=pd.concat(values).sort_index()
-    weather=weather.loc[(weather.index>=first)&(weather.index<stop)].dropna(subset=list(WEATHER_COLUMNS.values()))
+    if "temp" not in weather:
+        weather["temp"] = float("nan")
+    weather=weather.loc[(weather.index>=first)&(weather.index<stop)].dropna(subset=FORECAST_REQUIRED)
     interval = weather.pop("source_interval_min") if "source_interval_min" in weather else step
     return weather.assign(weather_model=model,weather_interval_min=interval)
 

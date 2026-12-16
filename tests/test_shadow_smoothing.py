@@ -27,6 +27,7 @@ from pv_model import (
     cap_unconfirmed_peaks,
     interpolate_daylight,
     reconcile_observations,
+    reconcile_shape,
     unsupported_peak_interiors,
 )
 
@@ -156,6 +157,34 @@ class ShadowSmoothingTest(unittest.TestCase):
         self.assertGreater(fit[102, 512], 980)
         uncertain = samples.loc[samples.date.dt.year < 2026]
         self.assertEqual(reconcile_observations(profile, uncertain, 5, reported)[102, 512], 500)
+
+    def test_final_shape_removes_training_artifacts_and_preserves_measured_shade(self):
+        minutes = np.arange(MINUTES)
+        baseline = np.maximum(0, 3600 - (minutes-800)**2 / 70).astype(int)
+        baseline[762:787] -= 700
+        candidate = baseline.copy()
+        candidate[694:704] -= 700
+        candidate[710:720] -= 195
+        candidate[849:859] += 610
+        curve = np.tile(candidate, (CALENDAR_DAYS, 1))
+        observed = pd.DataFrame([
+            (day, date, minute, value * scale, True)
+            for day, date, scale in ((152, "2024-06-01", .93), (155, "2025-06-03", 1.05),
+                                     (157, "2025-06-05", 1.02), (163, "2025-06-11", .98),
+                                     (166, "2026-06-13", 1.), (172, "2026-06-19", 1.09))
+            for minute, value in enumerate(baseline) if 650 <= minute < 900
+        ], columns=["calendar_day", "date", "minute", "watts", "fine"])
+        adjusted = reconcile_shape(curve, observed, pd.DataFrame(), 6)
+        self.assertLess(abs(adjusted[160, 699] - baseline[699]), 55)
+        self.assertLess(abs(adjusted[160, 715] - baseline[715]), 55)
+        self.assertLess(abs(adjusted[160, 854] - baseline[854]), 55)
+        np.testing.assert_array_equal(adjusted[160, 759:790], baseline[759:790])
+
+        # A single complete sunny window and two partial days do not establish shape.
+        incomplete = observed.loc[observed.calendar_day.isin([155, 163, 166])].copy()
+        incomplete = incomplete.loc[~incomplete.calendar_day.isin([163, 166]) | ~incomplete.minute.between(685, 714)]
+        provisional = reconcile_shape(curve, incomplete, pd.DataFrame(), 6)
+        self.assertEqual(provisional[160, 699], candidate[699])
 
 if __name__ == "__main__":
     unittest.main()
