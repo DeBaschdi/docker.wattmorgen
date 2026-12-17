@@ -1,22 +1,3 @@
-<!--
-Copyright (C) 2026 Bastian Kleinschmidt
-SPDX-License-Identifier: AGPL-3.0-only
-
-This file is part of Wattmorgen.
-
-Wattmorgen is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License.
-
-Wattmorgen is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
--->
-
 # Wattmorgen
 
 [Deutsch](AGENTS_de.md)
@@ -29,4 +10,4 @@ The weather-only and combined curves must use the exact model chain selected in 
 
 Keep the local repository as the source for deployed builds. Check the deployed code against the local tree after an Unraid rollout. Update the example configuration, documentation and any affected Web UI screenshots together.
 
-Add the project's AGPL notice at the top of new project files. Record licences for third-party data separately.
+Add the project's AGPL notice at the top of new source files. Keep Markdown documentation free of licence boilerplate. Record licences for third-party data separately.

@@ -2,6 +2,26 @@
 
 [Deutsch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/CHANGELOG_de.md)
 
+## 1.2.0
+
+Changes since 1.1.0.
+
+### Added
+
+- Sort the weather model comparison by yield accuracy, detection of sustained peaks and dips, or a weighted combination. The default weights are 60% for yield and 40% for peaks and dips, with a matching tolerance of 60 minutes. The Wattmorgen ranking and the Grafana export use the same scores.
+
+### Changed
+
+- Upgrade the clear-sky profile from V11 to V12. Wattmorgen retrains configured PV measurement sources in the background after the image upgrade. It uses the compatible saved profile during training and switches to V12 as soon as the new profile is ready. Existing corrections and clear-day reports are retained.
+- Use site-specific climate averages for the clear-sky curve and to fill missing temperature and wind values. Weather forecasts continue to use weather model data for the target time where available.
+- Use independently confirmed sunlight to learn at low sun angles and to resolve changes in shade between seasons. Check implausible PV readings, unreliable spikes and abrupt jumps between neighbouring calendar days against the available irradiance data. Average terrain shade crossings over the output interval.
+- Group clear-day reports under **Shade corrections**. When eligible reported days cover the same calendar minute, the more recent measurement has priority. Existing point corrections use the same dated, temperature-aware training path.
+- Refresh the Kachelmannwetter forecast hourly, within its rolling request budget. Prefer finer grids when their coverage overlaps. The hourly grid covers up to 24 hours, the three-hour grid up to five days and the six-hour grid up to ten days.
+
+### Fixed
+
+- Correct the conversion of horizontal direct and diffuse radiation in GeoSphere forecasts.
+
 ## 1.1.0
 
 Changes since 1.0.0.

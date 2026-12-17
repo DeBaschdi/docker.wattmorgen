@@ -1,22 +1,3 @@
-<!--
-Copyright (C) 2026 Bastian Kleinschmidt
-SPDX-License-Identifier: AGPL-3.0-only
-
-This file is part of Wattmorgen.
-
-Wattmorgen is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License.
-
-Wattmorgen is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
--->
-
 # Wattmorgen
 
 [Deutsch](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README_de.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
@@ -41,16 +22,24 @@ Wattmorgen is a self-hosted Docker service for solar power (W or kW) and daily e
 
 ## How Wattmorgen learns shade
 
-Wattmorgen starts with a calculated clear-sky curve for each roof. Site coordinates give the sun position. Module capacity, tilt and azimuth determine how much of that light the panels can receive. If you load a PVGIS terrain horizon, the calculation accounts for hills and mountains from the first day.
+Wattmorgen starts with a calculated clear-sky curve for each roof. Site coordinates give the sun position. Module capacity, tilt and azimuth determine how much of that light the panels can receive. Typical temperature and wind for the location determine the conditions shown in the clear-sky curve. With a PVGIS terrain horizon, Wattmorgen accounts for hills and mountains from the first day. A quarter-hour that contains a terrain crossing uses the average of its minute values.
 
-1. **Check the PV history.** Wattmorgen reads power measurements from InfluxDB for the period you select. It checks the quarter-hour readings for missing or implausible values and for stretches where differently oriented arrays report almost identical power. It leaves out suspect intervals during training and keeps the original measurements.
-2. **Find usable sunlight.** ERA5 provides historical weather and helps account for temperature, wind and snow. Satellite irradiance or readings from a suitable station help identify stable sunlight at the site. A sunny morning or afternoon can be enough. Wattmorgen checks which roofs could receive direct sunlight at that time. A second string helps only when its measurements and orientation give it a useful view of the same event.
+1. **Check the PV history.** Wattmorgen reads power measurements from InfluxDB for the period you select. It checks the quarter-hour readings for missing or implausible values and for stretches where differently oriented arrays report almost identical power. It compares sustained high readings with the output the configured roof could receive in full sunlight. It leaves out suspect intervals during training and keeps the original measurements.
+2. **Find usable sunlight.** ERA5 provides historical weather and helps account for temperature, wind and snow. With fine satellite or station data, Wattmorgen can recognise stable direct sunlight even when the sun is low and measured horizontal irradiance differs from the calculated reference. A sunny morning or afternoon can be enough. A differently oriented string helps when both roofs could receive direct light. With PV readings alone, the learned curve has lower confidence.
 3. **Learn at the sun position.** Wattmorgen checks minute-level PV readings inside usable windows. Where the data supports it, it calibrates the expected unshaded output and estimates how much direct light reaches each string. A repeated dip at a similar sun position on independent days is stronger evidence of shade than a single drop. The forecast applies that evidence to direct light and accounts for diffuse light separately.
-4. **Build the annual profile.** Wattmorgen combines the evidence by roof, interpolates between supported points and uses the calculated curve where measurement coverage is weak. After training, the same profile supports the clear-sky curve and the weather forecast. Saved manual corrections take precedence.
+4. **Build the annual profile.** Wattmorgen compares repeated sunny windows at similar sun positions after accounting for the irradiance on each roof. It checks short bumps within a day and broad jumps between neighbouring calendar days against measured sunny windows. It interpolates only where the observations support the change. Four consistent sunny days with fine irradiance measurements can establish a changed shade pattern in the same season when the older measurements show a clear difference. Where measurements provide enough evidence, Wattmorgen learns separate adjustments for direct and diffuse light.
 
-After local sunset, Wattmorgen checks the day for new usable windows. With suitable satellite or station measurements, a clear spell can enter training that evening, while ERA5 is still catching up. The **Shade training** tab lists days with outstanding data and when they will be checked again. A day disappears from the list when its check finishes. If you observed clear weather at the site, you can report today or yesterday to give eligible PV readings more weight. Open the reported day in the shade preview to compare the learned curve with measured power.
+After local sunset, Wattmorgen checks the day for new usable windows. With suitable satellite or station measurements, a clear spell can enter training that evening, while ERA5 is still catching up. The **Shade training** tab lists days with outstanding data and when they will be checked again. A day disappears from the list when its check finishes. Under **Shade corrections**, you can report clear weather for today or yesterday to give eligible PV readings more weight. If two reports cover the same calendar minute, the newer eligible reading takes priority. Open the reported day in the shade preview to compare the learned curve with measured power.
 
 Repeated observations improve the profile. A small cloud, snow on the modules or an unmeasured power limit can still resemble shade. The **Shade training** tab shows the active phase, the data being used and both progress indicators. [Training data and operation](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md#measurement-requirements-for-training)
+
+## Clear-sky profile accuracy
+
+In a 48-day holdout test using the full measurement history, the five-string installation achieved **90.35% curve agreement with Wattmorgen 1.1.0 (V11)** and **89.45% with 1.2.0 (V12)**. V12 scored higher in all 15 single- and two-string cases. The report lists each result and explains the test. [Clear-sky profile comparison](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ACCURACY.md)
+
+### Help Wattmorgen learn shade
+
+Confirm a sunny day under **Shade corrections → Report a sunny day**. Wattmorgen gives eligible readings more weight, which can help it learn the shade pattern sooner. You can report today or yesterday. Choose periods with steady sunshine, snow-free modules and normal operation. [How to report a sunny day](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN.md#reporting-a-clear-day)
 
 ## Screenshots
 
@@ -61,7 +50,7 @@ Repeated observations improve the profile. A small cloud, snow on the modules or
 
 </details>
 
-All screenshots use sample data. The Web UI shows Wattmorgen 1.1.0, and the Grafana screenshots show the dashboard exported by that version.
+All screenshots use sample data.
 
 <details>
 <summary><strong>MQTT output</strong></summary>

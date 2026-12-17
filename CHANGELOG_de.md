@@ -2,6 +2,26 @@
 
 [English](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/CHANGELOG.md)
 
+## 1.2.0
+
+Änderungen gegenüber 1.1.0.
+
+### Neu
+
+- Der Wettermodellvergleich lässt sich nach Ertragsgenauigkeit, erkannten länger anhaltenden Spitzen und Einbrüchen oder einer Gesamtwertung sortieren. Voreingestellt sind 60 % für den Ertrag, 40 % für Spitzen und Einbrüche sowie eine Zeittoleranz von 60 Minuten. Wattmorgen und der Grafana-Export verwenden dieselbe Bewertung.
+
+### Geändert
+
+- Das Schönwetterprofil wechselt von V11 auf V12. Nach dem Image-Upgrade trainiert Wattmorgen die eingerichteten PV-Messquellen im Hintergrund neu. Bis dahin verwendet es das passende gespeicherte Profil. Sobald V12 fertig ist, übernimmt es das Profil automatisch. Korrekturen und Schönwettermeldungen bleiben erhalten.
+- Die Schönwetterkurve verwendet Klimamittel vom Anlagenstandort. Diese ergänzen auch fehlende Temperatur- oder Windwerte. Für die Wetterprognose gelten weiterhin die verfügbaren Modellwerte des jeweiligen Vorhersagezeitpunkts.
+- Das Training nutzt unabhängig bestätigte Sonne auch bei niedrigem Sonnenstand und erkennt damit Änderungen der Verschattung zwischen Saisons. Es prüft unplausible Leistungen, kurze Spitzen und Sprünge zwischen benachbarten Kalendertagen anhand der verfügbaren Strahlungsdaten. Bei Übergängen im Geländeschatten mittelt es die Leistung über das Ausgabeintervall.
+- Schönwettertage lassen sich unter **Schattenkorrektur** melden. Decken mehrere geeignete Meldungen dieselbe Kalenderminute ab, hat die neuere Messung Vorrang. Bestehende Punktkorrekturen fließen mit Datum und Temperaturbezug in denselben Trainingsablauf ein.
+- Die Kachelmannwetter-Prognose wird stündlich innerhalb des abrufbaren Kontingents aktualisiert. Bei überlappender Abdeckung hat das feinere Raster Vorrang. Stundenwerte reichen bis 24 Stunden, Drei-Stunden-Werte bis fünf Tage und Sechs-Stunden-Werte bis zehn Tage.
+
+### Behoben
+
+- Die Umrechnung der horizontalen Direkt- und Diffusstrahlung für GeoSphere-Prognosen wurde korrigiert.
+
 ## 1.1.0
 
 Änderungen gegenüber 1.0.0.

@@ -26,6 +26,7 @@ import pandas as pd
 import pv_model
 import service
 from shade_schedule import TrainingSchedule
+from shade_settings import PROFILE_VERSION_FIELDS
 from solar_training_windows import sunny_intervals
 from test_solar_training_windows import ClearSky
 
@@ -110,7 +111,7 @@ class NightlyTrainingTest(unittest.TestCase):
             self.assertTrue(selected.equals(candidates))
             self.assertTrue(kwargs["weather_hourly"].ghi.isna().all())
             self.assertEqual(quarter.index[0], self.first + pv_model.HALF_QUARTER)
-            publish = {"published": when.isoformat(), "profile_version": pv_model.PROFILE_VERSION,
+            publish = {"published": when.isoformat(), **PROFILE_VERSION_FIELDS,
                        "eligible_end": pv_model.eligible_end(selected),
                        "candidate_end": pv_model.eligible_end(candidates)}
             return {**publish, "strings": {"a": {"tiles": {"power_w": [[12]]}}}}

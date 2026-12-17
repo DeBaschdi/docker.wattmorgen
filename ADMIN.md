@@ -1,22 +1,3 @@
-<!--
-Copyright (C) 2026 Bastian Kleinschmidt
-SPDX-License-Identifier: AGPL-3.0-only
-
-This file is part of Wattmorgen.
-
-Wattmorgen is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License.
-
-Wattmorgen is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
--->
-
 # Wattmorgen administration guide
 
 [Deutsch](ADMIN_de.md)
@@ -63,6 +44,8 @@ The starting profile computes irradiance on each module surface and converts it 
 
 A new string begins with its calculated profile. Where training finds enough usable sunny measurements, it blends in the measured curve. When you extend the installation, Wattmorgen reuses profiles for existing strings whose measurement mappings match. You can add a measurement source later.
 
+Wattmorgen interpolates monthly NASA POWER averages at the installation coordinates to get typical air temperature and wind for each day. Those conditions are used for the clear-sky curve. The PV weather forecast uses the temperature and wind from the selected weather model. When its temperature is missing for an interval, Wattmorgen uses the daily local average. [NASA POWER climatology](https://power.larc.nasa.gov/docs/services/api/temporal/climatology/)
+
 ### Combining InfluxDB versions
 
 Select the source version under **Read PV measurements (optional)**. To use a different server or InfluxDB version for forecasts, enable **Separate forecast connection** under **InfluxDB → Store forecasts**. Either version can serve as source or destination. Custom exports can use a third connection.
@@ -77,6 +60,8 @@ In the **Location** tab, choose **Fetch horizon from PVGIS** and check the eleva
 
 The horizon represents hills and mountains. When the sun is behind it, the calculation removes direct sunlight and keeps the diffuse and reflected components. Local obstacles still belong in the learned profile and manual corrections. Manual watt corrections take precedence. Enabling or replacing the horizon starts new training if you have assigned PV readings. Disabling it reuses a compatible profile for the previous setting if one exists.
 
+When the sun crosses the terrain horizon within a quarter hour, Wattmorgen averages the predicted minute values for the published clear-sky profile. This accounts for the minutes with direct sunlight when calculating the displayed power and daily yield.
+
 ## Measurement requirements for training
 
 - Supply instantaneous electrical PV power per string as a numeric historical field. Convert cumulative energy counters in Wh or kWh to power before use.
@@ -90,6 +75,14 @@ Under **Training → Shade training data**, the ERA5 switch and weather station 
 New setups with PV history preselect **Satellite irradiance at the PV site** and ERA5. The same choice is available under **Configure training weather sources → Additional weather data**. This is most useful when one string or several similarly oriented strings see the same sky. A stable sunny morning or afternoon can supply training data on an otherwise cloudy day. Wattmorgen checks the direct light on each roof before using those intervals. Wattmorgen retrieves global and diffuse irradiance at the plant coordinates. It uses DWD Meteosat (10 minutes), EUMETSAT LSA SAF (15 minutes) or SARAH‑3 (30 minutes), depending on the dates and the coverage. With ERA5 enabled, satellite irradiance takes priority where available. ERA5 still supplies air temperature, wind and snow, and bridges gaps in irradiance. With ERA5 disabled, satellite values help select sunny training windows. The direct-light fit also needs suitable air temperature and wind data. The overlap check reports days with satellite and PV readings. The forecast tab controls future weather forecasts separately. [Satellite archive and data providers](https://open-meteo.com/en/docs/satellite-radiation-api)
 
 Clouds smaller than the satellite grid, snow, unmetered inverter curtailment and shared shade can produce similar PV readings. The trainer uses independent irradiance, repeat observations at a similar solar position and inverter telemetry where supplied. Areas with little historical support lean more heavily on the calculated profile. Check recurring edges with clear-day PV data or enter manual corrections if the available observations cannot resolve them.
+
+Fine irradiance measurements help identify recurring shade and sections of the clear-sky profile that are too high or too low. Half-hour observations can corroborate sustained differences when fine observations also support them. Raising the curve on this basis requires additional agreement across days and sufficient light on the roof.
+
+If shade changes, for example after a tree is trimmed, Wattmorgen can prefer recent measurements. It needs at least four independently verified sunny days from the latest season spread before and after the target calendar date. The new pattern must differ from the earlier sunny measurements for at least 20 consecutive minutes, with irradiance data to support the change.
+
+After adjusting the profile, Wattmorgen checks the remaining short reversals against complete sunny windows on separate days. When those windows agree that a feature is an artefact, Wattmorgen reconnects the adjacent segments. The diffuse-light adjustment requires multiple days with steady irradiance and little direct sunlight on the roof.
+
+A single patch in the learned direct-light map can introduce a short dip in the forecast. Wattmorgen reduces its influence when the surrounding positions on the sun's path and the profile learned from PV power measurements both support a steadier curve. A nearby terrain edge or a matching dip in the learned PV profile preserves the shade.
 
 An existing setup with a different training source gets a one-time notice. **Apply and retrain** updates the weather sources for training and starts a fresh profile. **Dismiss notice** keeps the saved selection. When a later image changes the profile format, Wattmorgen retrains saved PV sources in the background. Ordinary image restarts reuse the current profile. If satellite observations are temporarily unavailable, Wattmorgen keeps a compatible profile learned with satellite data. An initial run can use the remaining weather and PV data.
 
@@ -116,13 +109,15 @@ To rebuild the profile, open **Shade training** and select **Retrain shade profi
 ## How the first clear-sky profile is learned
 
 1. Wattmorgen reads historical power measurements from the selected start date. It groups them into 15-minute windows for quality checks and loads minute-level readings to build the profile.
-2. For each string, it compares each window with high measured output at a similar time of year and solar time. Historical weather provides information on irradiance, cloud and snow. Sunny mornings and afternoons can contribute on their own. If an AC limit is configured, Wattmorgen discards measurements from periods when the inverter was limited.
+2. For each string, it compares each window with high measured output at a similar time of year and solar time. Historical weather provides information on irradiance, cloud and snow. When the sun is low, fine irradiance measurements can confirm a sunny spell from sustained direct light and a low diffuse fraction. Sunny mornings and afternoons can contribute on their own. If an AC limit is configured, Wattmorgen discards measurements from periods when the inverter was limited.
 3. When power drops at the same time on multiple well-lit strings, the filter discards the dip as a shared irradiance disturbance. It compares short dips with nearby minutes and checks longer transitions against the brighter side. A dip on a single roof surface remains a candidate for local shade.
 4. Each string has a grid of 366 calendar days and 1,440 solar-time positions. The model uses the median of confirmed measurements for each position. It interpolates missing days between the nearest sunny windows before and after the date, including across New Year.
 5. Wattmorgen then looks for the highest plausible historical reading for each string, calendar day and solar minute. That reading can raise an interpolated value or a lower median derived from confirmed measurements. The neighbouring readings and the shape of the profile help reject isolated spikes. A minute with virtually no useful historical data can remain at 0 W.
 6. For short dips, the service checks for brighter readings on both sides of the calendar date. Several readings must support the higher output across the whole interval. To assess peaks, it compares their shape and height across similar days. If enough evidence from both sides shows that a peak is untypical, it interpolates a smooth curve through the surrounding points. Recurring shade edges and dips keep their minute resolution. At a confirmed falling edge, the service smooths brief increases.
 
-The twilight model uses historical output at low solar elevations, grouped by season. It evaluates morning and evening separately. As the sun rises, the output gradually blends into the main shade profile.
+The twilight model uses historical output at low solar elevations, grouped by season. It evaluates morning and evening separately. As the sun rises, the output gradually blends into the main shade profile. Stable, measured direct light can support learning in this transition. Well-observed dates count separately across years. If several nearby dates show consistently low output during measured sunlight, that evidence limits high candidates or interpolation in the shaded interval. With only PV readings, the calculated profile continues to contribute where Wattmorgen cannot corroborate historic sunlight. For a single string or several strings facing the same way, use compatible satellite or station data when available.
+
+Wattmorgen excludes sustained power far above what the configured roof can produce at that sun position. This can catch an old measurement from the wrong roof even with a single configured string. A sharp drop on one calendar date can be raised when nearby dates before and after it repeatedly show stronger output under measured sunlight. The increase is limited by those measurements. Two independent low readings on the target calendar date can preserve the drop.
 
 ## Shade profile updates and live correction
 
@@ -138,13 +133,19 @@ In **Shade corrections**, select a saved string and calendar day. Add the data p
 
 Corrections recur each year on the same calendar day and at the same time in the site's time zone. Between points up to one hour apart, the difference from the learned curve varies linearly. A single point fades into the learned curve over 30 minutes on either side. A 29 February correction applies in leap years.
 
-Wattmorgen stores corrections separately and applies them after interpolating the learned profile. They survive retraining and are used for both forecast curves in subsequent calculations. Archived forecasts remain available. The setup preview shows the exact minute. InfluxDB shows the effect at the configured output interval.
+Wattmorgen gives manual observations and confirmed sunny-day measurements up to three times the weight of ordinary readings at the same solar minute. It looks up temperature and wind for the observation date in the historical measurements or archive, then in a forecast saved before the observation, then in the site's climate averages. Uncertain thermal inputs reduce the effect. For older manual points without an observation year, the site average is the reference. A correction fades toward the next independent reading, up to seven calendar days on either side. Wattmorgen retains the original corrections and applies the current rules automatically after an update.
 
-### Reporting a clear day
+Saving or removing a correction schedules a rebuild for strings with PV history. The correction also applies to the next forecast while the rebuild runs. An installation with module data alone applies it to the calculated curve. The setup preview shows the minute. InfluxDB shows the effect at the configured output interval.
 
-Open **Shade training → Report a sunny day** and select today or yesterday. The preview compares the current underlying clear-sky profile, measured PV power and an estimate with the proposed weighting. Manually entered watt corrections still apply to the generated forecast. It reads the selected day's measurements. Review the curves and confirm that there was no significant cloud cover, snow on the modules or other disruption during the reported period. **Preview today** covers the day through the last complete 15-minute interval. You can extend it by submitting again later. **Preview yesterday** covers the entire day in the site time zone.
+#### Upgrading from 1.1.0 to 1.2.0
 
-After confirmation, Wattmorgen queues a training run and gives the eligible PV readings more weight. The resulting annual profile also uses the rest of the PV history and can differ from the preview. When measurements overlap at the same calendar day and solar minute, the median from confirmed reports gets twice the weight of the median of the other suitable observations. PV quality checks and smoothing still apply. The report list shows how many quarter-hour windows contributed to the fitted profile. **View curve** opens the shade correction page for that date and adds the string's measured PV power up to the confirmed time. Missing measurements appear as gaps. **Withdraw report** queues a rebuild without its extra weight. A withdrawal that still affects the active profile stays pending across restarts. A new report with missing measurements can fall back to the regular historical check after nine days. Saving or deleting a manual watt correction recalculates the forecast directly.
+If you use historical PV measurements, Wattmorgen starts rebuilding the V11 profile as V12 after the image upgrade. Your existing settings, correction points and clear-day reports carry over. Wattmorgen starts using V12 as soon as the training finishes. Check the progress in **Shade training**. A later container restart reuses the saved V12 profile.
+
+## Reporting a clear day
+
+Open **Shade corrections → Report a sunny day** and select today or yesterday. The preview compares the current underlying clear-sky profile, measured PV power and an estimate with the proposed weighting. Manually entered watt corrections still apply to the generated forecast. It reads the selected day's measurements. Review the curves and confirm that there was no significant cloud cover, snow on the modules or other disruption during the reported period. **Preview today** covers the day through the last complete 15-minute interval. You can extend it by submitting again later. **Preview yesterday** covers the entire day in the site time zone.
+
+After confirmation, Wattmorgen queues a training run and gives the eligible PV readings more weight. The resulting annual profile also uses the rest of the PV history and can differ from the preview. When reports from different years cover the same calendar day and solar minute, the newest eligible report supplies that minute. Older reports still supply minutes the newer report does not cover. A reported value gets three times the weight of the median of other suitable readings, equivalent to up to 75% of the blend when both exist. The influence fades toward the next independent measurement or within seven calendar days on either side. PV quality checks still apply. The report list shows how many quarter-hour windows qualified for the fitted profile. **View curve** selects that date in the shade correction chart above and adds the string's measured PV power up to the confirmed time. Missing measurements appear as gaps. **Withdraw report** queues a rebuild without its extra weight. A withdrawal that still affects the active profile stays pending across restarts. A new report with missing measurements can fall back to the regular historical check after nine days. Saving or deleting a manual watt correction recalculates the forecast directly.
 
 ### Editing shade across several days
 
@@ -163,7 +164,7 @@ The Web UI reads the forecast from the standard output in your configured Influx
 | Clear-sky potential | Today plus 0–365 days. Default 365. | 15, 30 or 60 minutes. Default 60 minutes. |
 | Weather forecast | Today plus 0–6 days. Default 1 day. | 5, 15, 30 or 60 minutes. Default 5 minutes. |
 
-The clear-sky curve uses the calculated, learned and manually corrected parts of the site profile. The weather forecast converts direct, diffuse and reflected irradiance to power on each module surface, taking shade into account. It ends where the weather data ends. A smaller output interval provides more chart points at the same weather model resolution.
+The clear-sky curve uses the calculated, learned and manually corrected parts of the site profile. Wattmorgen also recalculates yesterday's clear-sky curve and daily potential so the comparison uses the current profile on both sides of midnight. The weather forecast converts direct, diffuse and reflected irradiance to power on each module surface, taking shade into account. It ends where the weather data ends. A smaller output interval provides more chart points at the same weather model resolution.
 
 Under **Weather model**, pick a country profile. At each target time, Wattmorgen uses the first model in the selected order with complete weather data.
 
@@ -201,7 +202,7 @@ Select **Kachelmannwetter Premium · Paid** on its own or in a chain. Register y
 
 The official Advanced Forecast API provides global radiation. The provider chooses the model and grid at the registered point. The API offers hourly data up to 24 hours, three-hour totals up to 120 hours and six-hour totals up to 240 hours. Wattmorgen prefers the finer data where intervals overlap and distributes longer radiation totals by solar position. [Kachelmannwetter API](https://api.kachelmannwetter.com/v02/_doc.html) · [Meteologix account portal](https://accounts.meteologix.com/subscriptions)
 
-Wattmorgen schedules premium forecasts at four-hour intervals because the API selects the underlying model. Forecast and setup requests share a local limit of 50 calls per API key in any 24-hour period. The budget survives restarts and respects the provider's retry header. [Kachelmannwetter API](https://api.kachelmannwetter.com/v02/)
+Wattmorgen checks the hourly and three-hour grids each hour. For forecasts that need the six-hour grid, it checks that grid once per day. This uses 49 requests in 24 hours at the full horizon. Forecast and setup requests share a local limit of 50 calls per API key in any rolling 24-hour period. Wattmorgen reserves room for the hourly grid, defers coarser requests if needed and keeps each grid's last usable response across restarts. It respects the provider's retry header. [Kachelmannwetter API](https://api.kachelmannwetter.com/v02/)
 
 ### Site benchmark
 
@@ -213,7 +214,13 @@ Use **Save and start** to begin collecting data. Once the benchmark is active, *
 
 After enabling the benchmark, export and import the Grafana dashboard again. **Comparison period** switches between day, week, month, year and all recorded time. The **Reference date** starts at **Yesterday**. Pick a date to show its day, Monday-to-Sunday week, month or year in the site time zone. Switching the period keeps the selected date. The summary shows the actual date range and how many completed days could be compared. Use **Ranking** to switch between the top five rows and all models.
 
-A completed day qualifies when at least two models can be compared on the same daylight intervals, with at least four quarters and 90% of expected daylight quarters covered. Longer periods use common qualifying days. **Forecast** and **Measured** sum the same intervals for the ranked models. **Error** is signed, so positive means the model forecast too much energy. **Ranking error** sums the absolute errors of each daily yield and divides by the total measured yield for those days. Rank 1 has the lowest ranking error. If your system generates 10 kWh on each of two days and a model predicts 8 kWh and 12 kWh, its overall error is 0%. Both daily misses count towards the ranking error, which is 20%.
+A completed day qualifies when at least two models can be compared on the same daylight intervals, with at least four quarters and 90% of expected daylight quarters covered. Longer periods use common qualifying days. **Forecast** and **Measured** sum the same intervals for the ranked models. **Error** is signed. A positive value means the model forecast too much energy.
+
+Use **Sort ranking by** in Wattmorgen or Grafana to rank by **Overall score**, **Yield accuracy**, or **Peak and dip detection**. Higher percentages are better.
+
+- **Yield accuracy** subtracts the sum of absolute daily errors as a percentage of the total measured yield from 100%, with a floor of 0%. For example, forecasts of 8 and 12 kWh on two 10 kWh days give 80% accuracy and a signed error of 0%.
+- **Peak and dip detection** compares sustained changes relative to the site's clear-sky potential. It uses 15-minute intervals and looks for changes of at least 20% lasting at least 30 minutes. Low light and missing quarters break the comparison. A forecast event can match one observed event of the same kind within the configured time tolerance, 60 minutes by default. Timing, duration and strength affect the percentage. Missed events and false alarms lower it.
+- **Overall score** combines the percentages with a default weight of 60% for yield and 40% for events. Set the yield weight and event time tolerance under **Advanced forecast settings**. If the common comparison has no event evidence, the overall score uses yield accuracy. Archived events can be scored again when you change the tolerance.
 
 Today can show preliminary values and forecast coverage. It qualifies for a rank after the day closes if the data coverage is sufficient. A dash means the metric is unavailable.
 
@@ -232,7 +239,7 @@ The standard output goes to the selected forecast database. Time series are writ
 | `laufzeit.ensemble_mean_live` | `w`, `issued_s`, `weather_model`, `ensemble_members` | Ensemble mean with the same inverter correction as the weather forecast. `model=ens_mean_live` |
 | `laufzeit.ensemble_mean` | `w`, `issued_s`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `ensemble_run_s` | Mean PV power across the individual ensemble members. Uses `model=ens_mean`. |
 | `laufzeit.weather_forecast_bounds` | `lower_w`, `upper_w`, `percentile`, `weather_model`, `weather_interval_min`, `ensemble_members`, `ensemble_issued_s`, `issued_s` | Live-corrected bounds at `model=weather_live` and direct ensemble quantiles at `model=weather` |
-| `weather_benchmark_ranking` | `rank`, `forecast_kwh`, `measured_kwh`, `error_pct`, `rank_error_pct`, `days_comparable`, `days_completed`, `paired_intervals`, `window_start_s`, `window_end_s`, `window_open`, `models_ranked`, `model_available`, `forecast_coverage_pct`, `ranking_anchor` | Grafana ranking by `model`, `period` (`day`, `week`, `month`, `year`, `all`) and `ranking_window`. Daily rows carry `ranking_anchor` for the date selector. Read the local period bounds from `window_start_s` and `window_end_s` in Unix seconds. Missing ranks use `2147483647`, missing energy or coverage uses `-1`, and missing error uses `-1e25`. |
+| `weather_benchmark_ranking` | `rank`, `rank_overall`, `rank_yield`, `rank_events`, `overall_accuracy_pct`, `yield_accuracy_pct`, `event_accuracy_pct`, `event_days_comparable`, `event_hits`, `event_misses`, `event_false_alarms`, `forecast_kwh`, `measured_kwh`, `error_pct`, `rank_error_pct`, `days_comparable`, `days_completed`, `paired_intervals`, `window_start_s`, `window_end_s`, `window_open`, `models_ranked`, `model_available`, `forecast_coverage_pct`, `ranking_anchor` | Grafana ranking by `model`, `period` (`day`, `week`, `month`, `year`, `all`) and `ranking_window`. Daily rows carry `ranking_anchor` for the date selector. Read the local period bounds from `window_start_s` and `window_end_s` in Unix seconds. Missing ranks use `2147483647`, missing energy or coverage uses `-1`, and missing error uses `-1e25`. |
 | `weather_benchmark_overview` | `rank`, `forecast_kwh`, `measured_kwh`, `error_pct`, `forecast_coverage_pct`, `paired_intervals` | Current forecast and percentage comparison by `model` and `period` (`day`, `week`, `month`, `year`). Time marks the start of the period. Missing values use `2147483647` for rank, `-1` for measured yield and `-1e25` for percentage error. |
 | `weather_benchmark` | `rank`, `mae_w`, `forecast_kwh`, `measured_kwh`, `error_kwh`, `paired_intervals`, `model_intervals`, `measured_intervals`, `updated_s` | Site benchmark with `model` and `period` tags. Period is `day`, `week`, `month` or `year`. Time marks the start of the period. Uses the default retention policy. |
 | `laufzeit.actual` | `w` | Measured PV power |

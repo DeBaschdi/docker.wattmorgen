@@ -23,7 +23,9 @@ import re
 
 from settings import ROOT, numeric
 
-PROFILE_VERSION = 17
+PROFILE_VERSION = 12
+# A development build already used version 12. Require this revision for trained state.
+PROFILE_VERSION_FIELDS = {"profile_version": PROFILE_VERSION, "profile_revision": 1}
 
 
 def manual_shade_signature(config):
@@ -94,11 +96,15 @@ def read_profile(path):
                        and isinstance(profile.get("published"), str)) else {}
 
 
+def profile_version_matches(profile):
+    return all(profile.get(key) == value for key, value in PROFILE_VERSION_FIELDS.items())
+
+
 def profile_needs_training(profile, config):
     if not any("db" in row for row in config["strings"]):
         return False
     if (not profile.get("strings") or profile.get("retrain_after_change")
-            or profile.get("profile_version") != PROFILE_VERSION
+            or not profile_version_matches(profile)
             or profile.get("training_signature") != training_signature(config)
             or profile.get("manual_shade_signature") != manual_shade_signature(config)):
         return True

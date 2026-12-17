@@ -32,7 +32,8 @@ import pv_model
 import service
 from output_config import FORECAST_POWER, WEATHER
 from shade_profile import model_entries, power_curves, preview
-from shade_settings import (PROFILE_VERSION, compatible_training_entries, training_signature,
+from shade_schedule import TrainingSchedule
+from shade_settings import (PROFILE_VERSION_FIELDS, compatible_training_entries, training_signature,
                             training_source_signatures)
 from start_profile import cap_inverter_quantiles, limit_inverter_power, physical_components
 
@@ -43,7 +44,7 @@ class HistoricalTrainingTest(unittest.TestCase):
         self.ids = pv_model.STRING_IDS
         self.original = deepcopy(self.config)
         self.profile = {
-            "profile_version": PROFILE_VERSION,
+            **PROFILE_VERSION_FIELDS,
             "training_signature": training_signature(self.original),
             "published": "2025-01-01T00:00:00+00:00",
             "strings": {scope: {"tiles": {"power_w": [[12]]}} for scope in self.ids},
@@ -78,14 +79,25 @@ class HistoricalTrainingTest(unittest.TestCase):
             self.assertFalse(flagged.loc[times[12]].any())
 
     def test_profile_version_queues_update_but_retains_compatible_profile_for_forecasts(self):
-        previous = {**self.profile,"profile_version":PROFILE_VERSION-1,
-                    "training_sources":training_source_signatures(self.original)}
-        with patch.object(pv_model,"stored_profile",return_value=previous):
-            self.assertEqual(set(compatible_training_entries(previous,self.original)),set(self.ids))
-        self.assertTrue(pv_model.profile_needs_training(previous,self.original))
-        current = {**previous,"profile_version":PROFILE_VERSION}
-        self.assertFalse(pv_model.profile_needs_training(current,self.original))
-        self.assertFalse(pv_model.profile_needs_training(previous,{**self.original,"strings":[]}))
+        current = {**self.profile, "training_sources": training_source_signatures(self.original)}
+        now = pd.Timestamp("2026-12-17T05:30:00Z")
+        completed_day = (now - pd.Timedelta(days=1)).date()
+        status = {"last_complete_slot": completed_day.isoformat()}
+        for version in (11, 12, 17):
+            with self.subTest(version=version):
+                previous = {**current, "profile_version": version}
+                previous.pop("profile_revision")
+                self.assertEqual(set(compatible_training_entries(previous, self.original)), set(self.ids))
+                needs_training = pv_model.profile_needs_training(previous, self.original)
+                self.assertTrue(needs_training)
+                job = TrainingSchedule("UTC", status).due(now, needs_training=needs_training,
+                                                          completed_day=completed_day)
+                self.assertEqual(job.kind, "initial")
+                self.assertFalse(pv_model.profile_needs_training(previous, {**self.original, "strings": []}))
+        needs_training = pv_model.profile_needs_training(current, self.original)
+        self.assertFalse(needs_training)
+        self.assertIsNone(TrainingSchedule("UTC", status).due(now, needs_training=needs_training,
+                                                             completed_day=completed_day))
 
     def test_confirmed_watts_shape_the_clear_curve_and_preserve_weather_beam_fit(self):
         source = self.config["strings"][0]
@@ -97,7 +109,7 @@ class HistoricalTrainingTest(unittest.TestCase):
         weather = pd.DataFrame({"ghi": 140., "dni": 0., "dhi": 140., "temp": 18., "wind": 1.}, index=times)
         entry = {"beam_transmission": [[0, 0]], "tiles": {"power_w": np.full((366, 1440), 750.),
                                                           "coverage_pct": np.full((366, 96), 100)}}
-        profile = {"profile_version": PROFILE_VERSION, "training_signature": training_signature(config),
+        profile = {**PROFILE_VERSION_FIELDS, "training_signature": training_signature(config),
                    "strings": {scope: entry}}
         previous = {**profile, "profile_version": 11}
         compatible = {**profile, "profile_version": 12}

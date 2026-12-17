@@ -1,22 +1,3 @@
-<!--
-Copyright (C) 2026 Bastian Kleinschmidt
-SPDX-License-Identifier: AGPL-3.0-only
-
-This file is part of Wattmorgen.
-
-Wattmorgen is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License.
-
-Wattmorgen is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
--->
-
 # Wattmorgen
 
 [English](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/README.md) · [Docker Hub](https://hub.docker.com/r/debaschdi/wattmorgen)
@@ -41,16 +22,24 @@ Wattmorgen ist ein selbst betriebener Docker-Dienst für PV-Leistung in W oder k
 
 ## Wie Wattmorgen Verschattung lernt
 
-Wattmorgen berechnet zuerst eine Schönwetterkurve je Dachfläche. Aus dem Standort folgt der Sonnenstand. Modulleistung, Neigung und Ausrichtung bestimmen, wie viel Licht auf die Module fällt. Mit einem geladenen PVGIS-Geländehorizont berücksichtigt die Berechnung Hügel und Berge ab dem ersten Tag.
+Wattmorgen berechnet zuerst eine Schönwetterkurve je Dachfläche. Aus dem Standort folgt der Sonnenstand. Modulleistung, Neigung und Ausrichtung bestimmen, wie viel Licht auf die Module fällt. Für die Schönwetterkurve verwendet Wattmorgen die am Standort übliche Temperatur und Windgeschwindigkeit. Mit einem geladenen PVGIS-Geländehorizont berücksichtigt die Berechnung Hügel und Berge ab dem ersten Tag. Wenn die Sonne innerhalb einer Viertelstunde hinter dem Gelände verschwindet oder wieder sichtbar wird, mittelt Wattmorgen die Minutenwerte dieses Intervalls.
 
-1. **PV-Historie prüfen.** Wattmorgen liest Leistungsmesswerte aus InfluxDB für den gewählten Zeitraum. Es prüft die Viertelstundenwerte auf Lücken, unplausible Leistungen und längere Zeiträume, in denen unterschiedlich ausgerichtete Dachflächen fast dieselben Werte melden. Verdächtige Intervalle bleiben beim Training außen vor. Die Originaldaten bleiben erhalten.
-2. **Sonnenfenster finden.** ERA5 liefert historische Wetterdaten und hilft, Temperatur, Wind und Schnee zu berücksichtigen. Satellitenstrahlung oder eine geeignete Wetterstation helfen, stabile Sonne am Standort zu erkennen. Ein sonniger Vormittag oder Nachmittag kann reichen. Wattmorgen prüft, welche Dachflächen zu dieser Zeit direktes Licht bekommen könnten. Ein zweiter String hilft, wenn sein Sonnenstand und seine Messwerte einen brauchbaren Vergleich zulassen.
+1. **PV-Historie prüfen.** Wattmorgen liest Leistungsmesswerte aus InfluxDB für den gewählten Zeitraum. Es prüft die Viertelstundenwerte auf Lücken, unplausible Leistungen und längere Zeiträume, in denen unterschiedlich ausgerichtete Dachflächen fast dieselben Werte melden. Anhaltend hohe Messwerte gleicht es mit der möglichen Leistung der jeweiligen Dachfläche bei voller Sonne ab. Verdächtige Intervalle bleiben beim Training außen vor. Die Originaldaten bleiben erhalten.
+2. **Sonnenfenster finden.** ERA5 liefert historische Wetterdaten und hilft, Temperatur, Wind und Schnee zu berücksichtigen. Mit fein aufgelösten Satelliten- oder Stationsdaten erkennt Wattmorgen stabile direkte Sonne auch bei niedrigem Sonnenstand und wenn die gemessene Globalstrahlung vom berechneten Wert abweicht. Ein sonniger Vormittag oder Nachmittag kann reichen. Ein anders ausgerichteter String hilft, wenn beide Flächen direktes Licht bekommen könnten. Ein Profil aus PV-Messwerten allein bekommt weniger Gewicht.
 3. **Schatten am Sonnenstand lernen.** In geeigneten Fenstern wertet Wattmorgen PV-Minutenwerte aus. Bei ausreichender Datenlage kalibriert es die erwartete unverschattete Leistung und schätzt, wie viel direktes Licht jeden String erreicht. Ein Einbruch, der sich bei ähnlichem Sonnenstand an unabhängigen Tagen wiederholt, liefert mehr Hinweise auf Schatten als ein einzelner. Die Prognose berücksichtigt gewöhnliche Diffusstrahlung getrennt.
-4. **Jahresprofil aufbauen.** Wattmorgen verbindet die belegten Punkte je Dachfläche. Bei geringer Messabdeckung erhält die berechnete Kurve mehr Gewicht. Das gelernte Profil fließt in die Schönwetterkurve und in die Wetterprognose ein. Gespeicherte manuelle Korrekturen haben Vorrang.
+4. **Jahresprofil aufbauen.** Wattmorgen vergleicht wiederholt sonnige Zeitfenster bei ähnlichem Sonnenstand und berücksichtigt dabei die Einstrahlung auf der jeweiligen Dachfläche. Es prüft kurze Spitzen innerhalb eines Tages und größere Sprünge zwischen benachbarten Kalendertagen anhand sonniger Messfenster. Die Kurve wird dort nur angepasst, wenn die Messungen das stützen. Vier übereinstimmende, fein aufgelöste Sonnentage können einen neuen Schattenverlauf in derselben Saison belegen, wenn sich der frühere Verlauf davon deutlich unterscheidet. Bei ausreichender Messgrundlage lernt Wattmorgen getrennt für direktes und diffuses Licht.
 
-Nach Sonnenuntergang am Anlagenstandort prüft Wattmorgen den Tag auf neue geeignete Fenster. Mit passenden Satelliten- oder Stationsmessungen kann ein sonniger Abschnitt am gleichen Abend ins Training einfließen, während ERA5 noch auf sich warten lässt. Im Reiter **Schattentraining** siehst du, für welche Tage Messdaten fehlen und wann die nächste Prüfung folgt. Abgearbeitete Tage verschwinden aus der Liste. Wenn du am Standort durchgehend Sonne beobachtet hast, kannst du heute oder gestern melden. Geeignete PV-Messungen erhalten dann mehr Gewicht. In der Vorschau zum gemeldeten Tag kannst du die gemessene Leistung mit der gelernten Kurve vergleichen.
+Nach Sonnenuntergang am Anlagenstandort prüft Wattmorgen den Tag auf neue geeignete Fenster. Mit passenden Satelliten- oder Stationsmessungen kann ein sonniger Abschnitt am gleichen Abend ins Training einfließen, während ERA5 noch auf sich warten lässt. Im Reiter **Schattentraining** siehst du, für welche Tage Messdaten fehlen und wann die nächste Prüfung folgt. Abgearbeitete Tage verschwinden aus der Liste. Unter **Schattenkorrektur** kannst du heute oder gestern als sonnig melden, damit geeignete PV-Messungen mehr Gewicht erhalten. Decken zwei Meldungen dieselbe Minute im Jahresprofil ab, hat der neuere geeignete Messwert Vorrang. In der Vorschau zum gemeldeten Tag kannst du die gemessene Leistung mit der gelernten Kurve vergleichen.
 
 Wiederholte Beobachtungen verbessern die Datengrundlage. Kleine Wolken, Schnee auf den Modulen oder eine ungemessene Abregelung können trotzdem wie Schatten aussehen. Im Reiter **Schattentraining** siehst du die laufende Phase, die verwendeten Daten und den Fortschritt im Schritt und im Gesamtlauf. [Trainingsdaten und Betrieb](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md#welche-daten-braucht-das-training)
+
+## Wie genau ist das Schönwetterprofil?
+
+Im Rücktest mit 48 ausgesparten Prüftagen erreichte die Fünf-String-Anlage mit voller Historie **90,35 % mit Wattmorgen 1.1.0 (V11)** und **89,45 % mit 1.2.0 (V12)**. V12 lag in allen 15 Rücktests mit einem oder zwei Strings vor V11. Die einzelnen Ergebnisse und die Prüfmethode stehen im Vergleich. [Schönwetterprofile im Vergleich](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ACCURACY_de.md)
+
+### Hilf Wattmorgen beim Schattentraining
+
+Bestätige einen sonnigen Tag unter **Schattenkorrektur → Schönwettertag melden**. Wattmorgen gewichtet die geeigneten Messwerte stärker und kann den Schattenverlauf damit früher lernen. Heute und gestern stehen zur Auswahl. Melde Zeiträume mit stabiler Sonne, schneefreien Modulen und regulärem Anlagenbetrieb. [Anleitung zur Schönwettermeldung](https://github.com/DeBaschdi/docker.wattmorgen/blob/main/ADMIN_de.md#einen-schönwettertag-melden)
 
 ## Screenshots
 
@@ -61,7 +50,7 @@ Wiederholte Beobachtungen verbessern die Datengrundlage. Kleine Wolken, Schnee a
 
 </details>
 
-Alle Screenshots verwenden Beispieldaten. Die Aufnahmen zeigen die WebUI von Wattmorgen 1.1.0 und das mit dieser Version exportierte Grafana-Dashboard.
+Alle Screenshots verwenden Beispieldaten.
 
 <details>
 <summary><strong>MQTT-Ausgabe</strong></summary>

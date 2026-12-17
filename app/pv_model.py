@@ -41,7 +41,9 @@ from climate_reference import local_weather
 from data_sources import (CFG, MEASURED, SETTINGS, STATE, STRINGS, TZ, actual, atomic_json,
                           recent_training_weather, training_inputs)
 from shade_profile import TWILIGHT_EDGES, calendar_days as profile_days, solar_minutes as profile_minutes, model_entries, power_curves
-from shade_settings import (PROFILE_VERSION, clear_report_directory, compatible_training_entries, manual_shade_signature, profile_needs_training, read_profile,
+from shade_settings import (PROFILE_VERSION, PROFILE_VERSION_FIELDS, clear_report_directory,
+                            compatible_training_entries, manual_shade_signature,
+                            profile_needs_training, profile_version_matches, read_profile,
                             shade_profile_path, training_signature, training_source_signatures)
 from solar_training_windows import MEASURED_SUN_MIN_ELEVATION, covered_spans, direct_exposure, sunny_intervals
 from start_profile import physical_components, support_grid, thermal_factor
@@ -1429,7 +1431,7 @@ def _build_profile(spool, quarter, eligible, months, candidate_windows, progress
             spool.append(("confirmed", scope), fitted)
     profile = {"published":pd.Timestamp.now(tz="UTC").isoformat(),
                "train_from":CFG["train_from"],"trained_until":quarter.index[-1].date().isoformat(),
-               "profile_version":PROFILE_VERSION, "eligible_end":eligible_end(eligible),
+               **PROFILE_VERSION_FIELDS, "eligible_end":eligible_end(eligible),
                "candidate_end":eligible_end(candidate_windows) if candidate_windows is not None else {}, "strings":{}}
     previous = previous or {}
     applied_quarters = set()
@@ -1521,7 +1523,7 @@ def stored_profile():
 
 def empty_profile():
     return {"published": pd.Timestamp.now(tz="UTC").isoformat(),
-            "profile_version": PROFILE_VERSION, "strings": {}}
+            **PROFILE_VERSION_FIELDS, "strings": {}}
 
 
 def planned_training_stages(config):
@@ -1556,7 +1558,7 @@ def train(force=False, *, day=None, checks=(), report=lambda outcomes: None,
     old_reports = existing.get("clear_reports", {})
     removed = {day for day, stop in old_reports.items() if reports.get(day, "") < stop}
     compatible = compatible_training_entries(existing, CFG)
-    previous = compatible if existing.get("profile_version") == PROFILE_VERSION else {}
+    previous = compatible if profile_version_matches(existing) else {}
     affected = {scope for scope, entry in previous.items() if removed.intersection(entry.get("clear_report_days", ()))}
     previous = {scope:entry for scope, entry in previous.items() if scope not in affected}
     fallback = {**existing, "strings": compatible} if compatible else empty_profile()

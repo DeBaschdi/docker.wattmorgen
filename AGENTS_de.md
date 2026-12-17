@@ -1,22 +1,3 @@
-<!--
-Copyright (C) 2026 Bastian Kleinschmidt
-SPDX-License-Identifier: AGPL-3.0-only
-
-This file is part of Wattmorgen.
-
-Wattmorgen is free software: you can redistribute it and/or modify
-it under the terms of the GNU Affero General Public License as published by
-the Free Software Foundation, version 3 of the License.
-
-Wattmorgen is distributed in the hope that it will be useful,
-but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
-GNU Affero General Public License for more details.
-
-You should have received a copy of the GNU Affero General Public License
-along with Wattmorgen. If not, see <https://www.gnu.org/licenses/>.
--->
-
 # Wattmorgen
 
 [English](AGENTS.md)
@@ -29,4 +10,4 @@ Wetterlinie und kombinierte Prognose verwenden je Zielzeitpunkt die in Wattmorge
 
 Baue Unraid-Images aus dem lokalen Repository und gleiche den laufenden Code nach der Bereitstellung damit ab. Aktualisiere Beispielkonfiguration, Dokumentation und betroffene WebUI-Screenshots gemeinsam.
 
-Übernimm für neue Projektdateien den AGPL-Lizenzhinweis am Dateianfang. Halte die Lizenzangaben für übernommene Daten getrennt fest.
+Übernimm für neue Quelldateien den AGPL-Lizenzhinweis am Dateianfang. Markdown-Dokumentation braucht diesen Vorspann nicht. Halte die Lizenzangaben für übernommene Daten getrennt fest.

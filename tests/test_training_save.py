@@ -75,7 +75,7 @@ class SaveAndStartTest(unittest.TestCase):
 
     def seed(self, config):
         setup_server.save_config(config, self.config_path)
-        profile = {"published":"2026-12-11T12:00:00+00:00", "profile_version":shade_settings.PROFILE_VERSION,
+        profile = {"published":"2026-12-11T12:00:00+00:00", **shade_settings.PROFILE_VERSION_FIELDS,
                    "training_signature":shade_settings.training_signature(config),
                    "strings":{row["id"]:{"training_days":15} for row in config["strings"] if "db" in row}}
         setup_server.save_config(profile, self.profile_path(config))
@@ -96,13 +96,14 @@ class SaveAndStartTest(unittest.TestCase):
         config = {**self.base, "shade_overrides": {scope: {"06-10": points}},
                   "shade_periods": {scope: [{"first": "06-11", "last": "06-16",
                                              "at_start": points, "at_end": points}]}}
-        prior = {**self.seed(config), "profile_version": shade_settings.PROFILE_VERSION-1,
+        prior = {**self.seed(config), "profile_version": 11,
                  "clear_reports": {"2025-06-05": "2025-06-06T00:00:00+00:00"}}
+        prior.pop("profile_revision")
         setup_server.save_config(prior, self.profile_path(config))
         self.assertTrue(shade_settings.profile_needs_training(prior, config))
         self.assertEqual(shade_settings.compatible_training_entries(prior, config), prior["strings"])
 
-        completed = {**prior, "profile_version": shade_settings.PROFILE_VERSION,
+        completed = {**prior, **shade_settings.PROFILE_VERSION_FIELDS,
                      "manual_shade_signature": shade_settings.manual_shade_signature(config)}
         setup_server.save_config(completed, self.profile_path(config))
         self.assertFalse(shade_settings.profile_needs_training(shade_settings.read_profile(self.profile_path(config)), config))
